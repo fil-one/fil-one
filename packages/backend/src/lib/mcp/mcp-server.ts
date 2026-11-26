@@ -43,7 +43,7 @@ async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, 
       true,
     );
   }
-  return buildToolResult(tool.toResult ? tool.toResult(body) : body);
+  return buildToolResult(tool.toResult ? tool.toResult(body, parsed.args) : body);
 }
 
 /** Answer one MCP request. Notifications expect no reply and never reach here. */
