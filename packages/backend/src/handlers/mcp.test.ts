@@ -612,6 +612,18 @@ describe('MCP tools that run a console route', () => {
       { op: 'putObject', contentType: 'application/octet-stream', fileName: 'key.txt' },
       { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
     ],
+    // A folder marker's file name is its last nonempty segment.
+    [
+      'get_upload_url',
+      { key: 'any/folder/' },
+      {
+        key: 'any/folder/',
+        op: 'putObject',
+        contentType: 'application/octet-stream',
+        fileName: 'folder',
+      },
+      { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+    ],
     ['delete_object', {}, { op: 'deleteObject' }, { method: 'DELETE' }],
   ])(
     'signs a URL for %s through POST /api/presign, given %o',
