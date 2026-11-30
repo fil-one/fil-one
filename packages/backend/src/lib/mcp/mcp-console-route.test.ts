@@ -103,9 +103,38 @@ describe('callConsoleRoute', () => {
       accessLevel: AccessLevel.Read,
     });
 
-    expect(result).toStrictEqual({
+    expect(result).toMatchObject({
       statusCode: 500,
       body: { message: 'An unexpected server error occurred. Please try again later.' },
+    });
+  });
+
+  it('sends the route the headers given, over the MCP request’s own', async () => {
+    await callConsoleRoute(mcpEvent(OrgRole.Owner), {
+      handler: 'put-bucket-policy',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+      headers: { 'if-match': '"any-etag"' },
+    });
+
+    expect(baseHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ headers: expect.objectContaining({ 'if-match': '"any-etag"' }) }),
+    );
+  });
+
+  it('returns the headers the route answered with', async () => {
+    baseHandler.mockResolvedValue({ statusCode: 204, headers: { ETag: '"any-etag"' }, body: '' });
+
+    const result = await callConsoleRoute(mcpEvent(OrgRole.Owner), {
+      handler: 'put-bucket-policy',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+    });
+
+    expect(result).toStrictEqual({
+      statusCode: 204,
+      headers: { ETag: '"any-etag"' },
+      body: undefined,
     });
   });
 
