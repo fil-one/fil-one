@@ -16,6 +16,16 @@ function uniqueObjectName(): string {
   return `e2e-upload-${randomUUID()}.txt`;
 }
 
+// The upload tests put their object in a folder of its own. The bucket lists
+// 100 entries per page, sorted by key, and keeps every object a failed run
+// left behind, so an object at the bucket root can land on any page. Opening
+// the folder lists that one object.
+function uniqueObjectFolder(): string {
+  return `e2e-upload-${randomUUID()}/`;
+}
+
+const UPLOAD_FILE_NAME = 'upload.txt';
+
 async function createBucketWithKey(page: Page, bucketName: string, region: Region): Promise<void> {
   await page.getByTestId('nav-buckets').click();
   await page.locator('#buckets-create-button').click();
@@ -79,9 +89,10 @@ const UPLOAD_TEST_TIMEOUT_MS = 120_000;
 async function submitUploadExpectingSuccess(
   page: Page,
   bucketName: string,
-  objectName: string,
+  objectFolder: string,
   region: Region,
 ): Promise<void> {
+  const objectKey = `${objectFolder}${UPLOAD_FILE_NAME}`;
   const presignResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname.endsWith('/api/presign') &&
@@ -94,11 +105,11 @@ async function submitUploadExpectingSuccess(
   const putResponse = page.waitForResponse(
     (response) =>
       response.request().method() === 'PUT' &&
-      new URL(response.url()).pathname.endsWith(`/${objectName}`),
+      new URL(response.url()).pathname.endsWith(`/${objectKey}`),
     { timeout: UPLOAD_PUT_TIMEOUT_MS },
   );
 
-  await submitUpload(page, bucketName, objectName);
+  await submitUpload(page, bucketName, UPLOAD_FILE_NAME, objectFolder);
 
   const presign = await presignResponse;
   if (!presign.ok()) {
@@ -108,14 +119,14 @@ async function submitUploadExpectingSuccess(
     putResponse.catch(() => {});
     throw new Error(
       `POST /api/presign returned ${presign.status()} for a putObject in ${region} ` +
-        `(bucket "${bucketName}", key "${objectName}"). Response body: ${await presign.text()}`,
+        `(bucket "${bucketName}", key "${objectKey}"). Response body: ${await presign.text()}`,
     );
   }
 
   const put = await putResponse;
   if (!put.ok()) {
     throw new Error(
-      `PUT ${new URL(put.url()).origin} returned ${put.status()} when uploading "${objectName}" ` +
+      `PUT ${new URL(put.url()).origin} returned ${put.status()} when uploading "${objectKey}" ` +
         `to "${bucketName}" in ${region}, so the region's storage backend rejected the write. ` +
         `Response body: ${await put.text()}`,
     );
@@ -123,9 +134,15 @@ async function submitUploadExpectingSuccess(
 }
 
 // Drives the upload form on the bucket detail page: opens the upload page,
-// selects the in-memory file under the given object name, and submits. Stops
-// at submit so callers can assert success or failure for their role.
-async function submitUpload(page: Page, bucketName: string, objectName: string): Promise<void> {
+// selects the in-memory file under the given file name, puts it in the given
+// folder, and submits. Stops at submit so callers can assert success or failure
+// for their role.
+async function submitUpload(
+  page: Page,
+  bucketName: string,
+  fileName: string,
+  folder = '',
+): Promise<void> {
   // The page header CTA renders only for non-empty buckets; an empty bucket
   // offers the upload CTA in the object browser's empty state instead. The
   // unpaid role's buckets are always empty, since that role can never upload.
@@ -133,11 +150,49 @@ async function submitUpload(page: Page, bucketName: string, objectName: string):
   await expect(page).toHaveURL((url) => url.pathname === `/buckets/${bucketName}/upload`);
 
   // Setting files directly on the (hidden) files input triggers React's
-  // onChange handler, which derives the object key from the file name (empty
-  // prefix → key is the file name verbatim).
-  await page.locator('#upload-file-input').setInputFiles({ ...UPLOAD_FILE, name: objectName });
+  // onChange handler, which derives the object key from the file name and the
+  // Prefix field. The field renders once a file is selected.
+  await page.locator('#upload-file-input').setInputFiles({ ...UPLOAD_FILE, name: fileName });
+  if (folder) await page.locator('#object-prefix').fill(folder);
 
   await page.locator('#upload-submit-button').click();
+}
+
+// Uploads an object into a folder of its own, opens it from the folder's
+// listing, and deletes it so the shared bucket does not keep growing. Callers
+// must raise the test timeout to UPLOAD_TEST_TIMEOUT_MS first (see
+// submitUploadExpectingSuccess).
+async function uploadNavigateToAndDeleteObject(page: Page, region: Region): Promise<void> {
+  const bucketName = await openFirstBucketInRegion(page, region);
+  const objectFolder = uniqueObjectFolder();
+  const objectKey = `${objectFolder}${UPLOAD_FILE_NAME}`;
+  const isBucketPage = (url: URL) =>
+    url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region;
+
+  await submitUploadExpectingSuccess(page, bucketName, objectFolder, region);
+
+  // On success the upload page navigates back to the bucket detail page.
+  await expect(page).toHaveURL(isBucketPage);
+
+  // Through the URL rather than the folder's row: the row can sit on any page
+  // of the bucket root, for the reason given at uniqueObjectFolder.
+  await page.goto(
+    `/buckets/${bucketName}?${new URLSearchParams({ region, prefix: objectFolder })}`,
+  );
+
+  // The object row is keyed by its object key via data-object-key.
+  await page.locator(`[data-testid="object-row"][data-object-key="${objectKey}"]`).click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/buckets/${bucketName}/objects` &&
+      url.searchParams.get('region') === region &&
+      url.searchParams.get('key') === objectKey,
+  );
+
+  // The object page navigates back to the bucket only once the delete succeeded.
+  await page.locator('#object-delete-button').click();
+  await page.locator('#confirm-dialog-confirm-button').click();
+  await expect(page).toHaveURL(isBucketPage);
 }
 
 for (const region of REGIONS) {
@@ -154,28 +209,11 @@ for (const region of REGIONS) {
       await createBucketWithKey(page, uniqueBucketName('paid', region), region);
     });
 
-    test(`paid user can upload object and navigate to it (${region})`, async ({ page }) => {
+    test(`paid user can upload object, navigate to it and delete it (${region})`, async ({
+      page,
+    }) => {
       test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
-
-      const bucketName = await openFirstBucketInRegion(page, region);
-      const objectName = uniqueObjectName();
-
-      await submitUploadExpectingSuccess(page, bucketName, objectName, region);
-
-      // On success the upload page navigates back to the bucket detail page.
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region,
-      );
-
-      // The object row is keyed by its object key via data-object-key.
-      await page.locator(`[data-testid="object-row"][data-object-key="${objectName}"]`).click();
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}/objects` &&
-          url.searchParams.get('region') === region &&
-          url.searchParams.get('key') === objectName,
-      );
+      await uploadNavigateToAndDeleteObject(page, region);
     });
   });
 
@@ -192,26 +230,11 @@ for (const region of REGIONS) {
       await createBucketWithKey(page, uniqueBucketName('trial', region), region);
     });
 
-    test(`trial user can upload object and navigate to it (${region})`, async ({ page }) => {
+    test(`trial user can upload object, navigate to it and delete it (${region})`, async ({
+      page,
+    }) => {
       test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
-
-      const bucketName = await openFirstBucketInRegion(page, region);
-      const objectName = uniqueObjectName();
-
-      await submitUploadExpectingSuccess(page, bucketName, objectName, region);
-
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region,
-      );
-
-      await page.locator(`[data-testid="object-row"][data-object-key="${objectName}"]`).click();
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}/objects` &&
-          url.searchParams.get('region') === region &&
-          url.searchParams.get('key') === objectName,
-      );
+      await uploadNavigateToAndDeleteObject(page, region);
     });
   });
 
