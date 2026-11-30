@@ -225,41 +225,39 @@ describe('CreateBucketPage — a bucket created without its settings', () => {
     vi.useRealTimers();
   });
 
-  it('shows the message the create call answers with', async () => {
-    mockApiRequest.mockRejectedValue(configurationError);
-    renderPage();
+  function submitBucket() {
     fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: BUCKET } });
-
     fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+  }
 
-    expect(await screen.findByText('any configuration message')).toBeInTheDocument();
-  });
-
-  it('keeps the message open past the default toast duration', async () => {
+  it('keeps the message open for 12 seconds instead of the default 4', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockApiRequest.mockRejectedValue(configurationError);
     renderPage();
-    fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: BUCKET } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+    submitBucket();
     await screen.findByText('any configuration message');
 
-    // Past the 4 seconds every other toast stays open.
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
-
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
     expect(screen.getByText('any configuration message')).toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.queryByText('any configuration message')).not.toBeInTheDocument();
   });
 
-  it('refreshes the bucket list so the bucket can be deleted from the Buckets page', async () => {
+  // The bucket exists, so the console refreshes what a successful create refreshes.
+  it.each([
+    ['the bucket list', queryKeys.buckets],
+    ['usage', queryKeys.usage],
+  ])('refreshes %s', async (_name, queryKey) => {
     mockApiRequest.mockRejectedValue(configurationError);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    qc.setQueryData(queryKeys.buckets, { buckets: [] });
+    qc.setQueryData(queryKey, {});
     renderPage(qc);
-    fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: BUCKET } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+    submitBucket();
 
     await screen.findByText('any configuration message');
-    expect(qc.getQueryState(queryKeys.buckets)).toMatchObject({ isInvalidated: true });
+    expect(qc.getQueryState(queryKey)).toMatchObject({ isInvalidated: true });
   });
 });
 

@@ -140,10 +140,11 @@ export function CreateBucketPage() {
       setTakenBucket({ name: bucketName.trim(), region });
       return refuseName(TAKEN_NAME_MESSAGE);
     }
-    // The bucket exists without its settings, and the message asks the user to delete it on
-    // the Buckets page, so the cached list must not hide it
+    // The bucket exists without its settings, and the message asks for it to be deleted on the
+    // Buckets page, so the cached list and usage are refreshed as after a successful create.
     if (errorCodeOf(err) === ApiErrorCode.BUCKET_CONFIGURATION_FAILED) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.buckets });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.usage });
       return toast.error(errorMessageOf(err, 'Failed to create bucket'), {
         duration: CONFIGURATION_FAILED_TOAST_DURATION_MS,
       });
