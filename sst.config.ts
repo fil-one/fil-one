@@ -78,17 +78,14 @@ export default $config({
     const stripeMeterEventName = 'gb_month_meter';
     const auroraBackofficeToken = new sst.Secret('AuroraBackofficeToken');
     const fthManagementApiToken = new sst.Secret('FthManagementApiToken');
-    // Forge tokens are linked on non-production stages only. Each Forge network
-    // has its own Hilt, so each one we talk to carries its own token.
+    // The Forge token is linked on non-production stages only. Each Forge
+    // network has its own Hilt, so each one we talk to carries its own token.
     const forgeManagementApiToken =
       isStaging || isEphemeralStage ? new sst.Secret('ForgeManagementApiToken') : undefined;
-    const forgeDevManagementApiToken =
-      isStaging || isEphemeralStage ? new sst.Secret('ForgeDevManagementApiToken') : undefined;
     const managementApiTokens = [
       auroraBackofficeToken,
       fthManagementApiToken,
       ...(forgeManagementApiToken ? [forgeManagementApiToken] : []),
-      ...(forgeDevManagementApiToken ? [forgeDevManagementApiToken] : []),
     ];
     // Bucket Intelligence in Forge regions runs on an engine on the Forge
     // appliance (FIL-1709). Like the Forge tokens, these exist only off
@@ -631,6 +628,11 @@ export default $config({
           url: api.url,
           cachePolicy: AWS_CACHING_DISABLED_POLICY,
         },
+        // Where MCP clients look up how to sign in to /api/mcp (RFC 9728).
+        '/.well-known/oauth-protected-resource/*': {
+          url: api.url,
+          cachePolicy: AWS_CACHING_DISABLED_POLICY,
+        },
       },
       // Local deploys have no cert or DNS, so they keep the generated CloudFront domain.
       domain: isLocal
@@ -690,6 +692,12 @@ export default $config({
     );
 
     const siteUrl = router.url;
+    // The MCP endpoint, and the audience of the tokens it accepts. Alias hosts
+    // are not separate resources: MCP is served on the canonical host only.
+    // Dark in production until launch; on for testing wherever the setup job
+    // configures MCP sign-in, which it skips on PR previews.
+    const mcpEnabled = $app.stage !== 'production' && !$app.stage.startsWith('pr-');
+    const mcpResourceUrl = siteUrl.apply((url) => `${url.replace(/\/$/, '')}/api/mcp`);
 
     const auth0Domain = getAuth0Domain($app.stage);
     // Auth0 Management API requires the canonical tenant domain — custom domains don't support /api/v2/
@@ -740,9 +748,11 @@ export default $config({
                 // must never be written into the shared Auth0 tenant.
                 SiteAliasUrls: aliasHosts.map((h) => `https://${h}`).join(','),
                 Stage: $app.stage,
+                // A property, not an env var, so turning MCP on re-runs the setup.
+                McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.13',
+                Version: '2.15',
               },
             },
           },
@@ -822,21 +832,21 @@ export default $config({
     // Forge (Management-API) — non-prod only. One endpoint per Forge network,
     // serving every region in it; the region is sent per-tenant in the PUT
     // /tenants body.
-    // SMELT=true points a local deploy's dev sandbox slot (us-east-9) at a smelt
-    // network on this machine. Lambdas reach it through host.docker.internal.
-    // Presigned URLs use localhost instead, which https pages may fetch over http.
+    // SMELT=true points a local deploy's Forge region (eu-central-3) at a smelt
+    // network on this machine instead of the hosted one. Lambdas reach it
+    // through host.docker.internal. Presigned URLs use localhost instead, which
+    // https pages may fetch over http.
     const useSmelt = isLocal && process.env.SMELT === 'true';
     const smeltHost = process.env.SMELT_HOST ?? 'host.docker.internal';
     const forgeEnv = {
-      FORGE_MANAGEMENT_API_URL: isProduction ? '' : 'https://auth.staging.fil-forge.com',
-      FORGE_DEV_MANAGEMENT_API_URL: isProduction
+      FORGE_MANAGEMENT_API_URL: isProduction
         ? ''
         : useSmelt
           ? `http://${smeltHost}:15110`
-          : 'https://auth.latest.dev.fil-forge.com',
+          : 'https://auth.staging.fil-forge.com',
       ...(useSmelt && {
-        FORGE_DEV_S3_ENDPOINT_URL: `http://${smeltHost}:15130`,
-        FORGE_DEV_S3_PRESIGN_ENDPOINT_URL: 'http://localhost:15130',
+        FORGE_S3_ENDPOINT_URL: `http://${smeltHost}:15130`,
+        FORGE_S3_PRESIGN_ENDPOINT_URL: 'http://localhost:15130',
       }),
     };
 
@@ -852,13 +862,7 @@ export default $config({
     const auroraS3KeySsmArn = $interpolate`arn:aws:ssm:*:*:parameter/filone/${$app.stage}/aurora-s3/*`;
     const fthS3KeySsmArn = $interpolate`arn:aws:ssm:*:*:parameter/filone/${$app.stage}/fth-s3/*`;
     const forgeS3KeySsmArn = $interpolate`arn:aws:ssm:*:*:parameter/filone/${$app.stage}/forge-s3/*`;
-    const forgeDevS3KeySsmArn = $interpolate`arn:aws:ssm:*:*:parameter/filone/${$app.stage}/forgeDev-s3/*`;
-    const orchestratorS3KeySsmArns = [
-      auroraS3KeySsmArn,
-      fthS3KeySsmArn,
-      forgeS3KeySsmArn,
-      forgeDevS3KeySsmArn,
-    ];
+    const orchestratorS3KeySsmArns = [auroraS3KeySsmArn, fthS3KeySsmArn, forgeS3KeySsmArn];
     // Per-tenant console S3 access keys (getConsoleS3Credentials), needed by
     // handlers that talk to the S3 data plane directly (presign, indexing, …).
     const s3DataPlanePermissions: sst.aws.FunctionPermissionArgs[] = [
@@ -873,7 +877,7 @@ export default $config({
     const bucketReadPermissions: sst.aws.FunctionPermissionArgs[] = [
       {
         actions: ['ssm:GetParameter'],
-        resources: [auroraApiKeySsmArn, fthS3KeySsmArn, forgeS3KeySsmArn, forgeDevS3KeySsmArn],
+        resources: [auroraApiKeySsmArn, fthS3KeySsmArn, forgeS3KeySsmArn],
       },
     ];
 
@@ -1083,7 +1087,7 @@ export default $config({
       permissions: [
         ...ragPermissions,
         // The tenant's Forge S3 key, which the engine needs to drop a dataset.
-        { actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn, forgeDevS3KeySsmArn] },
+        { actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn] },
         { actions: ['sqs:SendMessage'], resources: [accountDeletionDlq.arn] },
         // The one credential in the system that may remove an audit entry. The
         // auditLog link above deliberately withholds this from every route, and
@@ -1210,7 +1214,7 @@ export default $config({
       permissions: [
         {
           actions: ['ssm:GetParameter', 'ssm:PutParameter'],
-          resources: [forgeS3KeySsmArn, forgeDevS3KeySsmArn],
+          resources: [forgeS3KeySsmArn],
         },
       ],
       timeout: '30 seconds',
@@ -1223,6 +1227,23 @@ export default $config({
         permissions: bucketReadPermissions,
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
         memory: '1024 MB',
+      },
+      // Its only tool lists buckets, so it takes list-buckets' grants.
+      mcp: {
+        extraEnv: {
+          AURORA_PORTAL_URL: auroraEnv.AURORA_PORTAL_URL,
+          ...fthEnv,
+          ...forgeEnv,
+          MCP_RESOURCE_URL: mcpResourceUrl,
+          MCP_ENABLED: String(mcpEnabled),
+          // The console origins a browser may call it from.
+          ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
+        },
+        permissions: bucketReadPermissions,
+      },
+      'mcp-get': { extraEnv: { MCP_ENABLED: String(mcpEnabled) } },
+      'mcp-resource-metadata': {
+        extraEnv: { MCP_RESOURCE_URL: mcpResourceUrl, MCP_ENABLED: String(mcpEnabled) },
       },
       'create-bucket': {
         extraEnv: orchestratorEnv,
@@ -1277,9 +1298,7 @@ export default $config({
       // Dark until a region declares the `iam` access model.
       'get-bucket-policy': {
         extraEnv: orchestratorEnv,
-        permissions: [
-          { actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn, forgeDevS3KeySsmArn] },
-        ],
+        permissions: [{ actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn] }],
       },
       'put-bucket-policy': bucketPolicyWriteRoute,
       'delete-bucket-policy': bucketPolicyWriteRoute,
@@ -1294,9 +1313,7 @@ export default $config({
       // console S3 key, as in `get-bucket-policy` above.
       'list-access-keys': {
         extraEnv: orchestratorEnv,
-        permissions: [
-          { actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn, forgeDevS3KeySsmArn] },
-        ],
+        permissions: [{ actions: ['ssm:GetParameter'], resources: [forgeS3KeySsmArn] }],
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
       },
       'create-access-key': accessKeyMintRoute,
@@ -1645,10 +1662,27 @@ export default $config({
       function: usageOrchestrator.arn,
     });
 
+    // Compares what Stripe will invoice with actual storage for orgs invoicing
+    // within 48h (sc-622). Read-only against Stripe.
+    const billedUsageDriftChecker = createFn('BilledUsageDriftChecker', {
+      handler: 'packages/backend/src/jobs/billed-usage-drift-checker.handler',
+      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
+      environment: { ...orchestratorEnv, STRIPE_METER_EVENT_NAME: stripeMeterEventName },
+      timeout: '300 seconds',
+      memory: '256 MB',
+    });
+
+    new sst.aws.CronV2('BilledUsageDriftCheckerCron', {
+      // run the Lambda every 12 hours, two hours after usage reporting (09:00 and 21:00 UTC).
+      schedule: 'cron(0 9/12 * * ? *)',
+      function: billedUsageDriftChecker.arn,
+    });
+
     // ── Grace period enforcement ────────────────────────────────────
     const gracePeriodEnforcer = createFn('GracePeriodEnforcer', {
       handler: 'packages/backend/src/jobs/grace-period-enforcer.handler',
-      link: [billingTable, userInfoTable, ...managementApiTokens],
+      // Stripe: the subscription behind an expired grace period is canceled there.
+      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
       environment: orchestratorEnv,
       timeout: '300 seconds',
       memory: '256 MB',

@@ -144,14 +144,13 @@ network, then resets the stage's state for the network's region the same way
 `reset-region-provisioning.ts` does. Use it to start a stage over on a network.
 
 ```bash
-node bin/reset-forge-network.ts --network dev --stage $USER --dry-run
+node bin/reset-forge-network.ts --network staging --stage $USER --dry-run
 node bin/reset-forge-network.ts --network staging --stage staging
 ```
 
-| Network   | Region         | Token secret                 |
-| --------- | -------------- | ---------------------------- |
-| `staging` | `eu-central-3` | `ForgeManagementApiToken`    |
-| `dev`     | `us-east-9`    | `ForgeDevManagementApiToken` |
+| Network   | Region         | Token secret              |
+| --------- | -------------- | ------------------------- |
+| `staging` | `eu-central-3` | `ForgeManagementApiToken` |
 
 Forge cannot list tenants, and other stages share the network, so the tenants
 are the `{orchestratorId}TenantId` values in the stage's UserInfoTable. The
@@ -165,8 +164,8 @@ the host may not resolve. Set the Lambda's variable in your shell to override
 it:
 
 ```bash
-FORGE_DEV_MANAGEMENT_API_URL=http://localhost:15110 \
-  node bin/reset-forge-network.ts --network dev --stage $USER --dry-run
+FORGE_MANAGEMENT_API_URL=http://localhost:15110 \
+  node bin/reset-forge-network.ts --network staging --stage local --dry-run
 ```
 
 Each account's tenant is disabled and deleted first, with retries; a tenant
@@ -193,6 +192,7 @@ and read access to the stage's SST secrets.
 | `unlock-tenants.ts`                | Set one org's tenants to `active` in every provisioned region (lifts a trial-limit, grace or leftover lock), production included; changes no billing; dry run by default, `--execute` unlocks                  |
 | `set-manual-billing.ts`            | Move one org onto manual billing (a sales agreement invoiced outside Stripe), or `--revert` it into the paid grace period; changes only the BillingTable row; dry run by default, `--execute` writes           |
 | `extend-trial.ts`                  | Reset a non-production test account back to a fresh `trialing` state, across Stripe, BillingTable, Aurora, and FTH                                                                                             |
+| `probe-trial-pause.ts`             | Check in the Stripe sandbox whether a metered trial can pause at or after trial end (it can't, as of FIL-1545); test key only, deletes what it creates                                                         |
 | `tail-logs.sh`                     | Tail CloudWatch logs for a Lambda function                                                                                                                                                                     |
 | `tail-tenant-setup-logs.sh`        | Tail logs for the Aurora tenant setup Lambda                                                                                                                                                                   |
 | `reset-db.ts`                      | Reset the Aurora database for a stage                                                                                                                                                                          |
