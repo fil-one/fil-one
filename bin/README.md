@@ -207,6 +207,8 @@ and read access to the stage's SST secrets.
 | `fth-s3-env.ts`                    | Print FTH (us-east-1) S3 environment variables for one org, without `sst shell`                                                                                                                                |
 | `check-ci-unit-tests.ts`           | Fail when `.github/workflows/packages-ci.yaml` does not unit-test exactly the packages `pnpm test:unit` tests; runs in pre-commit and in CI's `lint` job                                                       |
 
+The invoke-only `TrialLimitChange` Lambda calls the same `extendTrial` function as `extend-trial.ts`. Its actions are `preview`, `apply`, and `getTrialInfo`. `getTrialInfo` takes `{ action: "getTrialInfo", orgId }` and GetItems `ORG#{orgId}` / `SUBSCRIPTION` on BillingTable. It returns `{ orgId, trialEndsAt, trialStorageLimitBytes, trialEgressLimitBytes, found }` and writes nothing.
+
 ### Shared helpers (`bin/lib/`)
 
 | Module                     | What it holds                                                                                              |

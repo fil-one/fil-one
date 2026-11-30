@@ -1,6 +1,18 @@
 // Invoke-only entry point for the Customer Usage Dashboard. There is no
 // function URL and no API Gateway route; the event is the JSON payload of
 // `lambda:InvokeFunction`.
+//
+// `preview` and `apply` take `{ action, accountId, changes, actor, reason }`
+// and return `{ ok: true, before, after, applied }` or `{ ok: false, code, message }`.
+// `preview` is a dry run. `apply` writes. `changes.trialEnd` is the user-facing
+// trial end. Cap fields are stored as `trialStorageLimitBytes` and
+// `trialEgressLimitBytes`; `null` clears an override. The audit's request id
+// is this invocation's id, not a field of the event.
+//
+// `getTrialInfo` takes `{ action: "getTrialInfo", orgId }` and returns
+// `{ orgId, trialEndsAt, trialStorageLimitBytes, trialEgressLimitBytes, found }`.
+// It reads one BillingTable subscription row and does not call Stripe. A bad
+// org id is the same refusal preview and apply use for a bad account id.
 
 import type Stripe from 'stripe';
 
@@ -14,26 +26,23 @@ import {
   type TrialChangeActor,
   type TrialStripe,
 } from '../lib/extend-trial.ts';
+import type { TrialRowDeps } from '../lib/extend-trial-rows.ts';
+import { getTrialInfo, type TrialInfo } from '../lib/get-trial-info.ts';
 import { getTrialChangeStripeClient } from '../lib/stripe-client.ts';
 
-const EVENT_FIELDS = new Set(['action', 'accountId', 'changes', 'actor', 'reason']);
+const CHANGE_EVENT_FIELDS = new Set(['action', 'accountId', 'changes', 'actor', 'reason']);
+const READ_EVENT_FIELDS = new Set(['action', 'orgId']);
 const CHANGE_FIELDS = new Set(['trialEnd', 'storageCapBytes', 'egressCapBytes']);
 
-/**
- * `{ action, accountId, changes, actor, reason }` in.
- * `{ ok: true, before, after, applied }` or `{ ok: false, code, message }` out.
- *
- * `preview` is a dry run. `apply` writes. `changes.trialEnd` is the user-facing
- * trial end. Cap fields are stored as `trialStorageLimitBytes` and
- * `trialEgressLimitBytes`; `null` clears an override. The audit's request id
- * is this invocation's id, not a field of the event.
- */
 export async function handler(
   event: unknown,
   context: { awsRequestId?: string },
-): Promise<ExtendTrialOutcome> {
+): Promise<ExtendTrialOutcome | TrialInfo> {
   try {
-    return await extendTrial(requestFromEvent(event, context.awsRequestId), dependencies());
+    if (isRecord(event) && event.action === 'getTrialInfo') {
+      return await getTrialInfo(orgIdFromEvent(event), readDependencies());
+    }
+    return await extendTrial(requestFromEvent(event, context.awsRequestId), changeDependencies());
   } catch (err) {
     if (err instanceof TrialChangeRefused) {
       return { ok: false, code: err.code, message: err.message };
@@ -42,7 +51,16 @@ export async function handler(
   }
 }
 
-function dependencies(): ExtendTrialDeps {
+function readDependencies(): TrialRowDeps {
+  return {
+    dynamo: getDynamoClient(),
+    billingTableName: requiredEnv('BILLING_TABLE_NAME'),
+    // Unused. readBilling never sends a request to this table.
+    userInfoTableName: '',
+  };
+}
+
+function changeDependencies(): ExtendTrialDeps {
   return {
     stripe: adaptStripe(getTrialChangeStripeClient()),
     dynamo: getDynamoClient(),
@@ -51,12 +69,19 @@ function dependencies(): ExtendTrialDeps {
   };
 }
 
+function orgIdFromEvent(event: Record<string, unknown>): string {
+  const unknown = Object.keys(event).filter((key) => !READ_EVENT_FIELDS.has(key));
+  if (unknown.length > 0) refuse(`Unknown field: ${unknown.join(', ')}.`);
+  if (typeof event.orgId !== 'string') refuse('orgId must be a string.');
+  return event.orgId;
+}
+
 function requestFromEvent(event: unknown, requestId: string | undefined): ExtendTrialRequest {
   if (!isRecord(event)) refuse('The input must be an object.');
-  const unknown = Object.keys(event).filter((key) => !EVENT_FIELDS.has(key));
+  const unknown = Object.keys(event).filter((key) => !CHANGE_EVENT_FIELDS.has(key));
   if (unknown.length > 0) refuse(`Unknown field: ${unknown.join(', ')}.`);
   if (event.action !== 'preview' && event.action !== 'apply') {
-    refuse('action must be preview or apply.');
+    refuse('action must be preview, apply, or getTrialInfo.');
   }
   if (!isRecord(event.changes)) refuse('changes must be an object.');
   const unknownChange = Object.keys(event.changes).filter((key) => !CHANGE_FIELDS.has(key));

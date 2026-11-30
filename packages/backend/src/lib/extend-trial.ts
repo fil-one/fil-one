@@ -15,7 +15,12 @@ import { GB_BYTES, SubscriptionStatus, TB_BYTES, TRIAL_GRACE_DAYS } from '@filon
 
 import { applyTrialChange } from './extend-trial-apply.ts';
 import { TrialChangeRefused, refuse, type TrialChangeRefusal } from './extend-trial-error.ts';
-import { readBilling, readProfile, type BillingRow } from './extend-trial-rows.ts';
+import {
+  readBilling,
+  readProfile,
+  requireTrialAccountId,
+  type BillingRow,
+} from './extend-trial-rows.ts';
 
 export {
   TRIAL_CHANGE_REFUSALS,
@@ -213,10 +218,7 @@ function validateRequest(request: ExtendTrialRequest): NormalizedRequest {
 }
 
 function requireAccount(accountId: string | undefined): string {
-  const id = accountId?.trim() ?? '';
-  // A '#' would change which billing row the key names.
-  if (!id || id.includes('#')) refuse('account_required', 'An account id is required.');
-  return id;
+  return requireTrialAccountId(accountId);
 }
 
 function requireReason(reason: string | undefined): string {
