@@ -380,8 +380,8 @@ importers:
         specifier: ^2.0.9
         version: 2.0.9
       jose:
-        specifier: ^6.2.15
-        version: 6.2.15
+        specifier: ^6.2.18
+        version: 6.2.18
       p-map:
         specifier: ^7.1.1
         version: 7.1.1
@@ -3762,8 +3762,8 @@ packages:
   jose@5.2.3:
     resolution: {integrity: sha512-KUXdbctm1uHVL8BYhnyHkgp3zDX5KW8ZhAKVFEfUbU2P8Alpzjb+48hHvjOdQIyPshoblhzsuqOwEEAbtHVirA==}
 
-  jose@6.2.15:
-    resolution: {integrity: sha512-qdF6ewcZARtef63fJ9AKKZPgxw+t7USH6HLXYcD4CrdmSvDp79rpJSPFEKc90QBeGS63u1KQtN2MZQHC0yDIzA==}
+  jose@6.2.18:
+    resolution: {integrity: sha512-doV4thUwgkrycJH4yLeqwTGIIZphHl+pk7CPReuMIhYhncmgzdko85MaCG4YQFTxqMFr1/oEH32tZuKKovcDEg==}
 
   js-tokens@10.0.0:
     resolution: {integrity: sha512-lM/UBzQmfJRo9ABXbPWemivdCW8V2G8FHaHdypQaIy523snUjog0W71ayWXTjiR+ixeMyVHN2XcpnTd/liPg/Q==}
@@ -7629,7 +7629,7 @@ snapshots:
 
   jose@5.2.3: {}
 
-  jose@6.2.15: {}
+  jose@6.2.18: {}
 
   js-tokens@10.0.0: {}
 
