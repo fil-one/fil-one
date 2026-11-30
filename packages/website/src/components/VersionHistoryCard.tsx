@@ -5,6 +5,7 @@ import type { S3ObjectVersion, S3Region } from '@filone/shared';
 import { formatDateTime } from '../lib/time.js';
 import { Badge } from './Badge';
 import { Card } from './Card';
+import { Table } from './Table';
 
 // ---------------------------------------------------------------------------
 // Shared helpers
@@ -65,33 +66,22 @@ function VersionRow({
   const truncatedId = truncateVersionId(version.versionId, 12);
 
   return (
-    <tr
+    <Table.Row
       data-testid="version-row"
       data-version-id={version.versionId}
-      data-selected={isCurrent ? '' : undefined}
-      className={`border-b border-zinc-100 last:border-0 ${
-        isCurrent ? 'bg-(--color-row-selected)' : 'cursor-pointer hover:bg-zinc-50'
-      }`}
-      // A mouse convenience: the row is not a control, so the version id below is
-      // the button a keyboard or screen reader opens the version with.
-      onClick={isCurrent ? undefined : navigateToVersion}
+      selected={isCurrent}
+      onActivate={isCurrent ? undefined : navigateToVersion}
     >
       <td className="px-3 py-2 font-mono text-zinc-700">
         {isCurrent ? (
           truncatedId
         ) : (
-          <button
-            type="button"
+          <Table.RowButton
             aria-label={`Open version ${version.versionId}`}
-            className="cursor-pointer rounded-md hover:underline focus-visible:brand-outline"
-            onClick={(clicked) => {
-              // The row would open it a second time.
-              clicked.stopPropagation();
-              navigateToVersion();
-            }}
+            onClick={navigateToVersion}
           >
             {truncatedId}
-          </button>
+          </Table.RowButton>
         )}
         {isCurrent && (
           <span className="ml-1.5 text-meta font-medium text-brand-600">(viewing)</span>
@@ -108,7 +98,7 @@ function VersionRow({
         {version.isDeleteMarker ? '\u2014' : formatBytes(version.sizeBytes)}
       </td>
       <td className="px-3 py-2 text-zinc-600">{formatDateTime(version.lastModified)}</td>
-    </tr>
+    </Table.Row>
   );
 }
 
