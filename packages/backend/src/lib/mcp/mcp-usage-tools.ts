@@ -20,8 +20,8 @@ export const USAGE_TOOLS: ConsoleTool[] = [
       name: 'get_usage',
       title: 'Get usage',
       description:
-        "Your organization's storage and egress used, in bytes, and how many buckets, objects " +
-        'and access keys it has.',
+        "Your organization's storage and egress used, in bytes, how many buckets and objects " +
+        'it has, and how many of its access keys your role lets you see.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true },
     },
