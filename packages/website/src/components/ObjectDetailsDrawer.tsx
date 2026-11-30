@@ -87,10 +87,15 @@ export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
   // Focus starts on the panel itself, not its first button: those buttons show a
   // tooltip on focus, which would pop up on every open. Tab reaches them next.
   const panelRef = useRef<HTMLDivElement>(null);
-  // The object on screen is announced only once the user has stepped: opening
-  // the panel already reads its title.
-  const [hasStepped, setHasStepped] = useState(false);
-  const siblings = props.siblings && trackSteps(props.siblings, () => setHasStepped(true));
+  // The object on screen is announced only once the user has stepped away from
+  // another one: opening the panel already reads its title. A step changes the
+  // URL, and the new object's props arrive a render or more after it, so the
+  // announcement waits for the key to differ from the one stepped from rather
+  // than reading out the object being left.
+  const [steppedFromKey, setSteppedFromKey] = useState<string>();
+  const siblings =
+    props.siblings && trackSteps(props.siblings, () => setSteppedFromKey(props.objectKey));
+  const announceObject = steppedFromKey !== undefined && steppedFromKey !== props.objectKey;
 
   return (
     <Transition show={open} appear as={Fragment} afterLeave={props.onClose}>
@@ -130,7 +135,7 @@ export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
               <DrawerContent
                 {...props}
                 siblings={siblings}
-                announceObject={hasStepped}
+                announceObject={announceObject}
                 onClose={close}
               />
             </DialogPanel>
