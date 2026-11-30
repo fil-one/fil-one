@@ -85,7 +85,8 @@ describe('Table', () => {
               <Table.Cell>any text</Table.Cell>
               <Table.Cell>
                 <Table.RowButton>any name</Table.RowButton>
-                <input type="checkbox" aria-label="any checkbox" />
+                <input type="checkbox" id="any-checkbox" aria-label="any checkbox" />
+                <label htmlFor="any-checkbox">any label</label>
                 <a href="#any">any link</a>
                 {/* A menu or dialog opened from the row renders outside it. */}
                 {createPortal(<p>any portaled text</p>, document.body)}
@@ -109,6 +110,7 @@ describe('Table', () => {
       ['a button', () => screen.getByRole('button', { name: 'any name' })],
       ['a checkbox', () => screen.getByRole('checkbox', { name: 'any checkbox' })],
       ['a link', () => screen.getByRole('link', { name: 'any link' })],
+      ['a label', () => screen.getByText('any label')],
       ['content portaled out of the row', () => screen.getByText('any portaled text')],
     ])('leaves onActivate alone for a click on %s', (_case, target) => {
       const onActivate = vi.fn();
