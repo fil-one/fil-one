@@ -469,7 +469,19 @@ describe('MCP tools that run a console route', () => {
       'unknown argument: keyId',
     ],
     // The schema asks for a string.
-    ['an argument of the wrong type', 'list_access_keys', { bucket: 7 }, 'bucket must be a string'],
+    [
+      'an argument of the wrong type',
+      'list_access_keys',
+      { bucket: 7, region: 'eu-west-1' },
+      'bucket must be a string',
+    ],
+    // A bucket's access is read in its region.
+    [
+      'a bucket without its region',
+      'list_access_keys',
+      { bucket: 'any-bucket' },
+      'bucket needs region',
+    ],
     // Arguments are an object.
     ['arguments that are not an object', 'get_account', 'any', 'arguments must be an object'],
   ])('returns a tool error and runs no route for %s', async (_case, tool, args, problem) => {

@@ -11,6 +11,8 @@ export interface ToolInputSchema {
   type: 'object';
   properties: Record<string, ToolInputProperty>;
   required?: string[];
+  /** JSON Schema's rule that an argument, when given, needs these others too. */
+  dependentRequired?: Record<string, string[]>;
   additionalProperties: false;
 }
 
@@ -33,6 +35,10 @@ export function checkToolArguments(
   if (unknown.length > 0) return { problem: `unknown argument: ${unknown.join(', ')}` };
   const missing = (schema.required ?? []).filter((key) => args[key] === undefined);
   if (missing.length > 0) return { problem: `missing argument: ${missing.join(', ')}` };
+  for (const [key, needed] of Object.entries(schema.dependentRequired ?? {})) {
+    const absent = args[key] === undefined ? [] : needed.filter((n) => args[n] === undefined);
+    if (absent.length > 0) return { problem: `${key} needs ${absent.join(', ')}` };
+  }
 
   for (const [key, property] of Object.entries(schema.properties)) {
     const problem = args[key] === undefined ? undefined : checkValue(key, property, args[key]);

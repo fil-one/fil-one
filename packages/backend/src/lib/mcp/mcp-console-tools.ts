@@ -76,8 +76,12 @@ export const CONSOLE_TOOLS: ConsoleTool[] = [
         type: 'object',
         properties: {
           region: { ...REGION, description: 'Only keys for this region.' },
-          bucket: { type: 'string', description: 'Only keys that can reach this bucket.' },
+          bucket: {
+            type: 'string',
+            description: 'Only keys that can reach this bucket, in the region given.',
+          },
         },
+        dependentRequired: { bucket: ['region'] },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true },
