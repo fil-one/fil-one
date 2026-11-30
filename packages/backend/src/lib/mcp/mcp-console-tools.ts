@@ -332,8 +332,9 @@ export const CONSOLE_TOOLS: ConsoleTool[] = [
         {
           op: 'putObject',
           contentType: toUploadContentType(args),
-          // The console records the uploaded file's name; an agent's is the key's last segment.
-          fileName: String(args.key).split('/').at(-1),
+          // The console records the uploaded file's name; an agent's is the key's last
+          // nonempty segment, so a folder marker such as `a/b/` is named `b`.
+          fileName: String(args.key).split('/').filter(Boolean).at(-1) ?? String(args.key),
         },
         args,
       ),
