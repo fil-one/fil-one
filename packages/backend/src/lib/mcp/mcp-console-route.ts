@@ -2,7 +2,9 @@ import type { Request } from '@middy/core';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2, Context } from 'aws-lambda';
 import { ROUTE_MANIFEST, type RouteHandler } from '@filone/shared';
 import { requirePermission } from '../../middleware/authorize.ts';
+import { errorHandlerMiddleware } from '../../middleware/error-handler.ts';
 import { AccessLevel, subscriptionGuardMiddleware } from '../../middleware/subscription-guard.ts';
+import { unexpectedFailureResponse } from '../response-builder.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
 
 /** A console route's handler, past its middleware chain. */
@@ -43,7 +45,24 @@ export async function callConsoleRoute(
   };
   const refused =
     checkRouteRequirement(event, call.handler) ?? (await checkWriteAccess(event, call));
-  return toConsoleRouteResult(refused ?? (await call.baseHandler(event)));
+  return toConsoleRouteResult(refused ?? (await runHandler(event, call)));
+}
+
+/** The handler's answer, or the one its route's error middleware gives for what it threw. */
+async function runHandler(event: AuthenticatedEvent, call: ConsoleRouteCall) {
+  try {
+    return await call.baseHandler(event);
+  } catch (error) {
+    // The middleware reads only the event and the error, and writes the response.
+    const request = { event, error, internal: {} } as unknown as Request<
+      APIGatewayProxyEventV2,
+      APIGatewayProxyResultV2,
+      Error,
+      Context
+    >;
+    await errorHandlerMiddleware().onError?.(request);
+    return request.response ?? unexpectedFailureResponse();
+  }
 }
 
 /** A route requiring a permission is refused here; 'self' and 'in-handler' routes check their own. */
