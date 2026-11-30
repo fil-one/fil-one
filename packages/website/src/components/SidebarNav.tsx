@@ -281,8 +281,10 @@ export function SidebarNav({
     graceEndsLabel,
     storageUsed,
     storagePct,
+    storageLimitBytes,
     egressUsed,
     egressPct,
+    egressLimitBytes,
     limitsKnown,
   } = useSidebarData();
 
@@ -326,8 +328,10 @@ export function SidebarNav({
             trialEndsLabel={trialEndsLabel}
             storageUsed={storageUsed}
             storagePct={storagePct}
+            storageLimitBytes={storageLimitBytes}
             egressUsed={egressUsed}
             egressPct={egressPct}
+            egressLimitBytes={egressLimitBytes}
             limitsKnown={limitsKnown}
             graceDays={graceDays}
             graceEndsLabel={graceEndsLabel}

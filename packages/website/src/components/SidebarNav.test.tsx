@@ -62,8 +62,10 @@ vi.mock('./use-sidebar-data.js', () => ({
     graceEndsLabel: 'Expires soon',
     storageUsed: 1,
     storagePct: 10,
+    storageLimitBytes: 1_000_000_000_000,
     egressUsed: 1,
     egressPct: 10,
+    egressLimitBytes: 2_000_000_000_000,
     // The trial meters need a denominator, which only a caller who can read
     // billing has.
     limitsKnown: true,
