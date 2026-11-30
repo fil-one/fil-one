@@ -114,6 +114,12 @@ describe('mcp baseHandler', () => {
         annotations: { destructiveHint: true, idempotentHint: true },
       },
       { name: 'get_bucket_analytics', annotations: { readOnlyHint: true } },
+      { name: 'list_members', annotations: { readOnlyHint: true } },
+      { name: 'list_invitations', annotations: { readOnlyHint: true } },
+      { name: 'create_invitation', annotations: { readOnlyHint: false, destructiveHint: false } },
+      { name: 'revoke_invitation', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'update_member_role', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'remove_member', annotations: { destructiveHint: true, idempotentHint: true } },
     ]);
   });
 
@@ -722,6 +728,56 @@ describe('MCP tools that run a console route', () => {
     expect(response.body.result.structuredContent).toStrictEqual({ any: 'analytics' });
   });
 
+  it.each([
+    ['list_members', {}, { handler: 'list-members' }],
+    ['list_invitations', {}, { handler: 'list-invitations' }],
+    [
+      'create_invitation',
+      { email: 'any@example.com', role: OrgRole.Member },
+      { handler: 'create-invitation', body: { email: 'any@example.com', role: OrgRole.Member } },
+    ],
+    [
+      'update_member_role',
+      { userId: 'any-member', role: OrgRole.ReadOnly },
+      {
+        handler: 'update-member-role',
+        pathParameters: { userId: 'any-member' },
+        body: { role: OrgRole.ReadOnly },
+      },
+    ],
+    [
+      'remove_member',
+      { userId: 'any-member' },
+      { handler: 'remove-member', pathParameters: { userId: 'any-member' } },
+    ],
+  ])('%s runs its console route as the caller and returns its answer', async (tool, args, call) => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'answer' } });
+
+    const response = await callTool(tool, args);
+
+    // The member routes run no subscription guard, so read level is the MCP chain's own.
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      ...call,
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ any: 'answer' });
+  });
+
+  it('revokes an invitation through DELETE /api/org/invitations/{inviteId} and names the one it revoked', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
+
+    const response = await callTool('revoke_invitation', { inviteId: 'any-invite' });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'revoke-invitation',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { inviteId: 'any-invite' },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ revoked: 'any-invite' });
+  });
+
   it('lists a bucket’s objects with the arguments as checked', async () => {
     listBucketObjects.mockResolvedValue({
       statusCode: 200,
@@ -899,6 +955,13 @@ describe('MCP tools that run a console route', () => {
       'put_bucket_policy',
       { bucketName: 'any-bucket', region: S3Region.UsEast1, policy: '{"Version":"2012-10-17"}' },
       'policy must be an object',
+    ],
+    // Not one of the organization roles.
+    [
+      'a role the organization does not have',
+      'create_invitation',
+      { email: 'any@example.com', role: 'superuser' },
+      'role must be one of owner, admin, member, readonly',
     ],
     // The activity route shows at most 50 entries.
     ['an activity limit above 50', 'get_activity', { limit: 51 }, 'limit must be from 1 to 50'],
