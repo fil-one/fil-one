@@ -8,6 +8,7 @@ import {
   type AccountStateResult,
 } from './account-state.util.ts';
 import { readBucketList } from './buckets.util.ts';
+import { presignUrl, readCsrfToken, sendPresignRequest } from './presign.util.ts';
 
 // Changing an account's tenant status must reach the presigned URLs it already
 // handed out (FIL-413). A presigned URL is redeemed at the region's storage
@@ -66,8 +67,7 @@ test.describe('account with tenants changed after presigning', () => {
       ignoreHTTPSErrors: true,
       storageState: STORAGE_STATE[ROLE],
     });
-    const { cookies } = await api.storageState();
-    csrfToken = cookies.find((cookie) => cookie.name === 'hs_csrf_token')?.value ?? '';
+    csrfToken = await readCsrfToken(api);
 
     await setAccountState(userId, 'paid');
 
@@ -326,35 +326,4 @@ async function presignGetUrl(
     expiresIn: 3600,
   });
   return url;
-}
-
-async function presignUrl(
-  api: APIRequestContext,
-  csrfToken: string,
-  region: Region,
-  op: Record<string, unknown>,
-): Promise<{ url: string; expiresAt: string }> {
-  const response = await sendPresignRequest(api, csrfToken, region, [op]);
-  if (!response.ok()) {
-    throw new Error(
-      `POST /api/presign (${String(op.op)} in ${region}) returned ${response.status()}: ` +
-        (await response.text()),
-    );
-  }
-  const { items } = (await response.json()) as {
-    items: Array<{ url: string; expiresAt: string }>;
-  };
-  return items[0];
-}
-
-function sendPresignRequest(
-  api: APIRequestContext,
-  csrfToken: string,
-  region: Region,
-  ops: Array<Record<string, unknown>>,
-) {
-  return api.post(`/api/presign?region=${region}`, {
-    data: ops,
-    headers: { 'x-csrf-token': csrfToken },
-  });
 }
