@@ -129,13 +129,14 @@ function listFolders(prefixes: string[]): string {
   return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
 }
 
-/** Names the folders whose jobs stopped, with the reason when they share one. */
+/**
+ * Names the folders whose jobs stopped, with the reason when every one of them
+ * gives the same one: a reason only some gave would be pinned on the others.
+ */
 function describeStopped(stopped: BulkDeleteJob[]): string {
-  const reasons = new Set(
-    stopped.flatMap((job) => (job.error ? [trimFinalPeriod(job.error)] : [])),
-  );
+  const reasons = new Set(stopped.map((job) => (job.error ? trimFinalPeriod(job.error) : '')));
   const [reason] = reasons;
-  const because = reasons.size === 1 ? `: ${reason}` : '';
+  const because = reasons.size === 1 && reason ? `: ${reason}` : '';
   return `Deletion stopped in ${listFolders(stopped.map((job) => job.prefix))}${because}.`;
 }
 

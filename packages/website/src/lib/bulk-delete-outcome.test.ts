@@ -164,6 +164,22 @@ describe('describeFolderDeleteOutcome', () => {
     });
   });
 
+  it('gives no reason for stopped folders when only some of them gave one', () => {
+    const outcome = describeFolderDeleteOutcome(
+      [
+        job({ prefix: 'a/', status: Failed, error: 'any reason' }),
+        // No error, so the reason a/ gave must not be pinned on b/.
+        job({ prefix: 'b/', status: Failed }),
+      ],
+      [],
+    );
+    expect(outcome).toStrictEqual({
+      tone: 'error',
+      title: 'Deletion stopped',
+      description: 'Deletion stopped in a/ and b/. Deleted 0 objects.',
+    });
+  });
+
   it('names three stopped folders and counts the rest', () => {
     const stopped = ['a/', 'b/', 'c/', 'd/', 'e/'].map((prefix) =>
       // No error, so the description names no reason.

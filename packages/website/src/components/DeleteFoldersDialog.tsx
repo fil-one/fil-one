@@ -58,8 +58,10 @@ export function DeleteFoldersDialog({
   isRunning,
 }: DeleteFoldersDialogProps) {
   // Once a job exists the work is server-side, so there is nothing left to
-  // confirm and closing the dialog does not stop it.
-  const started = jobs.length > 0;
+  // confirm and closing the dialog does not stop it. A folder whose job could
+  // not start also ends the confirmation: the dialog reports it rather than
+  // offering the same deletion again.
+  const started = jobs.length > 0 || unstartedPrefixes.length > 0;
   // Once Delete is pressed the requests are on their way and the deletion will
   // go ahead, so nothing may read as backing out of it until the jobs exist.
   const close = starting ? () => {} : onClose;

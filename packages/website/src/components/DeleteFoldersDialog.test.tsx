@@ -106,6 +106,14 @@ describe('DeleteFoldersDialog: once started', () => {
     expect(screen.getByText("Couldn't start deleting b/. Deleted 2 objects.")).toBeInTheDocument();
   });
 
+  it('reports the stop and offers no Delete when no folder could start', () => {
+    renderDialog({ folderPrefixes: ['a/'], unstartedPrefixes: ['a/'] });
+
+    expect(screen.getByText('Deletion stopped')).toBeInTheDocument();
+    expect(screen.getByText("Couldn't start deleting a/. Deleted 0 objects.")).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument();
+  });
+
   it('reports the folders deleted once every job completes', () => {
     renderDialog({
       folderPrefixes: ['a/', 'b/'],
