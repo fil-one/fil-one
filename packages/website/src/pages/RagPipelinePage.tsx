@@ -232,6 +232,13 @@ function RagPipelineView({
  * out to be off the allowlist sends none. The API Keys tab is disabled rather
  * than left to open, because its panel decides what to show from permissions
  * that come from the same pending `/me`.
+ *
+ * The API keys counter is a guess for the same reason: the loaded page shows it
+ * only to a caller who may list keys, which is not known yet. It is shown,
+ * because Owner, Admin and Member can list keys and only ReadOnly cannot, so a
+ * ReadOnly caller is the one who sees the counters go from three to two. Once
+ * `/me` has answered, the loaded page renders its own loading state with the
+ * counters that caller will keep.
  */
 export function RagPipelineSkeleton() {
   return (

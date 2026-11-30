@@ -105,10 +105,10 @@ const ENABLEMENT: Record<string, BucketRagEnablementResponse> = {
   'marketing-assets': { enabled: false, status: 'disabled', filesIndexed: 0, indexSize: 0 },
 };
 
-function renderPage() {
+function renderPage(role: OrgRole = OrgRole.Owner) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The page's own /me fixture, plus the permissions its gated controls read.
-  seedPermissions(client, OrgRole.Owner, ME);
+  seedPermissions(client, role, ME);
 
   const rootRoute = createRootRoute({ component: () => <RagPipelinePage /> });
   const objectsRoute = createRoute({
@@ -392,6 +392,34 @@ describe('RagPipelinePage — API Keys tab', () => {
     expect(within(stats).queryByText('Pricing')).not.toBeInTheDocument();
     expect(within(stats).queryByText(/\$15/)).not.toBeInTheDocument();
   });
+});
+
+describe('RagPipelinePage: counters while the buckets load', () => {
+  function getStatLabels() {
+    return within(screen.getByTestId('rag-pipeline-stats'))
+      .getAllByTestId('rag-pipeline-stat')
+      .map((stat) => stat.firstElementChild?.textContent);
+  }
+
+  // The buckets stay in flight, so the page is in its loading state; the role
+  // decides whether the caller may list keys.
+  it.each([
+    {
+      role: OrgRole.Member,
+      canListKeys: 'can',
+      labels: ['Files indexed', 'Index size', 'API keys'],
+    },
+    { role: OrgRole.ReadOnly, canListKeys: 'cannot', labels: ['Files indexed', 'Index size'] },
+  ])(
+    'shows the counters the loaded page keeps for a $role, who $canListKeys list keys',
+    async ({ role, labels }) => {
+      mockListBuckets.mockReturnValue(new Promise(() => {}));
+      renderPage(role);
+
+      expect(await screen.findByRole('status', { name: 'Loading buckets' })).toBeInTheDocument();
+      expect(getStatLabels()).toStrictEqual(labels);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

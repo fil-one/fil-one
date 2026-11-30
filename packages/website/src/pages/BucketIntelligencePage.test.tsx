@@ -78,6 +78,16 @@ describe('BucketIntelligencePage', () => {
     expect(screen.getByRole('status', { name: 'Loading buckets' })).toBeInTheDocument();
   });
 
+  it('shows the API keys counter while /me is loading, as most roles can list keys', () => {
+    mockGetMe.mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    const labels = screen
+      .getAllByTestId('rag-pipeline-stat')
+      .map((stat) => stat.firstElementChild?.textContent);
+    expect(labels).toStrictEqual(['Files indexed', 'Index size', 'API keys']);
+  });
+
   it('neither shows the feature nor redirects while /me is loading', () => {
     mockGetMe.mockReturnValue(new Promise(() => {}));
     renderPage();
