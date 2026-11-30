@@ -1,6 +1,8 @@
 import { OrgRole } from '@filone/shared';
 import type { InvitationSummary } from '@filone/shared';
 
+import { clsx } from 'clsx';
+
 import { Badge } from './Badge';
 import { Button } from './Button';
 import { Table } from './Table/Table';
@@ -93,8 +95,9 @@ export function InvitationsTable({
   const canResend = (invitation: InvitationSummary) =>
     Boolean(onResend) && Boolean(invitation.lastSendFailed) && mayManageTarget(invitation.role);
   const showActions = invitations.some((i) => canRevoke(i) || canResend(i));
-  // Picks the one place the role and status render: their own columns, or under
-  // the email below `sm`, where those columns are hidden.
+  // Picks the one place the role, status and actions render: their own columns,
+  // or under the email below `sm`, where an actions column would squeeze the
+  // email to a few characters.
   const isPhone = useMediaQuery(BELOW_SM_QUERY);
 
   return (
@@ -106,7 +109,7 @@ export function InvitationsTable({
               {label}
             </Table.Head>
           ))}
-          {showActions && (
+          {showActions && !isPhone && (
             <Table.Head>
               <span className="sr-only">Actions</span>
             </Table.Head>
@@ -135,6 +138,16 @@ export function InvitationsTable({
                   <InvitationStatus invitation={invitation} />
                 </div>
               )}
+              {isPhone && (canResend(invitation) || canRevoke(invitation)) && (
+                <div className="mt-2">
+                  <InvitationActions
+                    invitation={invitation}
+                    pending={pendingInviteIds.has(invitation.inviteId)}
+                    onResend={canResend(invitation) ? onResend : undefined}
+                    onRevoke={canRevoke(invitation) ? onRevoke : undefined}
+                  />
+                </div>
+              )}
             </Table.Cell>
 
             <Table.Cell className="hidden sm:table-cell">
@@ -149,41 +162,67 @@ export function InvitationsTable({
               {formatDate(invitation.expiresAt)}
             </Table.Cell>
 
-            {showActions && (
+            {showActions && !isPhone && (
               <Table.Cell className="text-right">
-                <div className="flex justify-end gap-1">
-                  {/* Visible rather than behind an overflow menu: the row's own
-                      status column says the send failed, and the fix for it
-                      belongs beside the problem rather than one click away. */}
-                  {canResend(invitation) && onResend && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={pendingInviteIds.has(invitation.inviteId)}
-                      aria-label={`Resend invitation to ${invitation.email}`}
-                      onClick={() => onResend(invitation)}
-                    >
-                      Resend
-                    </Button>
-                  )}
-                  {canRevoke(invitation) && onRevoke && (
-                    <Button
-                      variant="tertiary"
-                      size="sm"
-                      disabled={pendingInviteIds.has(invitation.inviteId)}
-                      aria-label={`Revoke invitation for ${invitation.email}`}
-                      onClick={() => onRevoke(invitation)}
-                    >
-                      Revoke
-                    </Button>
-                  )}
-                </div>
+                <InvitationActions
+                  invitation={invitation}
+                  pending={pendingInviteIds.has(invitation.inviteId)}
+                  onResend={canResend(invitation) ? onResend : undefined}
+                  onRevoke={canRevoke(invitation) ? onRevoke : undefined}
+                  className="justify-end"
+                />
               </Table.Cell>
             )}
           </Table.Row>
         ))}
       </Table.Body>
     </Table>
+  );
+}
+
+type InvitationActionsProps = {
+  invitation: InvitationSummary;
+  pending: boolean;
+  onResend?: (invitation: InvitationSummary) => void;
+  onRevoke?: (invitation: InvitationSummary) => void;
+  className?: string;
+};
+
+function InvitationActions({
+  invitation,
+  pending,
+  onResend,
+  onRevoke,
+  className,
+}: InvitationActionsProps) {
+  return (
+    <div className={clsx('flex gap-1', className)}>
+      {/* Visible rather than behind an overflow menu: the row's own status
+          says the send failed, and the fix for it belongs beside the problem
+          rather than one click away. */}
+      {onResend && (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={pending}
+          aria-label={`Resend invitation to ${invitation.email}`}
+          onClick={() => onResend(invitation)}
+        >
+          Resend
+        </Button>
+      )}
+      {onRevoke && (
+        <Button
+          variant="tertiary"
+          size="sm"
+          disabled={pending}
+          aria-label={`Revoke invitation for ${invitation.email}`}
+          onClick={() => onRevoke(invitation)}
+        >
+          Revoke
+        </Button>
+      )}
+    </div>
   );
 }
 

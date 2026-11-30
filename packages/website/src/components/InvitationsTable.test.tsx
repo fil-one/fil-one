@@ -39,4 +39,24 @@ describe('InvitationsTable at phone width', () => {
     const cells = screen.getAllByText(text).map((badge) => badge.closest('td'));
     expect(cells).toStrictEqual([emailCell]);
   });
+
+  it.each([
+    { action: 'Resend', name: `Resend invitation to ${INVITATION.email}` },
+    { action: 'Revoke', name: `Revoke invitation for ${INVITATION.email}` },
+  ])('shows $action once, in the email cell', ({ name }) => {
+    stubPhoneViewport();
+    render(
+      <InvitationsTable
+        // A failed send is what offers Resend.
+        invitations={[{ ...INVITATION, lastSendFailed: true }]}
+        mayManageTarget={() => true}
+        onResend={() => {}}
+        onRevoke={() => {}}
+      />,
+    );
+
+    const emailCell = screen.getByText(INVITATION.email).closest('td');
+    const cells = screen.getAllByRole('button', { name }).map((button) => button.closest('td'));
+    expect(cells).toStrictEqual([emailCell]);
+  });
 });
