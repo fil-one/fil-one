@@ -21,7 +21,7 @@ type Story = StoryObj<typeof BucketIntelligencePage>;
  * and every refetch trigger is switched off instead. Kept out of garbage
  * collection, since the story may open long after this file loads.
  */
-function clientWith(outcome: 'pending' | 'failed', keys: readonly (readonly unknown[])[]) {
+function createClientWith(outcome: 'pending' | 'failed', keys: readonly (readonly unknown[])[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const queryKey of keys) {
     client.setQueryDefaults(queryKey, {
@@ -42,7 +42,7 @@ function clientWith(outcome: 'pending' | 'failed', keys: readonly (readonly unkn
   return client;
 }
 
-function withClient(client: QueryClient): Story['decorators'] {
+function provideClient(client: QueryClient): Story['decorators'] {
   return [
     (Story) => (
       <QueryClientProvider client={client}>
@@ -54,19 +54,19 @@ function withClient(client: QueryClient): Story['decorators'] {
 
 /** `/me` has not answered yet, as after an organization switch clears it. */
 export const LoadingAccount: Story = {
-  decorators: withClient(clientWith('pending', [queryKeys.me])),
+  decorators: provideClient(createClientWith('pending', [queryKeys.me])),
 };
 
 /** `/me` failed, so the page cannot tell whether the caller may use the feature. */
 export const AccountUnavailable: Story = {
-  decorators: withClient(clientWith('failed', [queryKeys.me])),
+  decorators: provideClient(createClientWith('failed', [queryKeys.me])),
 };
 
 /** An allowlisted caller whose buckets and keys are still loading. */
 export const LoadingBuckets: Story = {
-  decorators: withClient(
+  decorators: provideClient(
     (() => {
-      const client = clientWith('pending', [queryKeys.ragBuckets, queryKeys.ragApiKeys]);
+      const client = createClientWith('pending', [queryKeys.ragBuckets, queryKeys.ragApiKeys]);
       seedPermissions(client, undefined, { ragAccess: true });
       client.setQueryDefaults(queryKeys.me, { staleTime: Infinity });
       return client;

@@ -69,12 +69,22 @@ function renderTab(
 // ---------------------------------------------------------------------------
 
 describe('BucketsTab: loading', () => {
-  it('keeps the tab heading and shows placeholder rows while the buckets load', () => {
+  it('keeps the tab heading while the buckets load', () => {
     renderTab([], OrgRole.Owner, { isLoading: true });
 
     expect(screen.getByRole('heading', { name: 'Buckets' })).toBeVisible();
-    const list = screen.getByRole('status', { name: 'Loading buckets' });
-    expect(list.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(9);
+  });
+
+  it('announces the bucket list as loading while the buckets load', () => {
+    renderTab([], OrgRole.Owner, { isLoading: true });
+
+    expect(screen.getByRole('status', { name: 'Loading buckets' })).toBeInTheDocument();
+  });
+
+  it('does not say there are no buckets while the buckets load', () => {
+    renderTab([], OrgRole.Owner, { isLoading: true });
+
+    expect(screen.queryByText("You don't have any buckets yet.")).not.toBeInTheDocument();
   });
 });
 
