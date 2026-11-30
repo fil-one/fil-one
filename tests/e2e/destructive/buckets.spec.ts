@@ -196,6 +196,9 @@ async function uploadNavigateToAndDeleteObject(page: Page, region: Region): Prom
   await page.locator('#object-delete-button').click();
   await page.locator('#confirm-dialog-confirm-button').click();
   await expect(page).toHaveURL(isBucketPage);
+  // Deleted, so the afterEach hook must not delete it again: in a versioned
+  // bucket a second delete would add a delete marker.
+  uploadsToDelete.splice(0);
 }
 
 // The objects the current test uploaded. A worker runs one test at a time, so
@@ -203,10 +206,10 @@ async function uploadNavigateToAndDeleteObject(page: Page, region: Region): Prom
 const uploadsToDelete: Array<{ region: Region; bucket: string; key: string }> = [];
 
 // Runs after every attempt, also one that failed or timed out, unlike a
-// `finally` in the test body: on a timeout Playwright abandons the body. A
-// passed attempt has already deleted its object through the UI, and deleting it
-// again succeeds. A failed cleanup only warns, so it never hides why the test
-// failed; the seed step sweeps what is left (see deleteStaleUploads).
+// `finally` in the test body: on a timeout Playwright abandons the body. An
+// attempt that reached its own delete step has emptied the list. A failed
+// cleanup only warns, so it never hides why the test failed; the seed step
+// sweeps what is left (see deleteStaleUploads).
 test.afterEach(async ({ page }) => {
   for (const object of uploadsToDelete.splice(0)) {
     try {

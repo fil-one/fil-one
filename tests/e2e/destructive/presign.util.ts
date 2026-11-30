@@ -11,6 +11,12 @@ export const UPLOAD_KEY_PREFIX = 'e2e-upload-';
 // provider.
 const STALE_UPLOAD_AGE_MS = 60 * 60 * 1000;
 
+// A storage provider can accept a connection and then stall. Without a limit,
+// a cleanup request would run into the Playwright timeout of the test or setup
+// step around it, and the step would fail instead of warning. The presign
+// requests to the console have Playwright's own request timeout.
+const STORAGE_REQUEST_TIMEOUT_MS = 15_000;
+
 // The cookie the console copies into the x-csrf-token header of every write.
 const CSRF_COOKIE_NAME = 'hs_csrf_token';
 
@@ -58,7 +64,10 @@ export async function deleteObject(
   { region, bucket, key }: { region: Region; bucket: string; key: string },
 ): Promise<void> {
   const { url } = await presignUrl(api, csrfToken, region, { op: 'deleteObject', bucket, key });
-  const response = await fetch(url, { method: 'DELETE' });
+  const response = await fetch(url, {
+    method: 'DELETE',
+    signal: AbortSignal.timeout(STORAGE_REQUEST_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(
       `DELETE of "${key}" in bucket "${bucket}" (${region}) returned ${response.status}: ` +
@@ -96,7 +105,9 @@ async function listUploads(
       prefix: UPLOAD_KEY_PREFIX,
       ...(continuationToken && { continuationToken }),
     });
-    const response = await fetch(url);
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(STORAGE_REQUEST_TIMEOUT_MS),
+    });
     const xml = await response.text();
     if (!response.ok) {
       throw new Error(`Listing bucket "${bucket}" (${region}) returned ${response.status}: ${xml}`);
