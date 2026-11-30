@@ -1138,6 +1138,29 @@ describe('setup-integrations', () => {
       ]);
     });
 
+    it('configures MCP sign-in for a personal stage, which shares the dev tenant', async () => {
+      ssmMock.on(GetParameterCommand).rejects({ name: 'ParameterNotFound' });
+      ssmMock.on(PutParameterCommand).resolves({});
+      mockStripeWebhookEndpoints.list.mockResolvedValue({ data: [] });
+      mockStripeWebhookEndpoints.create.mockResolvedValue({ id: 'we_1', secret: 'whsec_1' });
+
+      await handler(
+        buildCfnEvent({
+          RequestType: 'Create',
+          ResourceProperties: {
+            ServiceToken: 'arn:aws:lambda:us-east-1:123:function:setup',
+            SiteUrl: 'https://any-dev.example.com',
+            Stage: 'any-dev',
+            McpEnabled: 'true',
+          },
+        }),
+      );
+
+      expect(mockSetupMcpAuthorization.mock.calls).toStrictEqual([
+        [expect.any(String), 'https://any-dev.example.com'],
+      ]);
+    });
+
     it.each([
       ['MCP is off on the stage', 'false'],
       ['the stack predates the MCP switch', undefined],

@@ -417,8 +417,8 @@ async function handleSetup(
     tasks.push(setupAuth0EmailProvider(ctx.mgmtDomain, ctx.stage === 'production'));
     tasks.push(setupAuth0MfaAction(ctx.mgmtDomain));
     tasks.push(setupAuth0PasskeyAuth(ctx.mgmtDomain));
-    if (ctx.mcpEnabled) tasks.push(setupAuth0McpAuthorization(ctx.mgmtDomain, ctx.siteUrl));
   }
+  if (ctx.mcpEnabled) tasks.push(setupAuth0McpAuthorization(ctx.mgmtDomain, ctx.siteUrl));
 
   const [stripeResult] = await Promise.all(tasks);
   console.log('Setup complete:', {

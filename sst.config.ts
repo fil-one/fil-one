@@ -694,8 +694,9 @@ export default $config({
     const siteUrl = router.url;
     // The MCP endpoint, and the audience of the tokens it accepts. Alias hosts
     // are not separate resources: MCP is served on the canonical host only.
-    // Dark in production until launch; on everywhere else for testing.
-    const mcpEnabled = $app.stage !== 'production';
+    // Dark in production until launch; on for testing wherever the setup job
+    // configures MCP sign-in, which it skips on PR previews.
+    const mcpEnabled = $app.stage !== 'production' && !$app.stage.startsWith('pr-');
     const mcpResourceUrl = siteUrl.apply((url) => `${url.replace(/\/$/, '')}/api/mcp`);
 
     const auth0Domain = getAuth0Domain($app.stage);
