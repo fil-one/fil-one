@@ -191,7 +191,7 @@ and read access to the stage's SST secrets.
 | `rag-access.ts`                    | Enable, disable, or check RAG access for one email                                                                                                                                                             |
 | `unlock-tenants.ts`                | Set one org's tenants to `active` in every provisioned region (lifts a trial-limit, grace or leftover lock), production included; changes no billing; dry run by default, `--execute` unlocks                  |
 | `set-manual-billing.ts`            | Move one org onto manual billing (a sales agreement invoiced outside Stripe), or `--revert` it into the paid grace period; changes only the BillingTable row; dry run by default, `--execute` writes           |
-| `extend-trial.ts`                  | Reset a non-production test account back to a fresh `trialing` state, across Stripe, BillingTable, Aurora, and FTH                                                                                             |
+| `extend-trial.ts`                  | Extend a trialing org's user-facing trial end. Stripe `trial_end` is that date plus 7 days of grace, with no proration. Dry run by default. Refuses non-trialing, canceled, deleting, and manual orgs          |
 | `probe-trial-pause.ts`             | Check in the Stripe sandbox whether a metered trial can pause at or after trial end (it can't, as of FIL-1545); test key only, deletes what it creates                                                         |
 | `tail-logs.sh`                     | Tail CloudWatch logs for a Lambda function                                                                                                                                                                     |
 | `tail-tenant-setup-logs.sh`        | Tail logs for the Aurora tenant setup Lambda                                                                                                                                                                   |
@@ -220,6 +220,7 @@ and read access to the stage's SST secrets.
 | `billing-verify.ts`        | The checks behind `backfill-billing-to-org.ts --verify` — the flip PR's merge gate                         |
 | `org-conversion.ts`        | The same, for the org membership conversion                                                                |
 | `trial-entitlement-org.ts` | Which org a pre-existing trial claim was spent on, for `prefill-trial-entitlement-org.ts`                  |
+| `extend-trial-cli.ts`      | The flag mapping and the before/after report for `extend-trial.ts`                                         |
 | `region-reset.ts`          | What un-provisioning one region deletes, per account, and the plan the operator reads                      |
 | `region-reset-run.ts`      | Scanning, backup, confirmation and the deletes for a region reset                                          |
 | `forge-network.ts`         | The Forge networks, and each one's Management API URL and token for a stage                                |

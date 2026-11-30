@@ -253,6 +253,13 @@ export interface SubscriptionRecord {
   subscriptionStatus?: SubscriptionStatus;
   subscriptionId?: string;
   trialEndsAt?: string;
+  /**
+   * Per-account trial caps, in bytes. Absent means the plan defaults (1 TB
+   * storage, 2 TB egress). The trial-limit change writes them; readers fall
+   * back to the defaults when they are missing.
+   */
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
   gracePeriodEndsAt?: string;
   /** The billing period the meter reports against; written with the period end. */
   currentPeriodStart?: string;

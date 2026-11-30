@@ -2073,11 +2073,50 @@ export default $config({
       });
     }
 
+    // ── Trial limit changes (invoke-only) ───────────────────────────
+    // The Customer Usage Dashboard assumes this role through Vercel OIDC and
+    // may only invoke TrialLimitChange. The function has no URL and is not in
+    // the route manifest, so nothing on the public API can reach it.
+    //
+    // The trust is placeholders until deploy sets CUSTOMER_USAGE_DASHBOARD_VERCEL_*.
+    // It names no Fil One account id. `000000000000` in the default provider ARN
+    // is a placeholder, not an account this stack deploys to.
+    const {
+      customerUsageDashboardAssumeRolePolicy,
+      customerUsageDashboardInlinePolicy,
+      customerUsageDashboardInvokePermission,
+      readCustomerUsageDashboardOidcTrust,
+    } = await import('./packages/backend/src/lib/customer-usage-dashboard-access.js');
+    const oidcTrust = readCustomerUsageDashboardOidcTrust(process.env);
+    const trialLimitChange = createFn('TrialLimitChange', {
+      handler: 'packages/backend/src/handlers/change-trial-limits.handler',
+      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId],
+      timeout: '30 seconds',
+      memory: '256 MB',
+    });
+    const customerUsageDashboardRole = new aws.iam.Role('CustomerUsageDashboardRole', {
+      name: $interpolate`filone-${$app.stage}-customer-usage-dashboard`,
+      assumeRolePolicy: $jsonStringify(customerUsageDashboardAssumeRolePolicy(oidcTrust)),
+      inlinePolicies: [
+        {
+          name: 'invoke-trial-limit-change',
+          policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
+        },
+      ],
+    });
+    const invokePermission = customerUsageDashboardInvokePermission(
+      trialLimitChange.name,
+      customerUsageDashboardRole.arn,
+    );
+    new aws.lambda.Permission('CustomerUsageDashboardInvokeTrialLimitChange', invokePermission);
+
     return {
       baseUrl: siteUrl,
       ...(isLocal ? { apiUrl: api.url } : {}),
       ...(s3abBillingReadRoleArn ? { s3abBillingReadRoleArn } : {}),
       ...(s3abRespondRoleArn ? { s3abRespondRoleArn } : {}),
+      customerUsageDashboardRoleArn: customerUsageDashboardRole.arn,
+      trialLimitChangeFunctionName: trialLimitChange.name,
     };
   },
 });
