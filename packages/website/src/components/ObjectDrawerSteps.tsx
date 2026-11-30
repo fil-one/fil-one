@@ -174,7 +174,9 @@ function StepButton({
         aria-keyshortcuts={keys.shortcuts}
         aria-describedby={hintId}
         aria-disabled={!onStep || undefined}
-        className="focus-visible:brand-outline aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+        // IconButton styles only `disabled`, so its hover colours stay on an
+        // aria-disabled button unless they are put back to its resting ones here
+        className="focus-visible:brand-outline aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-zinc-500"
         onClick={onStep}
       />
       <span id={hintId} className="sr-only">
