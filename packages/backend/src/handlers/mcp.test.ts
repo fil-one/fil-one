@@ -748,7 +748,12 @@ describe('MCP tools that run a console route', () => {
     [
       'remove_member',
       { userId: 'any-member' },
-      { handler: 'remove-member', pathParameters: { userId: 'any-member' } },
+      {
+        handler: 'remove-member',
+        // Its handler waives members.manage for a member removing themself.
+        handlerChecksPermission: true,
+        pathParameters: { userId: 'any-member' },
+      },
     ],
   ])('%s runs its console route as the caller and returns its answer', async (tool, args, call) => {
     callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'answer' } });
