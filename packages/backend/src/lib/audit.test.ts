@@ -89,6 +89,8 @@ const DETAILS: { [T in AuditEventType]: AuditEventDetails[T] } = {
     bucketName: 'photos',
     trigger: 'policy_edited',
   },
+  'bucket.created': { region: 'eu-central-3', bucketName: 'photos' },
+  'bucket.deleted': { region: 'eu-central-3', bucketName: 'photos' },
 };
 
 function renamed(): AuditEventRecord<'org.renamed'> {
