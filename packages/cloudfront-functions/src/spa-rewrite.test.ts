@@ -4,14 +4,29 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
+interface QueryValue {
+  value: string;
+  multiValue?: { value: string }[];
+}
+
 interface CloudFrontRequest {
   method: string;
   uri: string;
-  querystring?: Record<string, { value: string }>;
+  querystring?: Record<string, QueryValue>;
   headers: Record<string, { value: string }>;
 }
 
-type Handler = (event: { request: CloudFrontRequest }) => CloudFrontRequest;
+interface CloudFrontResponse {
+  statusCode: number;
+  statusDescription: string;
+  headers: Record<string, { value: string }>;
+}
+
+// The handler returns either the request, possibly rewritten, or a redirect
+// response. Making every field of both optional lets the rewrite tests read
+// `.uri` directly, and the redirect tests compare the whole object.
+type HandlerResult = Partial<CloudFrontRequest> & Partial<CloudFrontResponse>;
+type Handler = (event: { request: CloudFrontRequest }) => HandlerResult;
 
 const sourceUrl = new URL('./spa-rewrite.js', import.meta.url);
 const source = readFileSync(sourceUrl, 'utf8');
@@ -20,6 +35,10 @@ const source = readFileSync(sourceUrl, 'utf8');
 // the deployed bytes rather than a second model of the routing logic.
 const handler = runInNewContext(`${source}; handler`) as Handler;
 const sstConfig = readFileSync(new URL('../../../sst.config.ts', import.meta.url), 'utf8');
+const sharedConstants = readFileSync(
+  new URL('../../shared/src/constants.ts', import.meta.url),
+  'utf8',
+);
 
 function request(
   uri: string,
@@ -27,15 +46,33 @@ function request(
     method = 'GET',
     destination = 'document',
     querystring,
+    host,
   }: {
     method?: string;
     destination?: string | null;
-    querystring?: Record<string, { value: string }>;
+    querystring?: Record<string, QueryValue>;
+    host?: string;
   } = {},
 ): CloudFrontRequest {
   const headers: Record<string, { value: string }> = {};
   if (destination !== null) headers['sec-fetch-dest'] = { value: destination };
+  if (host !== undefined) headers.host = { value: host };
   return { method, uri, headers, querystring };
+}
+
+// The handler runs in its own vm context, so a response it builds has that
+// context's Object prototype and never strictly equals one built here. A
+// structured clone brings it into this context without changing its fields.
+function redirectFor(req: CloudFrontRequest): HandlerResult {
+  return structuredClone(handler({ request: req }));
+}
+
+function redirectTo(location: string): CloudFrontResponse {
+  return {
+    statusCode: 308,
+    statusDescription: 'Permanent Redirect',
+    headers: { location: { value: location } },
+  };
 }
 
 function objectPaths(root: URL): string[] {
@@ -155,6 +192,89 @@ describe('SPA CloudFront rewrite', () => {
 
   it.each([...new Set(bucketObjects)])('passes bucket object %s through untouched', (uri) => {
     expect(handler({ request: request(uri) }).uri).toBe(uri);
+  });
+});
+
+describe('previous console host redirect', () => {
+  it('redirects to the console host in constants.ts', () => {
+    const canonicalHost = /PROD_CONSOLE_HOST = '([^']+)'/.exec(sharedConstants)?.[1];
+    expect(source).toContain(`var CANONICAL_ORIGIN = 'https://${canonicalHost}';`);
+  });
+
+  it('redirects from one of the console alias hosts in constants.ts', () => {
+    const aliasHosts = /PROD_CONSOLE_ALIAS_HOSTS = \[([^\]]*)\]/.exec(sharedConstants)?.[1] ?? '';
+    const previous = /var PREVIOUS_HOST = '([^']+)';/.exec(source)?.[1];
+    expect(aliasHosts).toContain(`'${previous}'`);
+  });
+
+  // The rest use the deployed hostnames from the source, so they test the same
+  // bytes CloudFront runs.
+  const oldHost = /var PREVIOUS_HOST = '([^']+)';/.exec(source)?.[1] ?? '';
+  const canonicalOrigin = /var CANONICAL_ORIGIN = '([^']+)';/.exec(source)?.[1] ?? '';
+
+  it.each([
+    ['root', '/', '/'],
+    ['root after the default root object', '/index.html', '/'],
+    ['console route', '/dashboard', '/dashboard'],
+    ['nested route', '/buckets/my.bucket.com/objects', '/buckets/my.bucket.com/objects'],
+    ['encoded route segment', '/buckets/example%20bucket', '/buckets/example%20bucket'],
+  ])('redirects a %s navigation to the same path on the console host', (_name, uri, path) => {
+    expect(redirectFor(request(uri, { host: oldHost }))).toStrictEqual(
+      redirectTo(`${canonicalOrigin}${path}`),
+    );
+  });
+
+  it('redirects a navigation from a client that sends no Fetch Metadata', () => {
+    expect(redirectFor(request('/dashboard', { host: oldHost, destination: null }))).toStrictEqual(
+      redirectTo(`${canonicalOrigin}/dashboard`),
+    );
+  });
+
+  it('matches the host case-insensitively', () => {
+    expect(redirectFor(request('/dashboard', { host: oldHost.toUpperCase() }))).toStrictEqual(
+      redirectTo(`${canonicalOrigin}/dashboard`),
+    );
+  });
+
+  it.each([
+    [
+      'single values, as received',
+      { tab: { value: 'billing' }, returnTo: { value: '%2Fbuckets%2Fa%26b' } },
+      'tab=billing&returnTo=%2Fbuckets%2Fa%26b',
+    ],
+    [
+      'a repeated key',
+      { id: { value: 'one', multiValue: [{ value: 'one' }, { value: 'two' }] } },
+      'id=one&id=two',
+    ],
+    ['a key with no value', { flag: { value: '' } }, 'flag'],
+  ])('keeps a query string with %s', (_name, querystring, query) => {
+    expect(redirectFor(request('/settings', { host: oldHost, querystring }))).toStrictEqual(
+      redirectTo(`${canonicalOrigin}/settings?${query}`),
+    );
+  });
+
+  it.each(['script', 'style', 'image', 'font', 'empty'])(
+    'leaves a sec-fetch-dest=%s request on the previous host alone',
+    (destination) => {
+      const original = request('/assets/index.js', { host: oldHost, destination });
+      expect(handler({ request: original })).toStrictEqual(original);
+    },
+  );
+
+  it.each(['HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'])(
+    'leaves a %s request on the previous host alone',
+    (method) => {
+      const original = request('/dashboard', { host: oldHost, method });
+      expect(handler({ request: original })).toStrictEqual(original);
+    },
+  );
+
+  it.each([
+    ['the console host', new URL(canonicalOrigin).host],
+    ['another alias', 'any-other-alias.example'],
+  ])('rewrites rather than redirects a navigation on %s', (_name, host) => {
+    expect(handler({ request: request('/dashboard', { host }) }).uri).toBe('/index.html');
   });
 });
 
