@@ -1,7 +1,18 @@
 import { Skeleton } from './Skeleton.js';
 
-/** Placeholder nav rows per group, matching the entries every role sees in each. */
-const NAV_GROUP_ROWS = [3, 2] as const;
+/**
+ * Placeholder nav rows per group. The real count depends on `/me`, which has
+ * not answered: most entries need a permission, and Bucket Intelligence needs
+ * the allowlist. These are the rows an Owner off the allowlist sees (Dashboard,
+ * Buckets and API Keys, then Members, Billing and Audit log), because whoever
+ * creates an organization is its Owner and Bucket Intelligence is open only to
+ * allowlisted accounts. Other callers see a different count, so for them the
+ * list grows or shrinks when the real sidebar lands.
+ */
+const NAV_GROUP_ROWS = [3, 3] as const;
+
+/** Label widths for the Documentation and Support rows in the sidebar footer. */
+const HELP_ROW_WIDTHS = ['w-24', 'w-14'] as const;
 
 /** One row shaped like a sidebar link: a 16px icon and a label on a 32px row. */
 function NavRowSkeleton({ width }: { width: string }) {
@@ -52,10 +63,20 @@ export function AppShellSkeleton() {
             ))}
           </div>
           <div className="flex-1" />
-          {/* User menu */}
-          <div className="flex items-center gap-2.5 px-4 pt-2 pb-3.5">
-            <Skeleton className="size-5 shrink-0 rounded-full" />
-            <Skeleton className="h-3 w-32" />
+          {/* Footer, as in `SidebarNav`: Documentation and Support, a divider,
+              then the user menu. */}
+          <div className="flex flex-col gap-0.5 p-2">
+            {HELP_ROW_WIDTHS.map((width) => (
+              <div key={width} className="flex items-center gap-2.5 px-3 py-1.5">
+                <Skeleton className="size-4 shrink-0" />
+                <Skeleton className={`h-3 ${width}`} />
+              </div>
+            ))}
+            <div className="my-1 border-t border-zinc-100" aria-hidden="true" />
+            <div className="flex items-center gap-2.5 px-2 py-1.5">
+              <Skeleton className="size-5 shrink-0 rounded-full" />
+              <Skeleton className="h-3 w-32" />
+            </div>
           </div>
         </div>
 
