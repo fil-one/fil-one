@@ -1,0 +1,79 @@
+import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
+
+/**
+ * BillingTable and UserInfoTable keys for an org. Written out here so this
+ * module does not import the subscription store, which pulls in sst.
+ * `ORG#{orgId}` / `SUBSCRIPTION` and `ORG#{orgId}` / `PROFILE` are those keys.
+ */
+export function orgPk(accountId: string): string {
+  return `ORG#${accountId}`;
+}
+
+export const SUBSCRIPTION_SK = 'SUBSCRIPTION';
+export const PROFILE_SK = 'PROFILE';
+
+export interface BillingRow {
+  subscriptionStatus?: string;
+  subscriptionId?: string;
+  trialEndsAt?: string;
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+  deletedAt?: string;
+}
+
+export interface TrialRowDeps {
+  dynamo: DynamoDBClient;
+  billingTableName: string;
+  userInfoTableName: string;
+}
+
+export async function readBilling(
+  accountId: string,
+  deps: TrialRowDeps,
+): Promise<BillingRow | undefined> {
+  const { Item } = await deps.dynamo.send(
+    new GetItemCommand({
+      TableName: deps.billingTableName,
+      Key: { pk: { S: orgPk(accountId) }, sk: { S: SUBSCRIPTION_SK } },
+      ConsistentRead: true,
+    }),
+  );
+  if (!Item) return undefined;
+  return billingRow(unmarshall(Item));
+}
+
+export async function readProfile(
+  accountId: string,
+  deps: TrialRowDeps,
+): Promise<{ deleting: boolean } | undefined> {
+  const { Item } = await deps.dynamo.send(
+    new GetItemCommand({
+      TableName: deps.userInfoTableName,
+      Key: { pk: { S: orgPk(accountId) }, sk: { S: PROFILE_SK } },
+      ConsistentRead: true,
+    }),
+  );
+  if (!Item) return undefined;
+  const raw = unmarshall(Item);
+  return { deleting: raw.deleting === true };
+}
+
+function billingRow(raw: Record<string, unknown>): BillingRow {
+  return {
+    subscriptionStatus: asString(raw.subscriptionStatus),
+    subscriptionId: asString(raw.subscriptionId),
+    trialEndsAt: asString(raw.trialEndsAt),
+    trialStorageLimitBytes: asNumber(raw.trialStorageLimitBytes),
+    trialEgressLimitBytes: asNumber(raw.trialEgressLimitBytes),
+    deletedAt: asString(raw.deletedAt),
+  };
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined;
+}
