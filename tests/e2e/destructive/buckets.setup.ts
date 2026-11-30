@@ -31,6 +31,12 @@ const SEED_PLAN: ReadonlyArray<{
   { role: 'disabled', needsActiveSubscription: true, uploads: false },
 ];
 
+// The sweep stops starting new requests once its budget is spent. The timeout
+// leaves room past the budget for the requests still in flight then (a presign
+// within Playwright's request timeout, then a DELETE within 15 s) and for the
+// bucket list. A sweep that reached the timeout would fail this setup project
+// and skip every browser project that depends on it.
+const STALE_UPLOAD_SWEEP_BUDGET_MS = 120_000;
 const STALE_UPLOAD_SWEEP_TIMEOUT_MS = 300_000;
 
 for (const { role, needsActiveSubscription, uploads } of SEED_PLAN) {
@@ -39,21 +45,34 @@ for (const { role, needsActiveSubscription, uploads } of SEED_PLAN) {
 
     if (uploads) {
       setup('delete stale uploads from every bucket', async ({ page }) => {
-        // One request per object, and the first sweep after a long gap can
-        // find a few hundred.
         setup.setTimeout(STALE_UPLOAD_SWEEP_TIMEOUT_MS);
+        const deadline = Date.now() + STALE_UPLOAD_SWEEP_BUDGET_MS;
         const csrfToken = await readCsrfToken(page.request);
         const buckets = await readBucketList(await page.request.get('/api/buckets'));
+        let deleted = 0;
         for (const { bucketName, region } of buckets) {
           if (!isRegion(region)) continue;
           // Only warns: a region whose storage backend is down must not stop
           // the whole suite over a cleanup, and the next run sweeps again.
           try {
-            await deleteStaleUploads(page.request, csrfToken, { region, bucket: bucketName });
+            const sweep = await deleteStaleUploads(page.request, csrfToken, {
+              region,
+              bucket: bucketName,
+              deadline,
+            });
+            deleted += sweep.deleted;
+            if (!sweep.finished) {
+              console.warn(
+                `Stopped sweeping stale ${role} uploads at the time budget after deleting ` +
+                  `${deleted}; the next run continues.`,
+              );
+              return;
+            }
           } catch (error) {
             console.warn(`Could not sweep stale uploads from "${bucketName}": ${String(error)}`);
           }
         }
+        console.log(`Deleted ${deleted} stale ${role} uploads.`);
       });
     }
 
