@@ -1612,6 +1612,10 @@ export default $config({
       'delete-bucket',
       // Also the grants list_objects needs: it reads with the tenant's console S3 key.
       'presign',
+      'get-usage',
+      'get-usage-trends',
+      'get-activity',
+      'list-audit-events',
     ] as const satisfies RouteHandler[];
     const mcpToolInfra = mcpToolRoutes.map((handler) => ROUTE_INFRA_CONFIGS[handler] ?? {});
     ROUTE_INFRA_CONFIGS.mcp = {
@@ -1625,6 +1629,8 @@ export default $config({
       extraLink: [...new Set(mcpToolInfra.flatMap((infra) => infra.extraLink ?? []))],
       // The longest any of those routes may take: create-bucket's.
       timeout: '30 seconds',
+      // The most any of them needs: get-activity's.
+      memory: '1024 MB',
     };
 
     for (const route of ROUTE_MANIFEST) {
