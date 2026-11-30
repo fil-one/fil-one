@@ -62,12 +62,13 @@ function request(
 
 // The handler runs in its own vm context, so a response it builds has that
 // context's Object prototype and never strictly equals one built here. A
-// structured clone brings it into this context without changing its fields.
-function redirectFor(req: CloudFrontRequest): HandlerResult {
+// structured clone of its result brings it into this context without changing
+// its fields.
+function runHandler(req: CloudFrontRequest): HandlerResult {
   return structuredClone(handler({ request: req }));
 }
 
-function redirectTo(location: string): CloudFrontResponse {
+function expectedRedirect(location: string): CloudFrontResponse {
   return {
     statusCode: 308,
     statusDescription: 'Permanent Redirect',
@@ -219,20 +220,20 @@ describe('previous console host redirect', () => {
     ['nested route', '/buckets/my.bucket.com/objects', '/buckets/my.bucket.com/objects'],
     ['encoded route segment', '/buckets/example%20bucket', '/buckets/example%20bucket'],
   ])('redirects a %s navigation to the same path on the console host', (_name, uri, path) => {
-    expect(redirectFor(request(uri, { host: oldHost }))).toStrictEqual(
-      redirectTo(`${canonicalOrigin}${path}`),
+    expect(runHandler(request(uri, { host: oldHost }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}${path}`),
     );
   });
 
   it('redirects a navigation from a client that sends no Fetch Metadata', () => {
-    expect(redirectFor(request('/dashboard', { host: oldHost, destination: null }))).toStrictEqual(
-      redirectTo(`${canonicalOrigin}/dashboard`),
+    expect(runHandler(request('/dashboard', { host: oldHost, destination: null }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/dashboard`),
     );
   });
 
   it('matches the host case-insensitively', () => {
-    expect(redirectFor(request('/dashboard', { host: oldHost.toUpperCase() }))).toStrictEqual(
-      redirectTo(`${canonicalOrigin}/dashboard`),
+    expect(runHandler(request('/dashboard', { host: oldHost.toUpperCase() }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/dashboard`),
     );
   });
 
@@ -249,26 +250,51 @@ describe('previous console host redirect', () => {
     ],
     ['a key with no value', { flag: { value: '' } }, 'flag'],
   ])('keeps a query string with %s', (_name, querystring, query) => {
-    expect(redirectFor(request('/settings', { host: oldHost, querystring }))).toStrictEqual(
-      redirectTo(`${canonicalOrigin}/settings?${query}`),
+    expect(runHandler(request('/settings', { host: oldHost, querystring }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/settings?${query}`),
     );
   });
 
+  it('redirects a HEAD for a console page, as link checkers send', () => {
+    expect(
+      runHandler(request('/dashboard', { host: oldHost, method: 'HEAD', destination: null })),
+    ).toStrictEqual(expectedRedirect(`${canonicalOrigin}/dashboard`));
+  });
+
+  // The handler returns the request object it was given, so each of these
+  // compares against a copy taken before the call.
   it.each(['script', 'style', 'image', 'font', 'empty'])(
-    'leaves a sec-fetch-dest=%s request on the previous host alone',
+    'leaves a sec-fetch-dest=%s request on the previous host unchanged',
     (destination) => {
-      const original = request('/assets/index.js', { host: oldHost, destination });
-      expect(handler({ request: original })).toStrictEqual(original);
+      const req = request('/dashboard', { host: oldHost, destination });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
     },
   );
 
-  it.each(['HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'])(
-    'leaves a %s request on the previous host alone',
+  it.each([
+    ['an asset', '/assets/index-abc123.js'],
+    ['a top-level bucket object', '/favicon.svg'],
+  ])('serves %s on the previous host to a client that sends no Fetch Metadata', (_name, uri) => {
+    const req = request(uri, { host: oldHost, destination: null });
+    const before = structuredClone(req);
+    expect(runHandler(req)).toStrictEqual(before);
+  });
+
+  it.each(['POST', 'PUT', 'DELETE', 'OPTIONS'])(
+    'leaves a %s request on the previous host unchanged',
     (method) => {
-      const original = request('/dashboard', { host: oldHost, method });
-      expect(handler({ request: original })).toStrictEqual(original);
+      const req = request('/dashboard', { host: oldHost, method });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
     },
   );
+
+  it('leaves a HEAD request on any other host unchanged', () => {
+    const req = request('/dashboard', { host: 'any-other-host.example', method: 'HEAD' });
+    const before = structuredClone(req);
+    expect(runHandler(req)).toStrictEqual(before);
+  });
 
   it.each([
     ['the console host', new URL(canonicalOrigin).host],

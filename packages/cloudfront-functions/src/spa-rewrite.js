@@ -6,28 +6,31 @@
 // so the tested code is the deployed code.
 //
 // Division of labour with CloudFront's ordered cache behaviors: `/api/*`,
-// `/login`, and `/logout` are ordered behaviors on the API origin, so those
-// requests never reach this function and need no guard here. Everything else
+// `/login`, `/logout` and `/.well-known/oauth-protected-resource/*` are
+// ordered behaviors on the API origin, so those requests never reach this
+// function and need no guard here. Everything else
 // falls to the `/*` default behavior on the website bucket, which is what this
 // function classifies. `/` is handled twice over: the distribution's
 // defaultRootObject already maps it to /index.html before the function runs,
 // and the rewrite below would produce the same URI.
 //
-// The same function moves navigations off the console's previous canonical
-// host: a page load there is redirected to the same path and query on the
-// canonical host. Nothing else is: the API keeps answering on the ordered
-// behaviors above, so scripts that call the old host with an API key keep
-// working (most HTTP clients drop the Authorization header when a redirect
-// changes host), and a tab still open on the old host keeps loading its
-// assets. src/spa-rewrite.test.ts checks both hostnames against
+// The same function moves page loads off the console's previous canonical
+// host: a GET or HEAD for a console page there is redirected to the same path
+// and query on the canonical host. Nothing else is: the API keeps answering on
+// the ordered behaviors above, so scripts that call the old host with an API
+// key keep working (most HTTP clients drop the Authorization header when a
+// redirect changes host), and asset and bucket-object requests are served as
+// before, so a tab still open on the old host keeps loading its assets. src/spa-rewrite.test.ts checks both hostnames against
 // packages/shared/src/constants.ts, since this file cannot import them.
 
 var PREVIOUS_HOST = 'app.fil.one';
 var CANONICAL_ORIGIN = 'https://app.filone.com';
 
-// CloudFront hands the query string over parsed. It is rebuilt as received,
-// without re-encoding, repeated keys included.
-function queryString(querystring) {
+// CloudFront hands the query string over parsed. It is rebuilt without
+// re-encoding, repeated keys included. The parsed form loses some detail: a
+// key with an empty value comes out bare, and repeats of one key come out
+// together.
+function formatQueryString(querystring) {
   var parts = [];
   for (var key in querystring) {
     var entry = querystring[key];
@@ -39,10 +42,8 @@ function queryString(querystring) {
   return parts.join('&');
 }
 
-function redirectToCanonical(uri, querystring) {
-  // The default root object may already have turned `/` into /index.html.
-  var path = uri === '/index.html' ? '/' : uri;
-  var query = queryString(querystring || {});
+function redirectToCanonical(path, querystring) {
+  var query = formatQueryString(querystring || {});
   return {
     statusCode: 308,
     statusDescription: 'Permanent Redirect',
@@ -50,13 +51,35 @@ function redirectToCanonical(uri, querystring) {
   };
 }
 
+// Every object in the website bucket sits either at the bucket root or under
+// an asset namespace, so these paths are S3's to answer, never client routes.
+// /.well-known holds protocol endpoints. A dot deeper in the path belongs to a
+// route parameter: S3 accepts bucket names such as my.bucket.com, and
+// /buckets/my.bucket.com has to stay a console deep link.
+function isBucketObjectPath(uri) {
+  if (
+    uri === '/assets' ||
+    uri.indexOf('/assets/') === 0 ||
+    uri === '/static' ||
+    uri.indexOf('/static/') === 0 ||
+    uri === '/.well-known' ||
+    uri.indexOf('/.well-known/') === 0
+  ) {
+    return true;
+  }
+  var segments = uri.split('/');
+  return segments.length === 2 && segments[1].indexOf('.') !== -1;
+}
+
 function handler(event) {
   var request = event.request;
   var uri = request.uri || '/';
 
-  // A navigation is a GET. Never turn a POST, HEAD, or OPTIONS into a
-  // successful HTML document.
-  if (request.method !== 'GET') {
+  // A navigation is a GET; HEAD is let through only so the previous host can
+  // redirect it. Never turn a POST, HEAD, or OPTIONS into a successful HTML
+  // document.
+  var method = request.method;
+  if (method !== 'GET' && method !== 'HEAD') {
     return request;
   }
 
@@ -68,39 +91,33 @@ function handler(event) {
   var headers = request.headers || {};
   var destination = headers['sec-fetch-dest'] ? headers['sec-fetch-dest'].value.toLowerCase() : '';
   var isNavigation = destination === '' || destination === 'document';
-
   var host = headers.host ? headers.host.value.toLowerCase() : '';
-  if (host === PREVIOUS_HOST && isNavigation) {
-    return redirectToCanonical(uri, request.querystring);
+  var redirectsHere = host === PREVIOUS_HOST && isNavigation;
+
+  // The default root object may already have turned `/` into /index.html,
+  // which would otherwise pass as a bucket object.
+  if (redirectsHere && uri === '/index.html') {
+    return redirectToCanonical('/', request.querystring);
   }
 
-  // Asset namespaces hold real objects, including extensionless ones, and
-  // /.well-known holds protocol endpoints. None of them are client routes.
-  if (
-    uri === '/assets' ||
-    uri.indexOf('/assets/') === 0 ||
-    uri === '/static' ||
-    uri.indexOf('/static/') === 0 ||
-    uri === '/.well-known' ||
-    uri.indexOf('/.well-known/') === 0
-  ) {
+  // Bucket objects pass through on every host, including the previous one, so
+  // a client that sends no Fetch Metadata still gets its assets there.
+  if (isBucketObjectPath(uri)) {
     return request;
   }
 
-  // Every object in the website bucket sits either at the bucket root or under
-  // the asset namespaces excluded above, so a suffixed top-level path is a
-  // concrete object and S3 should answer for it. A dot deeper in the path
-  // belongs to a route parameter: S3 accepts bucket names such as
-  // my.bucket.com, and /buckets/my.bucket.com has to stay a console deep link.
-  var segments = uri.split('/');
-  if (segments.length === 2 && segments[1].indexOf('.') !== -1) {
-    return request;
-  }
-
-  // Past the asset checks, Fetch Metadata is the whole classifier. Clients
+  // Past the bucket checks, Fetch Metadata is the whole classifier. Clients
   // with no Fetch Metadata still get the shell, which is what makes a deep link
   // shareable.
   if (!isNavigation) {
+    return request;
+  }
+
+  if (redirectsHere) {
+    return redirectToCanonical(uri, request.querystring);
+  }
+
+  if (method !== 'GET') {
     return request;
   }
 
