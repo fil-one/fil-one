@@ -78,25 +78,6 @@ describe('getUsageLimits', () => {
     expect(limits.storageLimitBytes).toBe(-1);
     expect(limits.egressLimitBytes).toBe(-1);
   });
-
-  it('returns the account trial caps when the account is not paid', () => {
-    expect(getUsageLimits(false, { trialStorageLimitBytes: 5 * TB_BYTES })).toStrictEqual({
-      storageLimitBytes: 5 * TB_BYTES,
-      egressLimitBytes: TRIAL_EGRESS_LIMIT,
-    });
-  });
-
-  it('stays unlimited for a paid account even when trial caps are stored', () => {
-    expect(
-      getUsageLimits(true, {
-        trialStorageLimitBytes: 5 * TB_BYTES,
-        trialEgressLimitBytes: TB_BYTES,
-      }),
-    ).toStrictEqual({
-      storageLimitBytes: UNLIMITED,
-      egressLimitBytes: UNLIMITED,
-    });
-  });
 });
 
 describe('getTrialCapLimits', () => {
@@ -147,11 +128,22 @@ describe('getTrialCapLimits', () => {
     });
   });
 
+  it('treats -1 as the default, not as unlimited', () => {
+    expect(
+      getTrialCapLimits({ trialStorageLimitBytes: -1, trialEgressLimitBytes: -1 }),
+    ).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
   it.each([
     ['missing', undefined],
     ['not a finite number', Number.NaN],
     ['infinite', Number.POSITIVE_INFINITY],
-    ['negative', -1],
+    ['negative', -5],
+    ['not an integer', 1.5],
+    ['larger than a safe integer', Number.MAX_SAFE_INTEGER + 1],
   ])('uses the default storage cap when the override is %s', (_label, trialStorageLimitBytes) => {
     expect(getTrialCapLimits({ trialStorageLimitBytes })).toStrictEqual({
       storageLimitBytes: TRIAL_STORAGE_LIMIT,
@@ -163,7 +155,9 @@ describe('getTrialCapLimits', () => {
     ['missing', undefined],
     ['not a finite number', Number.NaN],
     ['infinite', Number.NEGATIVE_INFINITY],
-    ['negative', -1],
+    ['negative', -5],
+    ['not an integer', 1.5],
+    ['larger than a safe integer', Number.MAX_SAFE_INTEGER + 1],
   ])('uses the default egress cap when the override is %s', (_label, trialEgressLimitBytes) => {
     expect(getTrialCapLimits({ trialEgressLimitBytes })).toStrictEqual({
       storageLimitBytes: TRIAL_STORAGE_LIMIT,

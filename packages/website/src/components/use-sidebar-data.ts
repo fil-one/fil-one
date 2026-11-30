@@ -51,14 +51,13 @@ export function useSidebarData() {
   const storageUsed = usage?.storage.usedBytes ?? 0;
   const egressUsed = usage?.egress.usedBytes ?? 0;
   const limitsKnown = billing !== undefined;
-  const storagePct =
-    limitsKnown && limits.storageLimitBytes > 0
-      ? Math.min(100, (storageUsed / limits.storageLimitBytes) * 100)
-      : 0;
-  const egressPct =
-    limitsKnown && limits.egressLimitBytes > 0
-      ? Math.min(100, (egressUsed / limits.egressLimitBytes) * 100)
-      : 0;
+  const storagePct = trialUsagePercent(
+    isTrialing,
+    limitsKnown,
+    storageUsed,
+    limits.storageLimitBytes,
+  );
+  const egressPct = trialUsagePercent(isTrialing, limitsKnown, egressUsed, limits.egressLimitBytes);
 
   return {
     me,
@@ -81,6 +80,24 @@ export function useSidebarData() {
     /** Whether a meter has a denominator to show. False hides the limit. */
     limitsKnown,
   };
+}
+
+/**
+ * How full a trial meter is.
+ *
+ * A cap of zero is already met, so the meter reads full. Any other trial cap
+ * is usage over that cap, clamped at full. Without a readable plan, or with a
+ * cap that is not a positive allowance, there is no meter to fill.
+ */
+function trialUsagePercent(
+  isTrialing: boolean,
+  limitsKnown: boolean,
+  usedBytes: number,
+  capBytes: number,
+): number {
+  if (isTrialing && capBytes === 0) return 100;
+  if (!limitsKnown || capBytes <= 0) return 0;
+  return Math.min(100, (usedBytes / capBytes) * 100);
 }
 
 function getSubscriptionFacts(subscription: Subscription | undefined) {

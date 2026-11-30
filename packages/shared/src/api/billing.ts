@@ -74,15 +74,17 @@ export interface Subscription {
   status: SubscriptionStatus;
   trialEndsAt?: string;
   /**
-   * Effective trial storage cap in bytes: the billing row's override when
-   * that attribute is a usable byte count, otherwise the 1 TB default.
-   * `GET /api/billing` always sends it, so a reader does not reimplement the
-   * fallback. Absent only on a response built without that read.
+   * Effective trial storage cap in bytes. `GET /api/billing` resolves it
+   * before sending: the billing row's raw override when that is a safe
+   * integer of zero or more bytes, otherwise the 1 TB default. The DynamoDB
+   * attribute of the same name holds the raw override, which may be absent
+   * or unusable. Absent on this type only for a response built without that
+   * read.
    */
   trialStorageLimitBytes?: number;
   /**
-   * Effective trial egress cap in bytes. Same rule as storage: the row's
-   * override, or the 2 TB default.
+   * Effective trial egress cap in bytes. Same split as storage: this field is
+   * the resolved cap, and the DynamoDB attribute is the raw override.
    */
   trialEgressLimitBytes?: number;
   /**

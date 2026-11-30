@@ -377,7 +377,7 @@ export interface UsageLimits {
 /**
  * Optional trial caps stored on an account's billing row.
  *
- * Each field is an override in bytes. Leave a field off when the row has no
+ * Each field is a raw override in bytes. Leave a field off when the row has no
  * such attribute: that cap stays at the product default.
  */
 export interface TrialCapOverrides {
@@ -388,10 +388,10 @@ export interface TrialCapOverrides {
 /**
  * The trial caps that apply to one account.
  *
- * A finite override of zero or more bytes wins for that cap. Zero is a real
- * cap: any usage meets it. A missing attribute, a negative number, or a
- * non-finite number is the default (1 TB of storage, 2 TB of egress). A row
- * written before these attributes existed therefore needs no migration.
+ * A safe integer of zero or more bytes wins for that cap. Zero is a real cap:
+ * any usage meets it. Anything else is the default (1 TB of storage, 2 TB of
+ * egress), including a missing attribute. A row written before these
+ * attributes existed therefore needs no migration.
  */
 export function getTrialCapLimits(overrides?: TrialCapOverrides): UsageLimits {
   return {
@@ -400,19 +400,27 @@ export function getTrialCapLimits(overrides?: TrialCapOverrides): UsageLimits {
   };
 }
 
+/**
+ * A usable byte count, or the product default.
+ *
+ * -1 means "use the default", not {@link UNLIMITED}. That sentinel is how a
+ * paid plan says storage has no ceiling. Read as a trial cap it would lock
+ * every trial, because any usage is at least -1. A fraction or a number past
+ * the safe integer range is not a byte count either.
+ */
 function storedTrialCap(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }
 
 /**
  * Storage and egress limits for the account's current plan.
  *
- * An active paid subscription is unlimited. Everyone else is on the trial
- * caps from {@link getTrialCapLimits}, including any per-account override.
+ * An active paid subscription is unlimited. Everyone else gets the product
+ * trial caps. A per-account override is {@link getTrialCapLimits}.
  */
-export function getUsageLimits(isActivePaid: boolean, overrides?: TrialCapOverrides): UsageLimits {
+export function getUsageLimits(isActivePaid: boolean): UsageLimits {
   if (isActivePaid) {
     return { storageLimitBytes: UNLIMITED, egressLimitBytes: UNLIMITED };
   }
-  return getTrialCapLimits(overrides);
+  return getTrialCapLimits();
 }

@@ -136,6 +136,63 @@ describe('usage-reporting-orchestrator', () => {
     });
   });
 
+  it('omits a trial cap the billing row stores as a string', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        subscriptionItem('org-1', {
+          // A string is not a byte count.
+          trialStorageLimitBytes: 'not-bytes',
+          trialEgressLimitBytes: 500_000_000_000,
+        }),
+      ],
+    });
+    mockOrgNames(['org-1']);
+    lambdaMock.on(InvokeCommand).resolves({});
+
+    await handler();
+
+    const payload = JSON.parse(
+      Buffer.from(
+        lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload as Uint8Array,
+      ).toString(),
+    );
+    expect({
+      trialStorageLimitBytes: payload.trialStorageLimitBytes,
+      trialEgressLimitBytes: payload.trialEgressLimitBytes,
+    }).toStrictEqual({
+      trialStorageLimitBytes: undefined,
+      trialEgressLimitBytes: 500_000_000_000,
+    });
+  });
+
+  it('passes a stored -1 so the worker applies the default', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        subscriptionItem('org-1', {
+          trialStorageLimitBytes: -1,
+          trialEgressLimitBytes: -1,
+        }),
+      ],
+    });
+    mockOrgNames(['org-1']);
+    lambdaMock.on(InvokeCommand).resolves({});
+
+    await handler();
+
+    const payload = JSON.parse(
+      Buffer.from(
+        lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload as Uint8Array,
+      ).toString(),
+    );
+    expect({
+      trialStorageLimitBytes: payload.trialStorageLimitBytes,
+      trialEgressLimitBytes: payload.trialEgressLimitBytes,
+    }).toStrictEqual({
+      trialStorageLimitBytes: -1,
+      trialEgressLimitBytes: -1,
+    });
+  });
+
   it('passes only the trial cap the billing row stores', async () => {
     ddbMock.on(ScanCommand).resolves({
       Items: [subscriptionItem('org-1', { trialEgressLimitBytes: 500_000_000_000 })],

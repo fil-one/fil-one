@@ -66,6 +66,17 @@ async function enforceTenantLocks({
     desired = 'active';
   }
 
+  // The numbers the comparison used, including a default filled in for a
+  // missing or unusable override. A later run can see why the tenant moved.
+  console.log('[usage-worker] Enforcing trial caps', {
+    orgId,
+    storageLimitBytes: limits.storageLimitBytes,
+    egressLimitBytes: limits.egressLimitBytes,
+    currentStorageBytes,
+    totalEgressBytes,
+    to: desired,
+  });
+
   const outcomes = await syncTenantStatusInProvisionedNetworks(orgId, desired);
 
   const updated = outcomes.filter((o) => o.outcome === 'updated');

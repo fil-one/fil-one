@@ -1508,6 +1508,56 @@ describe('get-billing baseHandler', () => {
       });
     });
 
+    it('reports a zero storage cap, which is a stored byte count', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialStorageLimitBytes: 0,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: 0,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
+
+    it('reports the default caps when the stored overrides are negative', async () => {
+      // -1 is the unlimited sentinel, not a byte count.
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialStorageLimitBytes: -1,
+          trialEgressLimitBytes: -1,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
+
+    it('reports an egress override and the default storage cap', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialEgressLimitBytes: 500_000_000_000,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+        trialEgressLimitBytes: 500_000_000_000,
+      });
+    });
+
     it('reports a storage override and the default egress cap', async () => {
       ddbMock.on(GetItemCommand).resolves(
         subscriptionItem({

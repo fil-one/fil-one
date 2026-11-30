@@ -277,7 +277,7 @@ describe('useSidebarData', () => {
       expect(vi.mocked(getUsageLimits).mock.calls).toStrictEqual([[true]]);
     });
 
-    it('returns 0% when the trial caps are 0', () => {
+    it('shows 100% when the trial caps are 0', () => {
       vi.mocked(getTrialCapLimits).mockReturnValueOnce({
         storageLimitBytes: 0,
         egressLimitBytes: 0,
@@ -287,8 +287,8 @@ describe('useSidebarData', () => {
         usage: { storage: { usedBytes: 100 }, egress: { usedBytes: 100 } },
       });
       const { result } = renderHook(() => useSidebarData());
-      expect(result.current.storagePct).toBe(0);
-      expect(result.current.egressPct).toBe(0);
+      expect(result.current.storagePct).toBe(100);
+      expect(result.current.egressPct).toBe(100);
     });
   });
 });

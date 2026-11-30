@@ -194,6 +194,27 @@ describe('DashboardPage — trial caps', () => {
     expect(screen.queryByText('/ 1 TB')).not.toBeInTheDocument();
     expect(screen.queryByText('/ 2 TB')).not.toBeInTheDocument();
   });
+
+  it('fills the meters when a trial cap is 0', async () => {
+    mockGetBilling.mockResolvedValue({
+      subscription: {
+        planId: PlanId.FreeTrial,
+        status: SubscriptionStatus.Trialing,
+        trialStorageLimitBytes: 0,
+        trialEgressLimitBytes: 0,
+      },
+    });
+    renderPage(OrgRole.Owner);
+
+    expect(await screen.findByRole('progressbar', { name: 'Storage usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '100',
+    );
+    expect(screen.getByRole('progressbar', { name: 'Egress usage' })).toHaveAttribute(
+      'aria-valuenow',
+      '100',
+    );
+  });
 });
 
 describe('DashboardPage — trial banner', () => {

@@ -398,6 +398,8 @@ export function usageLimits(
     return { storageLimitBytes: null, egressLimitBytes: null };
   }
   const limits = getTrialCapLimits(caps);
+  // A zero cap is a real allowance, but `|| null` drops it so no bar is drawn
+  // against zero. Callers must not read that null as "not a trial".
   return {
     storageLimitBytes: limits.storageLimitBytes || null,
     egressLimitBytes: limits.egressLimitBytes || null,

@@ -106,6 +106,18 @@ function DashboardLayout({
   );
 }
 
+/**
+ * How full a trial meter is.
+ *
+ * A cap of zero is already met, so the meter reads full. Any other positive
+ * cap is usage over that cap. A paid plan's unlimited sentinel draws no meter.
+ */
+function trialUsagePercent(isTrialing: boolean, usedBytes: number, capBytes: number): number {
+  if (isTrialing && capBytes === 0) return 100;
+  if (capBytes <= 0) return 0;
+  return Math.round((usedBytes / capBytes) * 100);
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -189,15 +201,12 @@ export function DashboardPage() {
 
   const trialCaps = getTrialCapLimits(billing?.subscription);
   const limits = isActivePaid ? getUsageLimits(true) : trialCaps;
-  const storagePct =
-    limits.storageLimitBytes > 0
-      ? Math.round((usage.storage.usedBytes / limits.storageLimitBytes) * 100)
-      : 0;
-
-  const egressPct =
-    limits.egressLimitBytes > 0
-      ? Math.round((usage.egress.usedBytes / limits.egressLimitBytes) * 100)
-      : 0;
+  const storagePct = trialUsagePercent(
+    isTrialing,
+    usage.storage.usedBytes,
+    limits.storageLimitBytes,
+  );
+  const egressPct = trialUsagePercent(isTrialing, usage.egress.usedBytes, limits.egressLimitBytes);
 
   return (
     <DashboardLayout headingRef={headingRef}>
