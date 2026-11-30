@@ -752,7 +752,7 @@ export default $config({
                 McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.14',
+                Version: '2.15',
               },
             },
           },
