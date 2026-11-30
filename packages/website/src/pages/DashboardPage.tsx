@@ -14,7 +14,7 @@ import { ProgressBar } from '../components/ProgressBar';
 import { Skeleton } from '../components/Skeleton';
 import { formatBytes } from '@filone/shared';
 
-import { PlanId, SubscriptionStatus, getUsageLimits } from '@filone/shared';
+import { PlanId, SubscriptionStatus, getTrialCapLimits, getUsageLimits } from '@filone/shared';
 
 import { getUsage, getBilling, getActivity } from '../lib/api.js';
 import { daysUntil, formatDateTime, formatDaysLeft } from '../lib/time.js';
@@ -187,7 +187,8 @@ export function DashboardPage() {
   // an estimate for a rate it does not pay.
   const cost = billing ? costDisclosure(billing.subscription, usage.storage.usedBytes) : null;
 
-  const limits = getUsageLimits(isActivePaid);
+  const trialCaps = getTrialCapLimits(billing?.subscription);
+  const limits = isActivePaid ? getUsageLimits(true) : trialCaps;
   const storagePct =
     limits.storageLimitBytes > 0
       ? Math.round((usage.storage.usedBytes / limits.storageLimitBytes) * 100)
@@ -262,8 +263,8 @@ export function DashboardPage() {
               </span>
               {isTrialing && (
                 <p className="mt-0.5 text-meta text-zinc-500">
-                  {formatBytes(limits.storageLimitBytes)} storage ·{' '}
-                  {formatBytes(limits.egressLimitBytes)} egress included
+                  {formatBytes(trialCaps.storageLimitBytes)} storage ·{' '}
+                  {formatBytes(trialCaps.egressLimitBytes)} egress included
                 </p>
               )}
               {isInactive && (
@@ -306,7 +307,11 @@ export function DashboardPage() {
               <span className="text-xl font-medium text-zinc-900">
                 {formatBytes(usage.storage.usedBytes)}
               </span>
-              {isTrialing && <span className="text-ui text-zinc-500">/ 1 TB</span>}
+              {isTrialing && (
+                <span className="text-ui text-zinc-500">
+                  / {formatBytes(trialCaps.storageLimitBytes)}
+                </span>
+              )}
             </div>
           </div>
           {isTrialing && <ProgressBar value={storagePct} size="sm" label="Storage usage" />}
@@ -330,7 +335,11 @@ export function DashboardPage() {
               <span className="text-xl font-medium text-zinc-900">
                 {formatBytes(usage.egress.usedBytes)}
               </span>
-              {isTrialing && <span className="text-ui text-zinc-500">/ 2 TB</span>}
+              {isTrialing && (
+                <span className="text-ui text-zinc-500">
+                  / {formatBytes(trialCaps.egressLimitBytes)}
+                </span>
+              )}
             </div>
           </div>
           {isTrialing && <ProgressBar value={egressPct} size="sm" label="Egress usage" />}

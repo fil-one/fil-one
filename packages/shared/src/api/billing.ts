@@ -74,6 +74,18 @@ export interface Subscription {
   status: SubscriptionStatus;
   trialEndsAt?: string;
   /**
+   * Effective trial storage cap in bytes: the billing row's override when
+   * that attribute is a usable byte count, otherwise the 1 TB default.
+   * `GET /api/billing` always sends it, so a reader does not reimplement the
+   * fallback. Absent only on a response built without that read.
+   */
+  trialStorageLimitBytes?: number;
+  /**
+   * Effective trial egress cap in bytes. Same rule as storage: the row's
+   * override, or the 2 TB default.
+   */
+  trialEgressLimitBytes?: number;
+  /**
    * When the period being billed began. Absent on accounts whose record predates
    * it being stored, so a console showing the period has to tolerate having only
    * the end date.

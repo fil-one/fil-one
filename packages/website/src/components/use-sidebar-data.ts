@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { SubscriptionStatus, getUsageLimits } from '@filone/shared';
+import { SubscriptionStatus, getTrialCapLimits, getUsageLimits } from '@filone/shared';
 import type { Subscription } from '@filone/shared';
 import { getBilling, getMe, getUsage } from '../lib/api.js';
 import { queryKeys, USAGE_STALE_TIME } from '../lib/query-client.js';
@@ -41,12 +41,13 @@ export function useSidebarData() {
     graceDays,
     graceEndsLabel,
   } = getSubscriptionFacts(billing?.subscription);
-  // `getUsageLimits(false)` is the free-tier allowance, which is the right
-  // answer for a trial and a lie for anyone whose plan the console cannot read:
-  // a Member on pay-as-you-go would have seen a meter filling toward 1 TB.
-  // Without billing there is no limit to measure against, so the meters show
-  // usage and drop the denominator.
-  const limits = getUsageLimits(isActivePaid);
+  // The trial caps are the account's overrides, or the 1 TB / 2 TB defaults.
+  // They are the right denominator for a trial and a lie for anyone whose plan
+  // the console cannot read: a Member on pay-as-you-go would have seen a meter
+  // filling toward 1 TB. Without billing there is no limit to measure against,
+  // so the meters show usage and drop the denominator. A paid plan is unlimited.
+  const trialCaps = getTrialCapLimits(billing?.subscription);
+  const limits = isActivePaid ? getUsageLimits(true) : trialCaps;
   const storageUsed = usage?.storage.usedBytes ?? 0;
   const egressUsed = usage?.egress.usedBytes ?? 0;
   const limitsKnown = billing !== undefined;
@@ -74,6 +75,9 @@ export function useSidebarData() {
     storagePct,
     egressUsed,
     egressPct,
+    /** Trial caps for the meters. The product defaults when the account has no override. */
+    storageLimitBytes: trialCaps.storageLimitBytes,
+    egressLimitBytes: trialCaps.egressLimitBytes,
     /** Whether a meter has a denominator to show. False hides the limit. */
     limitsKnown,
   };

@@ -252,6 +252,17 @@ export interface SubscriptionRecord {
   stripeCustomerId?: string;
   subscriptionStatus?: SubscriptionStatus;
   subscriptionId?: string;
+  /**
+   * Optional per-account override of the trial storage cap, in bytes.
+   * Absent means the 1 TB default. A row from before this attribute needs
+   * no backfill.
+   */
+  trialStorageLimitBytes?: number;
+  /**
+   * Optional per-account override of the trial egress cap, in bytes.
+   * Absent means the 2 TB default.
+   */
+  trialEgressLimitBytes?: number;
   trialEndsAt?: string;
   gracePeriodEndsAt?: string;
   /** The billing period the meter reports against; written with the period end. */

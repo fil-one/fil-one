@@ -71,7 +71,7 @@ const emphasisStyles: Record<StatEmphasis, string> = {
  * guessed at.
  */
 export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: UsageCardProps) {
-  const limits = usageLimits(subscription.status);
+  const limits = usageLimits(subscription.status, subscription);
   const cost = costDisclosure(subscription, storageBytesUsed);
   // Only a trial has allowances to fill, which is also the only state where
   // egress is capped rather than simply free.

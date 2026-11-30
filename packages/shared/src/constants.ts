@@ -374,10 +374,45 @@ export interface UsageLimits {
   egressLimitBytes: number; // -1 = unlimited
 }
 
-/** Derive storage & egress limits from whether the user has an active paid subscription. */
-export function getUsageLimits(isActivePaid: boolean): UsageLimits {
+/**
+ * Optional trial caps stored on an account's billing row.
+ *
+ * Each field is an override in bytes. Leave a field off when the row has no
+ * such attribute: that cap stays at the product default.
+ */
+export interface TrialCapOverrides {
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+}
+
+/**
+ * The trial caps that apply to one account.
+ *
+ * A finite override of zero or more bytes wins for that cap. Zero is a real
+ * cap: any usage meets it. A missing attribute, a negative number, or a
+ * non-finite number is the default (1 TB of storage, 2 TB of egress). A row
+ * written before these attributes existed therefore needs no migration.
+ */
+export function getTrialCapLimits(overrides?: TrialCapOverrides): UsageLimits {
+  return {
+    storageLimitBytes: storedTrialCap(overrides?.trialStorageLimitBytes, TRIAL_STORAGE_LIMIT),
+    egressLimitBytes: storedTrialCap(overrides?.trialEgressLimitBytes, TRIAL_EGRESS_LIMIT),
+  };
+}
+
+function storedTrialCap(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/**
+ * Storage and egress limits for the account's current plan.
+ *
+ * An active paid subscription is unlimited. Everyone else is on the trial
+ * caps from {@link getTrialCapLimits}, including any per-account override.
+ */
+export function getUsageLimits(isActivePaid: boolean, overrides?: TrialCapOverrides): UsageLimits {
   if (isActivePaid) {
     return { storageLimitBytes: UNLIMITED, egressLimitBytes: UNLIMITED };
   }
-  return { storageLimitBytes: TRIAL_STORAGE_LIMIT, egressLimitBytes: TRIAL_EGRESS_LIMIT };
+  return getTrialCapLimits(overrides);
 }

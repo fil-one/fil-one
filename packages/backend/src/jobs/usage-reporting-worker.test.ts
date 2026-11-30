@@ -324,6 +324,74 @@ describe('usage-reporting-worker', () => {
       expect(item.lockAction).toEqual({ S: 'write-locked' });
     });
 
+    it('keeps a trial active when storage is over the default cap but under the account override', async () => {
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 1_500_000_000_000 }], // 1.5 TB
+        egress: [],
+      });
+
+      await handler({ ...trialPayload, trialStorageLimitBytes: 5_000_000_000_000 });
+
+      expect(mockAuroraUpdateTenantStatus).not.toHaveBeenCalled();
+      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+      expect(item.lockAction).toEqual({ S: 'active' });
+    });
+
+    it('write-locks a trial that exceeds its storage override and not the default cap', async () => {
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 500_000_000_000 }], // 500 GB
+        egress: [],
+      });
+
+      await handler({ ...trialPayload, trialStorageLimitBytes: 100_000_000_000 });
+
+      expect(mockAuroraUpdateTenantStatus).toHaveBeenCalledWith(
+        'aurora-tenant-123',
+        'write-locked',
+      );
+      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+      expect(item.lockAction).toEqual({ S: 'write-locked' });
+    });
+
+    it('disables a trial that exceeds its egress override and not the default cap', async () => {
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 0 }],
+        egress: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 500_000_000_000 }], // 500 GB
+      });
+
+      await handler({ ...trialPayload, trialEgressLimitBytes: 100_000_000_000 });
+
+      expect(mockAuroraUpdateTenantStatus).toHaveBeenCalledWith('aurora-tenant-123', 'disabled');
+      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+      expect(item.lockAction).toEqual({ S: 'disabled' });
+    });
+
+    it('does not let a storage override raise the egress cap', async () => {
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 0 }],
+        egress: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 2_500_000_000_000 }], // 2.5 TB
+      });
+
+      await handler({ ...trialPayload, trialStorageLimitBytes: 5_000_000_000_000 });
+
+      expect(mockAuroraUpdateTenantStatus).toHaveBeenCalledWith('aurora-tenant-123', 'disabled');
+      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+      expect(item.lockAction).toEqual({ S: 'disabled' });
+    });
+
+    it('does not lock a paid account whose row still carries a low trial cap', async () => {
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 1_500_000_000_000 }],
+        egress: [],
+      });
+
+      await handler({ ...basePayload, trialStorageLimitBytes: 1 });
+
+      expect(mockAuroraUpdateTenantStatus).not.toHaveBeenCalled();
+      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+      expect(item.lockAction).toEqual({ S: 'skipped:paid' });
+    });
+
     it('trial egress exceeded — disabled', async () => {
       mockGetTenantUsageMetrics.mockResolvedValue({
         storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 0 }],

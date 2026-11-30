@@ -4,6 +4,7 @@ import {
   TRIAL_STORAGE_LIMIT,
   TRIAL_EGRESS_LIMIT,
   UNLIMITED,
+  getTrialCapLimits,
   getUsageLimits,
   getS3Endpoint,
   getAuth0Domain,
@@ -76,6 +77,98 @@ describe('getUsageLimits', () => {
     const limits = getUsageLimits(true);
     expect(limits.storageLimitBytes).toBe(-1);
     expect(limits.egressLimitBytes).toBe(-1);
+  });
+
+  it('returns the account trial caps when the account is not paid', () => {
+    expect(getUsageLimits(false, { trialStorageLimitBytes: 5 * TB_BYTES })).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('stays unlimited for a paid account even when trial caps are stored', () => {
+    expect(
+      getUsageLimits(true, {
+        trialStorageLimitBytes: 5 * TB_BYTES,
+        trialEgressLimitBytes: TB_BYTES,
+      }),
+    ).toStrictEqual({
+      storageLimitBytes: UNLIMITED,
+      egressLimitBytes: UNLIMITED,
+    });
+  });
+});
+
+describe('getTrialCapLimits', () => {
+  it('returns the default caps when the account has no overrides', () => {
+    expect(getTrialCapLimits()).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('returns the default caps when the override object is empty', () => {
+    expect(getTrialCapLimits({})).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('uses both stored caps when the account overrides each', () => {
+    expect(
+      getTrialCapLimits({
+        trialStorageLimitBytes: 5 * TB_BYTES,
+        trialEgressLimitBytes: 500 * TB_BYTES,
+      }),
+    ).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: 500 * TB_BYTES,
+    });
+  });
+
+  it('uses a stored storage cap and the default egress cap', () => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes: 5 * TB_BYTES })).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('uses a stored egress cap and the default storage cap', () => {
+    expect(getTrialCapLimits({ trialEgressLimitBytes: 500 * TB_BYTES })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: 500 * TB_BYTES,
+    });
+  });
+
+  it('keeps a zero cap, which is a stored byte count', () => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes: 0 })).toStrictEqual({
+      storageLimitBytes: 0,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a finite number', Number.NaN],
+    ['infinite', Number.POSITIVE_INFINITY],
+    ['negative', -1],
+  ])('uses the default storage cap when the override is %s', (_label, trialStorageLimitBytes) => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a finite number', Number.NaN],
+    ['infinite', Number.NEGATIVE_INFINITY],
+    ['negative', -1],
+  ])('uses the default egress cap when the override is %s', (_label, trialEgressLimitBytes) => {
+    expect(getTrialCapLimits({ trialEgressLimitBytes })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
   });
 });
 

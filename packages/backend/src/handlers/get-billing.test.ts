@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { PlanId, SubscriptionStatus } from '@filone/shared';
+import {
+  PlanId,
+  SubscriptionStatus,
+  TRIAL_EGRESS_LIMIT,
+  TRIAL_STORAGE_LIMIT,
+} from '@filone/shared';
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -47,6 +52,12 @@ import { buildEvent } from '../test/lambda-test-utilities.ts';
 // ---------------------------------------------------------------------------
 
 const USER_INFO = { userId: 'user-1', orgId: 'org-1' };
+
+/** Effective caps a row with no override reports. */
+const DEFAULT_TRIAL_CAPS = {
+  trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+  trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+};
 
 /** The subscription row's key, and the dead `CUSTOMER#` key the cleanup step deletes. */
 const ORG_KEY = { pk: { S: `ORG#${USER_INFO.orgId}` }, sk: { S: 'SUBSCRIPTION' } };
@@ -245,6 +256,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.None,
         status: SubscriptionStatus.Inactive,
       },
@@ -272,6 +284,7 @@ describe('get-billing baseHandler', () => {
       const body = JSON.parse(String(result.body));
       expect(body).toStrictEqual({
         subscription: {
+          ...DEFAULT_TRIAL_CAPS,
           planId: PlanId.None,
           status: SubscriptionStatus.Inactive,
         },
@@ -297,6 +310,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.None,
         status: SubscriptionStatus.Inactive,
       },
@@ -343,7 +357,11 @@ describe('get-billing baseHandler', () => {
       const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
 
       expect(JSON.parse(String(result.body))).toStrictEqual({
-        subscription: { planId: PlanId.Manual, status: SubscriptionStatus.Manual },
+        subscription: {
+          ...DEFAULT_TRIAL_CAPS,
+          planId: PlanId.Manual,
+          status: SubscriptionStatus.Manual,
+        },
       });
     });
 
@@ -391,7 +409,11 @@ describe('get-billing baseHandler', () => {
   > = {
     active: {
       record: { subscriptionStatus: SubscriptionStatus.Active, subscriptionId: 'sub_456' },
-      expected: { planId: PlanId.PayAsYouGo, status: SubscriptionStatus.Active },
+      expected: {
+        ...DEFAULT_TRIAL_CAPS,
+        planId: PlanId.PayAsYouGo,
+        status: SubscriptionStatus.Active,
+      },
     },
     // handlePaymentFailed's exact write shape: status + failure timestamp only.
     past_due: {
@@ -399,7 +421,11 @@ describe('get-billing baseHandler', () => {
         subscriptionStatus: SubscriptionStatus.PastDue,
         lastPaymentFailedAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
       },
-      expected: { planId: PlanId.PayAsYouGo, status: SubscriptionStatus.PastDue },
+      expected: {
+        ...DEFAULT_TRIAL_CAPS,
+        planId: PlanId.PayAsYouGo,
+        status: SubscriptionStatus.PastDue,
+      },
     },
     grace_period: {
       record: {
@@ -407,6 +433,7 @@ describe('get-billing baseHandler', () => {
         gracePeriodEndsAt: graceEndsAtStored,
       },
       expected: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.GracePeriod,
         gracePeriodEndsAt: graceEndsAtStored,
@@ -419,6 +446,7 @@ describe('get-billing baseHandler', () => {
         trialEndsAt: trialEndsAtStored,
       },
       expected: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.FreeTrial,
         status: SubscriptionStatus.Trialing,
         trialEndsAt: trialEndsAtStored,
@@ -452,6 +480,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
       monthlyMinimumCents: 499,
@@ -504,6 +533,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.FreeTrial,
         status: SubscriptionStatus.Trialing,
         trialEndsAt,
@@ -528,6 +558,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.GracePeriod,
         trialEndsAt: expiredTrialEndsAt,
@@ -572,6 +603,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.Active,
         currentPeriodEnd: '2026-04-01T00:00:00Z',
@@ -611,6 +643,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.Active,
         pricePerTbCents: 499,
@@ -643,6 +676,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.GracePeriod,
         trialEndsAt: expiredTrialEndsAt,
@@ -698,6 +732,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.Canceled,
         gracePeriodEndsAt: expiredGracePeriod,
@@ -728,6 +763,7 @@ describe('get-billing baseHandler', () => {
     const body = JSON.parse(String(result.body));
     expect(body).toStrictEqual({
       subscription: {
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.Active,
       },
@@ -743,6 +779,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
       monthlyMinimumCents: 499,
@@ -813,6 +850,7 @@ describe('get-billing baseHandler', () => {
     // Volume tiering picks one tier by total usage, so neither a minimum nor a
     // single rate would be true of it.
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
     });
@@ -834,6 +872,7 @@ describe('get-billing baseHandler', () => {
       const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
 
       expect(JSON.parse(String(result.body)).subscription).toStrictEqual({
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.PayAsYouGo,
         status: SubscriptionStatus.Active,
       });
@@ -882,6 +921,7 @@ describe('get-billing baseHandler', () => {
     // No minimum, but the per-unit rate is exact, so it is reported: this
     // customer really is billed $4.99 a TB with no floor under it.
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
       pricePerTbCents: 499,
@@ -900,6 +940,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.FreeTrial,
       status: SubscriptionStatus.Trialing,
       trialEndsAt,
@@ -1129,6 +1170,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
       monthlyMinimumCents: 499,
@@ -1153,6 +1195,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
     });
@@ -1166,6 +1209,7 @@ describe('get-billing baseHandler', () => {
 
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
       monthlyMinimumCents: 499,
@@ -1302,6 +1346,7 @@ describe('get-billing baseHandler', () => {
       expect(mockClaimTrialIfEligible).toHaveBeenCalledOnce();
       const body = JSON.parse(String(result.body));
       expect(body.subscription).toMatchObject({
+        ...DEFAULT_TRIAL_CAPS,
         planId: PlanId.FreeTrial,
         status: SubscriptionStatus.Trialing,
         trialEndsAt: '2099-01-01T00:00:00.000Z',
@@ -1332,6 +1377,7 @@ describe('get-billing baseHandler', () => {
 
         const body = JSON.parse(String(result.body));
         expect(body.subscription).toStrictEqual({
+          ...DEFAULT_TRIAL_CAPS,
           planId: PlanId.None,
           status: SubscriptionStatus.Inactive,
         });
@@ -1379,6 +1425,7 @@ describe('get-billing baseHandler', () => {
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
     });
@@ -1397,6 +1444,7 @@ describe('get-billing baseHandler', () => {
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.PayAsYouGo,
       status: SubscriptionStatus.Active,
     });
@@ -1415,9 +1463,112 @@ describe('get-billing baseHandler', () => {
     expect(result.statusCode).toBe(200);
     const body = JSON.parse(String(result.body));
     expect(body.subscription).toStrictEqual({
+      ...DEFAULT_TRIAL_CAPS,
       planId: PlanId.None,
       status: SubscriptionStatus.Inactive,
     });
     expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+  });
+
+  describe('trial cap overrides', () => {
+    const storedTrialEndsAt = '2099-01-01T00:00:00.000Z';
+
+    it('reports the default caps when the billing row has neither attribute', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialEndsAt: storedTrialEndsAt,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        status: SubscriptionStatus.Trialing,
+        trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
+
+    it('reports the caps stored on the billing row', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialEndsAt: storedTrialEndsAt,
+          trialStorageLimitBytes: 5_000_000_000_000,
+          trialEgressLimitBytes: 500_000_000_000,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: 5_000_000_000_000,
+        trialEgressLimitBytes: 500_000_000_000,
+      });
+    });
+
+    it('reports a storage override and the default egress cap', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialStorageLimitBytes: 5_000_000_000_000,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: 5_000_000_000_000,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
+
+    it('reports the default storage cap when the stored override is not a number', async () => {
+      // A string is not a byte count. The row still answers; that cap stays the default.
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          trialStorageLimitBytes: 'not-bytes',
+          trialEgressLimitBytes: 500_000_000_000,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+        trialEgressLimitBytes: 500_000_000_000,
+      });
+    });
+
+    it('reports the effective caps for a paid account, so a later reader can show them', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          subscriptionStatus: SubscriptionStatus.Active,
+          trialStorageLimitBytes: 5_000_000_000_000,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        status: SubscriptionStatus.Active,
+        trialStorageLimitBytes: 5_000_000_000_000,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
+
+    it('reports the default caps when the account has no billing row', async () => {
+      ddbMock.on(GetItemCommand).resolves({});
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body)).subscription).toMatchObject({
+        status: SubscriptionStatus.Inactive,
+        trialStorageLimitBytes: TRIAL_STORAGE_LIMIT,
+        trialEgressLimitBytes: TRIAL_EGRESS_LIMIT,
+      });
+    });
   });
 });

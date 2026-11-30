@@ -165,6 +165,37 @@ describe('DashboardPage — the plan panels', () => {
   });
 });
 
+describe('DashboardPage — trial caps', () => {
+  it('shows the default trial caps when the account has no overrides', async () => {
+    mockGetBilling.mockResolvedValue({
+      subscription: { planId: PlanId.FreeTrial, status: SubscriptionStatus.Trialing },
+    });
+    renderPage(OrgRole.Owner);
+
+    expect(await screen.findByText('1 TB storage · 2 TB egress included')).toBeInTheDocument();
+    expect(screen.getByText('/ 1 TB')).toBeInTheDocument();
+    expect(screen.getByText('/ 2 TB')).toBeInTheDocument();
+  });
+
+  it('shows the trial caps the billing status carries', async () => {
+    mockGetBilling.mockResolvedValue({
+      subscription: {
+        planId: PlanId.FreeTrial,
+        status: SubscriptionStatus.Trialing,
+        trialStorageLimitBytes: 5_000_000_000_000,
+        trialEgressLimitBytes: 500_000_000_000,
+      },
+    });
+    renderPage(OrgRole.Owner);
+
+    expect(await screen.findByText('5 TB storage · 500 GB egress included')).toBeInTheDocument();
+    expect(screen.getByText('/ 5 TB')).toBeInTheDocument();
+    expect(screen.getByText('/ 500 GB')).toBeInTheDocument();
+    expect(screen.queryByText('/ 1 TB')).not.toBeInTheDocument();
+    expect(screen.queryByText('/ 2 TB')).not.toBeInTheDocument();
+  });
+});
+
 describe('DashboardPage — trial banner', () => {
   it('hides the banner on dismiss and moves focus to the page heading', async () => {
     const billing = payAsYouGoBilling();

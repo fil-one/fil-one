@@ -3,10 +3,10 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import { Resource } from 'sst';
 import {
-  TRIAL_STORAGE_LIMIT,
-  TRIAL_EGRESS_LIMIT,
+  getTrialCapLimits,
   formatBytes,
   type TenantStatus,
+  type TrialCapOverrides,
 } from '@filone/shared';
 import {
   getCustomerExistence,
@@ -35,6 +35,12 @@ export interface UsageReportingWorkerPayload {
   stripeCustomerId: string;
   currentPeriodStart: string;
   subscriptionStatus: string;
+  /**
+   * Trial cap overrides copied from the billing row. Absent when that row has
+   * no such attribute; enforcement then uses the product defaults.
+   */
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
   reportDate: string;
 }
 
@@ -42,16 +48,19 @@ async function enforceTenantLocks({
   orgId,
   currentStorageBytes,
   totalEgressBytes,
+  trialCaps,
 }: {
   orgId: string;
   currentStorageBytes: number;
   totalEgressBytes: number;
+  trialCaps: TrialCapOverrides;
 }): Promise<string> {
+  const limits = getTrialCapLimits(trialCaps);
   // Determine desired status (disabled > write-locked > active).
   let desired: TenantStatus;
-  if (totalEgressBytes >= TRIAL_EGRESS_LIMIT) {
+  if (totalEgressBytes >= limits.egressLimitBytes) {
     desired = 'disabled';
-  } else if (currentStorageBytes >= TRIAL_STORAGE_LIMIT) {
+  } else if (currentStorageBytes >= limits.storageLimitBytes) {
     desired = 'write-locked';
   } else {
     desired = 'active';
@@ -127,6 +136,10 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
     isTrial,
     aggregate,
     meterCustomerMissing: usage.customerMissing,
+    trialCaps: {
+      trialStorageLimitBytes: event.trialStorageLimitBytes,
+      trialEgressLimitBytes: event.trialEgressLimitBytes,
+    },
   });
 
   await writeUsageAuditRecord({
@@ -161,8 +174,9 @@ async function resolveOrgSyncAndLockActions(params: {
   isTrial: boolean;
   aggregate: AggregateUsage;
   meterCustomerMissing: boolean;
+  trialCaps: TrialCapOverrides;
 }): Promise<{ orgSyncAction: string; lockAction: string }> {
-  const { orgId, userId, orgName, stripeCustomerId, isTrial, aggregate } = params;
+  const { orgId, userId, orgName, stripeCustomerId, isTrial, aggregate, trialCaps } = params;
 
   let customerMissing = params.meterCustomerMissing;
   let orgSyncAction: string;
@@ -184,6 +198,7 @@ async function resolveOrgSyncAndLockActions(params: {
       orgId,
       currentStorageBytes: aggregate.currentStorageBytes,
       totalEgressBytes: aggregate.totalEgressBytes,
+      trialCaps,
     });
 
   if (!customerMissing) {
@@ -215,6 +230,7 @@ async function resolveLockAction(params: {
   orgId: string;
   currentStorageBytes: number;
   totalEgressBytes: number;
+  trialCaps: TrialCapOverrides;
 }): Promise<string> {
   if (!params.isTrial) return 'skipped:paid';
   return safeEnforceTrialLocks(params);
@@ -224,6 +240,7 @@ async function safeEnforceTrialLocks(params: {
   orgId: string;
   currentStorageBytes: number;
   totalEgressBytes: number;
+  trialCaps: TrialCapOverrides;
 }): Promise<string> {
   try {
     return await enforceTenantLocks(params);
