@@ -3,6 +3,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { STORAGE_STATE } from './roles.util.ts';
 import { REGIONS, type Region } from './regions.util.ts';
 import { uniqueBucketName } from './buckets.util.ts';
+import { deleteObject, readCsrfToken, UPLOAD_KEY_PREFIX } from './presign.util.ts';
 
 // In-memory upload fixture so the test does not depend on a checked-in file.
 // The object key is minted per upload (see `uniqueObjectName`) so reusing a
@@ -13,7 +14,7 @@ const UPLOAD_FILE = {
 } as const;
 
 function uniqueObjectName(): string {
-  return `e2e-upload-${randomUUID()}.txt`;
+  return `${UPLOAD_KEY_PREFIX}${randomUUID()}.txt`;
 }
 
 // The upload tests put their object in a folder of its own. The bucket lists
@@ -21,7 +22,7 @@ function uniqueObjectName(): string {
 // left behind, so an object at the bucket root can land on any page. Opening
 // the folder lists that one object.
 function uniqueObjectFolder(): string {
-  return `e2e-upload-${randomUUID()}/`;
+  return `${UPLOAD_KEY_PREFIX}${randomUUID()}/`;
 }
 
 const UPLOAD_FILE_NAME = 'upload.txt';
@@ -159,13 +160,15 @@ async function submitUpload(
 }
 
 // Uploads an object into a folder of its own, opens it from the folder's
-// listing, and deletes it so the shared bucket does not keep growing. Callers
-// must raise the test timeout to UPLOAD_TEST_TIMEOUT_MS first (see
+// listing, and deletes it so the shared bucket does not keep growing. When a
+// step fails, the afterEach hook below deletes the object instead. Callers must
+// raise the test timeout to UPLOAD_TEST_TIMEOUT_MS first (see
 // submitUploadExpectingSuccess).
 async function uploadNavigateToAndDeleteObject(page: Page, region: Region): Promise<void> {
   const bucketName = await openFirstBucketInRegion(page, region);
   const objectFolder = uniqueObjectFolder();
   const objectKey = `${objectFolder}${UPLOAD_FILE_NAME}`;
+  uploadsToDelete.push({ region, bucket: bucketName, key: objectKey });
   const isBucketPage = (url: URL) =>
     url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region;
 
@@ -194,6 +197,25 @@ async function uploadNavigateToAndDeleteObject(page: Page, region: Region): Prom
   await page.locator('#confirm-dialog-confirm-button').click();
   await expect(page).toHaveURL(isBucketPage);
 }
+
+// The objects the current test uploaded. A worker runs one test at a time, so
+// the list never holds another test's object.
+const uploadsToDelete: Array<{ region: Region; bucket: string; key: string }> = [];
+
+// Runs after every attempt, also one that failed or timed out, unlike a
+// `finally` in the test body: on a timeout Playwright abandons the body. A
+// passed attempt has already deleted its object through the UI, and deleting it
+// again succeeds. A failed cleanup only warns, so it never hides why the test
+// failed; the seed step sweeps what is left (see deleteStaleUploads).
+test.afterEach(async ({ page }) => {
+  for (const object of uploadsToDelete.splice(0)) {
+    try {
+      await deleteObject(page.request, await readCsrfToken(page.request), object);
+    } catch (error) {
+      console.warn(`Could not delete "${object.key}" after the test: ${String(error)}`);
+    }
+  }
+});
 
 for (const region of REGIONS) {
   test.describe(`paid user (${region})`, () => {
