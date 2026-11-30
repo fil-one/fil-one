@@ -214,14 +214,21 @@ describe('previous console host redirect', () => {
   const canonicalOrigin = /var CANONICAL_ORIGIN = '([^']+)';/.exec(source)?.[1] ?? '';
 
   it.each([
-    ['root', '/', '/'],
-    ['root after the default root object', '/index.html', '/'],
-    ['console route', '/dashboard', '/dashboard'],
-    ['nested route', '/buckets/my.bucket.com/objects', '/buckets/my.bucket.com/objects'],
-    ['encoded route segment', '/buckets/example%20bucket', '/buckets/example%20bucket'],
-  ])('redirects a %s navigation to the same path on the console host', (_name, uri, path) => {
+    ['the root', '/'],
+    ['a console route', '/dashboard'],
+    ['a nested route', '/buckets/my.bucket.com/objects'],
+    ['an encoded route segment', '/buckets/example%20bucket'],
+  ])('redirects a navigation to %s to the same path on the console host', (_name, uri) => {
     expect(runHandler(request(uri, { host: oldHost }))).toStrictEqual(
-      expectedRedirect(`${canonicalOrigin}${path}`),
+      expectedRedirect(`${canonicalOrigin}${uri}`),
+    );
+  });
+
+  // The distribution's default root object turns `/` into /index.html before
+  // the function runs.
+  it('redirects a navigation to /index.html to the root on the console host', () => {
+    expect(runHandler(request('/index.html', { host: oldHost }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/`),
     );
   });
 
@@ -273,13 +280,17 @@ describe('previous console host redirect', () => {
   );
 
   it.each([
-    ['an asset', '/assets/index-abc123.js'],
-    ['a top-level bucket object', '/favicon.svg'],
-  ])('serves %s on the previous host to a client that sends no Fetch Metadata', (_name, uri) => {
-    const req = request(uri, { host: oldHost, destination: null });
-    const before = structuredClone(req);
-    expect(runHandler(req)).toStrictEqual(before);
-  });
+    ['GET', '/assets/index-abc123.js'],
+    ['GET', '/favicon.svg'],
+    ['HEAD', '/assets/index-abc123.js'],
+  ])(
+    'passes a %s for bucket object %s through on the previous host to a client that sends no Fetch Metadata',
+    (method, uri) => {
+      const req = request(uri, { host: oldHost, method, destination: null });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
+    },
+  );
 
   it.each(['POST', 'PUT', 'DELETE', 'OPTIONS'])(
     'leaves a %s request on the previous host unchanged',

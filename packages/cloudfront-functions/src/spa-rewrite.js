@@ -20,7 +20,8 @@
 // the ordered behaviors above, so scripts that call the old host with an API
 // key keep working (most HTTP clients drop the Authorization header when a
 // redirect changes host), and asset and bucket-object requests are served as
-// before, so a tab still open on the old host keeps loading its assets. src/spa-rewrite.test.ts checks both hostnames against
+// before, so a tab still open on the old host keeps loading its assets.
+// src/spa-rewrite.test.ts checks both hostnames against
 // packages/shared/src/constants.ts, since this file cannot import them.
 
 var PREVIOUS_HOST = 'app.fil.one';
@@ -106,9 +107,9 @@ function handler(event) {
     return request;
   }
 
-  // Past the bucket checks, Fetch Metadata is the whole classifier. Clients
-  // with no Fetch Metadata still get the shell, which is what makes a deep link
-  // shareable.
+  // Past the bucket checks, Fetch Metadata decides what is a navigation. On
+  // other hosts a client with no Fetch Metadata gets the shell, which is what
+  // makes a deep link shareable.
   if (!isNavigation) {
     return request;
   }

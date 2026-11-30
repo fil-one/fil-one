@@ -117,7 +117,7 @@ with the `cdn` transform, which assigns the default behavior's `functionAssociat
   than a 200 with no body. Browsers navigate with `GET`.
 - The function also redirects page loads on `app.fil.one`, the console's previous canonical host, to
   the same path and query on `app.filone.com` with a 308, for `GET` and `HEAD` alike. Bucket
-  objects, subresources and the API's ordered behaviors are not redirected, so API-key scripts and
+  objects (except `/index.html`, which stands for `/`), subresources and the API's ordered behaviors are not redirected, so API-key scripts and
   tabs still open on the old host keep working (2026-11, sc-251).
 - Static files in a subdirectory of `packages/website/public` would be served to `img`, `script`,
   and `style` requests but return the console shell when typed into the address bar. The
