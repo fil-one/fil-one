@@ -70,7 +70,17 @@ export const BUCKET_POLICY_TOOLS: ConsoleTool[] = [
       title: 'Delete bucket policy',
       description:
         "Delete a bucket's policy, which removes every member's access to it that the policy granted.",
-      inputSchema: BUCKET_IN_REGION,
+      inputSchema: {
+        ...BUCKET_IN_REGION,
+        properties: {
+          ...BUCKET_IN_REGION.properties,
+          etag: {
+            type: 'string',
+            description:
+              'The etag get_bucket_policy returned. Without it, the policy is deleted whatever it is now.',
+          },
+        },
+      },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
     toRouteCall: (args) => ({
@@ -78,6 +88,7 @@ export const BUCKET_POLICY_TOOLS: ConsoleTool[] = [
       baseHandler: deleteBucketPolicy,
       accessLevel: AccessLevel.Write,
       ...toBucketAddress(args),
+      ...(typeof args.etag === 'string' && { headers: { 'if-match': args.etag } }),
     }),
     toResult: (_body, args) => ({ bucketName: args.bucketName, policy: null }),
   },

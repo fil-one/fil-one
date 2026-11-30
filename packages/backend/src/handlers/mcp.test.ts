@@ -681,12 +681,13 @@ describe('MCP tools that run a console route', () => {
     );
   });
 
-  it('deletes a bucket’s policy through DELETE /api/buckets/{name}/policy and says the bucket has none', async () => {
+  it('deletes the policy version read, through DELETE /api/buckets/{name}/policy with If-Match, and says the bucket has none', async () => {
     callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
 
     const response = await callTool('delete_bucket_policy', {
       bucketName: 'any-bucket',
       region: S3Region.UsEast1,
+      etag: '"any-etag"',
     });
 
     expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
@@ -695,6 +696,7 @@ describe('MCP tools that run a console route', () => {
       accessLevel: AccessLevel.Write,
       pathParameters: { name: 'any-bucket' },
       queryStringParameters: { region: S3Region.UsEast1 },
+      headers: { 'if-match': '"any-etag"' },
     });
     expect(response.body.result.structuredContent).toStrictEqual({
       bucketName: 'any-bucket',
