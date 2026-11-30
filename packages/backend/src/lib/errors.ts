@@ -26,12 +26,14 @@ export class BucketNotEmptyError extends Error {
 // naive retry will hit BucketAlreadyExistsError (409). The message is user-facing
 // (the console shows it as is), so it names only steps a user can take: no access
 // key can be granted the S3 configuration actions, so it cannot point at the S3 API.
+// Every role that can create a bucket must be able to follow it, and a Member can
+// create a bucket but not delete one, so it also offers asking an Owner or Admin.
 export class BucketConfigurationError extends Error {
   readonly bucketName: string;
   constructor(bucketName: string, options?: ErrorOptions) {
     super(
       `Bucket "${bucketName}" was created, but its versioning or object lock settings could not be applied. ` +
-        `Delete the bucket on the Buckets page and create it again. ` +
+        `Delete it on the Buckets page, or ask an Owner or Admin to delete it, then create it again. ` +
         `If this keeps happening, contact support@filone.com.`,
       options,
     );
