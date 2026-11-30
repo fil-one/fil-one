@@ -51,11 +51,15 @@ Every read and write of object data goes through a [presigned URL](https://docs.
 
 The backend checks the user's role and the bucket policy, then signs with the org's console key, as the console's presign handler does. Fil One keeps only the console key's secret, in SSM, and no secret of a key a user creates, so it can't sign as a user's key. Lifetimes stay short, because an issued URL stays valid until it expires.
 
-### 6. No MCP-specific quotas or concurrency limits
+### 6. No tool creates or rotates an access key
+
+Creating or rotating a key returns its secret, so a tool that did either would hand an agent a credential that outlives its MCP token and works without it, outside every check the MCP runs. The agent gets object data through presigned URLs instead (decision 4). `list_access_keys` stays, because it returns no secrets. Deleting a key is left out with them, so creating, rotating and deleting keys stays in the console.
+
+### 7. No MCP-specific quotas or concurrency limits
 
 The route has the same limits as other console routes.
 
-### 7. Local mode stays a separate implementation
+### 8. Local mode stays a separate implementation
 
 filoneMCP's stdio package keeps working with the user's own scoped key. Sharing code with the hosted route can wait.
 
@@ -83,7 +87,7 @@ The database, the OAuth server and the stored customer keys go away; the remaini
 
 ### Follow-up work
 
-- Add the tools users need first, written against backend services: access keys, members and roles, usage and billing, bucket creation.
+- Add the tools users need first, written against backend services: members and roles, usage and billing, bucket creation.
 - Add a docs.filone.com page before turning on `MCP_ENABLED` in production; until then the PRs carry the `docs:gated` label.
 
 ## Alternatives considered
