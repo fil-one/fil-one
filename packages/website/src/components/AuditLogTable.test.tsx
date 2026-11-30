@@ -5,25 +5,22 @@ import type { AuditEvent } from '@filone/shared';
 
 import { AuditLogTable, type AuditLogTableProps } from './AuditLogTable';
 
-function auditEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
-  return {
-    eventId: 'any-event',
-    type: 'org.renamed',
-    actor: { kind: 'user', id: 'any-user', email: 'any@example.com' },
-    orgId: 'any-org',
-    subject: 'org:any-org',
-    details: {},
-    createdAt: '2026-08-15T12:00:00.000Z',
-    ttl: 1_800_000_000,
-    ...overrides,
-  } as AuditEvent;
-}
+const anyEvent: AuditEvent = {
+  eventId: 'any-event',
+  type: 'org.renamed',
+  actor: { kind: 'user', id: 'any-user', email: 'any@example.com' },
+  orgId: 'any-org',
+  subject: 'org:any-org',
+  details: { name: 'any name' },
+  createdAt: '2026-08-15T12:00:00.000Z',
+  ttl: 1_800_000_000,
+};
 
 function renderTable(props: Partial<AuditLogTableProps> = {}) {
   const callbacks = { onToggleExpand: vi.fn(), onFilterActor: vi.fn() };
   render(
     <AuditLogTable
-      events={[auditEvent()]}
+      events={[anyEvent]}
       isPending={false}
       filtered={false}
       expanded={null}
