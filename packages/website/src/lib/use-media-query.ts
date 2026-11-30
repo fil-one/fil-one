@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 /**
  * Tailwind's `sm` breakpoint (40rem). For a layout that must render a control
@@ -13,12 +13,15 @@ export const BELOW_SM_QUERY = '(width < 40rem)';
  * False where `matchMedia` is missing (jsdom), so tests render the desktop layout.
  */
 export function useMediaQuery(query: string): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
+  // React resubscribes whenever it is handed a new subscribe function, so this
+  // one is rebuilt only when the query changes, not on every render.
+  const subscribe = useCallback(
+    (onChange: () => void) => {
       const list = window.matchMedia?.(query);
       list?.addEventListener('change', onChange);
       return () => list?.removeEventListener('change', onChange);
     },
-    () => window.matchMedia?.(query).matches ?? false,
+    [query],
   );
+  return useSyncExternalStore(subscribe, () => window.matchMedia?.(query).matches ?? false);
 }
