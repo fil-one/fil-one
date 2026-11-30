@@ -170,7 +170,9 @@ function AuditFilters({ filters, members, onChange, onClear }: FiltersProps) {
       </label>
 
       {hasAuditFilters(filters) && (
-        <Button variant="tertiary" size="sm" onClick={onClear}>
+        // `justify-self-start` keeps it its own width: a grid item otherwise
+        // stretches across its column.
+        <Button variant="tertiary" size="sm" onClick={onClear} className="justify-self-start">
           Clear
         </Button>
       )}

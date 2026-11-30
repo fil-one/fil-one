@@ -202,7 +202,9 @@ export function MembersTable({
                     </span>
                   )}
                 </div>
-                <p className="truncate font-mono text-xs text-zinc-500">{member.userId}</p>
+                <p className="truncate font-mono text-xs text-zinc-500" title={member.userId}>
+                  {member.userId}
+                </p>
                 {/* The role column is hidden below `sm`, so the role rides here. */}
                 {isPhone && <div className="mt-2">{roleControl}</div>}
               </Table.Cell>
