@@ -1,6 +1,8 @@
 import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 
+import { refuse } from './extend-trial-error.ts';
+
 /**
  * BillingTable and UserInfoTable keys for an org. Written out here so this
  * module does not import the subscription store, which pulls in sst.
@@ -8,6 +10,16 @@ import { unmarshall } from '@aws-sdk/util-dynamodb';
  */
 export function orgPk(accountId: string): string {
   return `ORG#${accountId}`;
+}
+
+/**
+ * The org id a billing-row key may name. Blank and a `#` are refused: a hash
+ * would select a different row than the one the caller named.
+ */
+export function requireTrialAccountId(accountId: string | undefined): string {
+  const id = accountId?.trim() ?? '';
+  if (!id || id.includes('#')) refuse('account_required', 'An account id is required.');
+  return id;
 }
 
 export const SUBSCRIPTION_SK = 'SUBSCRIPTION';

@@ -11,12 +11,13 @@ import { sstResourceMock } from '../test/sst-resource-mock.ts';
 
 const mockRetrieve = vi.fn();
 const mockUpdate = vi.fn();
+const mockStripeClient = vi.fn(() => ({
+  subscriptions: { retrieve: mockRetrieve, update: mockUpdate },
+}));
 
 vi.mock('sst', () => sstResourceMock());
 vi.mock('../lib/stripe-client.ts', () => ({
-  getTrialChangeStripeClient: () => ({
-    subscriptions: { retrieve: mockRetrieve, update: mockUpdate },
-  }),
+  getTrialChangeStripeClient: () => mockStripeClient(),
 }));
 
 const ddbMock = mockClient(DynamoDBClient);
@@ -67,6 +68,7 @@ describe('change-trial-limits handler', () => {
     ddbMock.reset();
     mockRetrieve.mockReset();
     mockUpdate.mockReset();
+    mockStripeClient.mockClear();
     vi.useFakeTimers();
     vi.setSystemTime(NOW_MS);
     process.env.BILLING_TABLE_NAME = 'BillingTable';
@@ -147,7 +149,7 @@ describe('change-trial-limits handler', () => {
     });
   });
 
-  it('rejects an action other than preview or apply before it reads the account', async () => {
+  it('rejects an action other than preview, apply, or getTrialInfo before it reads the account', async () => {
     const result = await handler(event({ action: 'commit' }), context);
 
     expect(result).toMatchObject({ ok: false, code: 'invalid_input' });
@@ -200,5 +202,112 @@ describe('change-trial-limits handler', () => {
 
     expect(result).toMatchObject({ ok: false, code: 'manual_billing' });
     expect(mockUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('getTrialInfo', () => {
+  const ORG_ID = 'any-org';
+  const TRIAL_END = '2026-06-15T00:00:00.000Z';
+  const STORAGE_CAP = 4_000_000_000;
+
+  beforeEach(() => {
+    ddbMock.reset();
+    mockRetrieve.mockReset();
+    mockUpdate.mockReset();
+    mockStripeClient.mockClear();
+    process.env.BILLING_TABLE_NAME = 'BillingTable';
+    process.env.USER_INFO_TABLE_NAME = 'UserInfoTable';
+  });
+
+  function infoEvent(orgId: unknown = ` ${ORG_ID} `) {
+    return { action: 'getTrialInfo', orgId };
+  }
+
+  function subscriptionItem(attributes: Record<string, { S: string } | { N: string }> = {}) {
+    return {
+      pk: { S: `ORG#${ORG_ID}` },
+      sk: { S: 'SUBSCRIPTION' },
+      ...attributes,
+    };
+  }
+
+  it('returns the stored trial end and raw caps for the org', async () => {
+    ddbMock.on(GetItemCommand).resolves({
+      Item: subscriptionItem({
+        trialEndsAt: { S: TRIAL_END },
+        trialStorageLimitBytes: { N: String(STORAGE_CAP) },
+        trialEgressLimitBytes: { N: '0' },
+      }),
+    });
+
+    const result = await handler(infoEvent(), context);
+
+    expect(result).toStrictEqual({
+      orgId: ORG_ID,
+      trialEndsAt: TRIAL_END,
+      trialStorageLimitBytes: STORAGE_CAP,
+      trialEgressLimitBytes: 0,
+      found: true,
+    });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(GetItemCommand)[0]?.args[0].input).toMatchObject({
+      TableName: 'BillingTable',
+      Key: { pk: { S: `ORG#${ORG_ID}` }, sk: { S: 'SUBSCRIPTION' } },
+    });
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+    expect(mockStripeClient).not.toHaveBeenCalled();
+    expect(mockRetrieve).not.toHaveBeenCalled();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('returns found false when the org has no subscription row', async () => {
+    ddbMock.on(GetItemCommand).resolves({});
+
+    const result = await handler(infoEvent(ORG_ID), context);
+
+    expect(result).toStrictEqual({
+      orgId: ORG_ID,
+      trialEndsAt: null,
+      trialStorageLimitBytes: null,
+      trialEgressLimitBytes: null,
+      found: false,
+    });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+    expect(mockStripeClient).not.toHaveBeenCalled();
+  });
+
+  it('returns a null trial end when the row does not store one', async () => {
+    ddbMock.on(GetItemCommand).resolves({
+      Item: subscriptionItem({
+        trialStorageLimitBytes: { N: String(STORAGE_CAP) },
+      }),
+    });
+
+    const result = await handler(infoEvent(ORG_ID), context);
+
+    expect(result).toStrictEqual({
+      orgId: ORG_ID,
+      trialEndsAt: null,
+      trialStorageLimitBytes: STORAGE_CAP,
+      trialEgressLimitBytes: null,
+      found: true,
+    });
+  });
+
+  it.each([
+    ['blank', '  ', 'account_required', 'An account id is required.'],
+    ['containing a hash', 'any#org', 'account_required', 'An account id is required.'],
+    ['not a string', 4, 'invalid_input', 'orgId must be a string.'],
+  ])('refuses an org id that is %s before it reads', async (_label, orgId, code, message) => {
+    ddbMock.on(GetItemCommand).resolves({
+      Item: subscriptionItem({ trialEndsAt: { S: TRIAL_END } }),
+    });
+
+    const result = await handler(infoEvent(orgId), context);
+
+    expect(result).toMatchObject({ ok: false, code, message });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
+    expect(mockStripeClient).not.toHaveBeenCalled();
   });
 });

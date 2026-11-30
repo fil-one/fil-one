@@ -2075,8 +2075,13 @@ export default $config({
 
     // ── Trial limit changes (invoke-only) ───────────────────────────
     // The function has no URL and is not in the route manifest. Tables are
-    // named in the environment and granted only the actions the transaction
-    // uses; linking them would grant the whole DynamoDB API.
+    // named in the environment and granted only the actions the code uses;
+    // linking them would grant the whole DynamoDB API.
+    //
+    // Actions are preview, apply, and getTrialInfo. getTrialInfo is one
+    // GetItem of the BillingTable subscription row. It adds no permission:
+    // GetItem is already granted, and the write actions below stay for apply.
+    // The read does not use the UserInfo grant or the Stripe secret.
     const {
       CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
       CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM,
