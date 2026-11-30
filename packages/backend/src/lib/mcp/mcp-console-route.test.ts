@@ -73,6 +73,18 @@ describe('callConsoleRoute', () => {
     expect(baseHandler).not.toHaveBeenCalled();
   });
 
+  it('leaves the permission to a handler that checks its own, for a role without it', async () => {
+    // remove-member names members.manage, which a member lacks.
+    await callConsoleRoute(mcpEvent(OrgRole.Member), {
+      handler: 'remove-member',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+      handlerChecksPermission: true,
+    });
+
+    expect(baseHandler).toHaveBeenCalledOnce();
+  });
+
   it('refuses a write-level route without calling the handler while the org is in a grace period', async () => {
     getSubscription.mockResolvedValue({
       pk: 'ORG#any-org',

@@ -138,6 +138,8 @@ export const MEMBER_TOOLS: ConsoleTool[] = [
     },
     toRouteCall: (args) => ({
       handler: 'remove-member',
+      // A member may remove themself without members.manage.
+      handlerChecksPermission: true,
       baseHandler: removeMember,
       accessLevel: ACCESS_LEVEL,
       pathParameters: { userId: String(args.userId) },

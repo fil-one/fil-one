@@ -16,6 +16,8 @@ export interface ConsoleRouteCall {
   baseHandler: ConsoleHandler;
   /** The access level the route's subscription guard runs at. */
   accessLevel: AccessLevel;
+  /** The route's chain gates on membership only and its handler checks the manifest's permission. */
+  handlerChecksPermission?: true;
   pathParameters?: Record<string, string>;
   queryStringParameters?: Record<string, string>;
   /** Request headers the route reads, such as a precondition, in lowercase. */
@@ -51,7 +53,8 @@ export async function callConsoleRoute(
     isBase64Encoded: false,
   };
   const refused =
-    checkRouteRequirement(event, call.handler) ?? (await checkWriteAccess(event, call));
+    (call.handlerChecksPermission ? undefined : checkRouteRequirement(event, call.handler)) ??
+    (await checkWriteAccess(event, call));
   if (refused) return toConsoleRouteResult(refused);
   const answer = await runHandler(event, call);
   const headers = typeof answer === 'string' ? undefined : answer.headers;
