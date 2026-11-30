@@ -40,9 +40,11 @@ export async function callConsoleRoute(
   mcpEvent: AuthenticatedEvent,
   call: ConsoleRouteCall,
 ): Promise<ConsoleRouteResult> {
+  // A precondition on the MCP request is not one on the tool's write.
+  const { 'if-match': _ifMatch, 'if-none-match': _ifNoneMatch, ...mcpHeaders } = mcpEvent.headers;
   const event: AuthenticatedEvent = {
     ...mcpEvent,
-    headers: { ...mcpEvent.headers, ...call.headers },
+    headers: { ...mcpHeaders, ...call.headers },
     pathParameters: call.pathParameters,
     queryStringParameters: call.queryStringParameters,
     body: call.body === undefined ? undefined : JSON.stringify(call.body),

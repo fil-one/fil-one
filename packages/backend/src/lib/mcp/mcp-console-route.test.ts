@@ -122,6 +122,15 @@ describe('callConsoleRoute', () => {
     );
   });
 
+  it('sends the route no precondition the MCP request itself carried', async () => {
+    await callConsoleRoute(
+      { ...mcpEvent(OrgRole.Owner), headers: { 'if-match': '"outer"', 'if-none-match': '*' } },
+      { handler: 'put-bucket-policy', baseHandler, accessLevel: AccessLevel.Read },
+    );
+
+    expect(baseHandler.mock.calls[0][0].headers).toStrictEqual({});
+  });
+
   it('returns the headers the route answered with', async () => {
     baseHandler.mockResolvedValue({ statusCode: 204, headers: { ETag: '"any-etag"' }, body: '' });
 
