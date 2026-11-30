@@ -86,6 +86,13 @@ export interface RouteManifestEntry {
    * otherwise.
    */
   ragAllowlisted?: boolean;
+  /**
+   * Set on the `authenticated` routes whose `authMiddleware` reads an Auth0
+   * access token from `Authorization: Bearer` instead of the session cookies.
+   * No credential reaches them that a browser attaches on its own, so they
+   * carry no CSRF check.
+   */
+  bearerToken?: boolean;
 }
 
 const MANIFEST = [
@@ -96,6 +103,28 @@ const MANIFEST = [
     handler: 'list-buckets',
     category: 'authenticated',
     requires: 'buckets.read',
+  },
+  // ── MCP ──────────────────────────────────────────────────────────
+  {
+    method: 'POST',
+    path: '/api/mcp',
+    handler: 'mcp',
+    category: 'authenticated',
+    requires: 'in-handler',
+    bearerToken: true,
+  },
+  // Streamable HTTP asks a server that offers no event stream to refuse GET with 405.
+  {
+    method: 'GET',
+    path: '/api/mcp',
+    handler: 'mcp-get',
+    category: 'public',
+  },
+  {
+    method: 'GET',
+    path: '/.well-known/oauth-protected-resource/api/mcp',
+    handler: 'mcp-resource-metadata',
+    category: 'public',
   },
   {
     method: 'POST',
