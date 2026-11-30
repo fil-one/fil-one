@@ -2074,48 +2074,92 @@ export default $config({
     }
 
     // ── Trial limit changes (invoke-only) ───────────────────────────
-    // The Customer Usage Dashboard assumes this role through Vercel OIDC and
-    // may only invoke TrialLimitChange. The function has no URL and is not in
-    // the route manifest, so nothing on the public API can reach it.
-    //
-    // The trust is placeholders until deploy sets CUSTOMER_USAGE_DASHBOARD_VERCEL_*.
-    // It names no Fil One account id. `000000000000` in the default provider ARN
-    // is a placeholder, not an account this stack deploys to.
+    // The function has no URL and is not in the route manifest. Tables are
+    // named in the environment and granted only the actions the transaction
+    // uses; linking them would grant the whole DynamoDB API.
     const {
+      CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
+      CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM,
       customerUsageDashboardAssumeRolePolicy,
+      customerUsageDashboardEnvironments,
       customerUsageDashboardInlinePolicy,
-      customerUsageDashboardInvokePermission,
-      readCustomerUsageDashboardOidcTrust,
+      customerUsageDashboardRoleName,
     } = await import('./packages/backend/src/lib/customer-usage-dashboard-access.js');
-    const oidcTrust = readCustomerUsageDashboardOidcTrust(process.env);
     const trialLimitChange = createFn('TrialLimitChange', {
       handler: 'packages/backend/src/handlers/change-trial-limits.handler',
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId],
+      link: [stripeSecretKey],
+      environment: {
+        BILLING_TABLE_NAME: billingTable.name,
+        USER_INFO_TABLE_NAME: userInfoTable.name,
+      },
+      permissions: [
+        {
+          actions: [
+            'dynamodb:GetItem',
+            'dynamodb:UpdateItem',
+            'dynamodb:PutItem',
+            'dynamodb:ConditionCheckItem',
+          ],
+          resources: [billingTable.arn],
+        },
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:ConditionCheckItem'],
+          resources: [userInfoTable.arn],
+        },
+      ],
       timeout: '30 seconds',
       memory: '256 MB',
     });
-    const customerUsageDashboardRole = new aws.iam.Role('CustomerUsageDashboardRole', {
-      name: $interpolate`filone-${$app.stage}-customer-usage-dashboard`,
-      assumeRolePolicy: $jsonStringify(customerUsageDashboardAssumeRolePolicy(oidcTrust)),
-      inlinePolicies: [
-        {
-          name: 'invoke-trial-limit-change',
-          policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
-        },
-      ],
-    });
-    const invokePermission = customerUsageDashboardInvokePermission(
-      trialLimitChange.name,
-      customerUsageDashboardRole.arn,
-    );
-    new aws.lambda.Permission('CustomerUsageDashboardInvokeTrialLimitChange', invokePermission);
+
+    // The dashboard role exists only on staging and production. Its trust is
+    // the account's existing Vercel OIDC provider, looked up the same way as
+    // the s3-auditbroker roles, so a personal stage never writes a trust and
+    // a missing provider fails the deploy instead of substituting one.
+    // Production trusts only the production deployment. There is no
+    // lambda.Permission: the role and the function are in the same account,
+    // and the identity policy above is what allows the invoke.
+    let customerUsageDashboardRoleArn: $util.Output<string> | undefined;
+    if (isStaging || isProduction) {
+      const claimPrefix = `oidc.vercel.com/${CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM}`;
+      let providerArn: string;
+      try {
+        const existing = await aws.iam.getOpenIdConnectProvider({
+          url: `https://${claimPrefix}`,
+        });
+        providerArn = existing.arn;
+      } catch {
+        throw new Error(
+          `Vercel OIDC provider https://${claimPrefix} not found in this account. ` +
+            'It is owned outside this stack — create it once per account and re-deploy.',
+        );
+      }
+      const stageName = isProduction ? 'production' : 'staging';
+      const customerUsageDashboardRole = new aws.iam.Role('CustomerUsageDashboardRole', {
+        name: customerUsageDashboardRoleName(stageName),
+        assumeRolePolicy: $jsonStringify(
+          customerUsageDashboardAssumeRolePolicy({
+            teamSlug: CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM,
+            projectName: CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
+            providerArn,
+            environments: customerUsageDashboardEnvironments(stageName),
+          }),
+        ),
+        inlinePolicies: [
+          {
+            name: 'invoke-trial-limit-change',
+            policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
+          },
+        ],
+      });
+      customerUsageDashboardRoleArn = customerUsageDashboardRole.arn;
+    }
 
     return {
       baseUrl: siteUrl,
       ...(isLocal ? { apiUrl: api.url } : {}),
       ...(s3abBillingReadRoleArn ? { s3abBillingReadRoleArn } : {}),
       ...(s3abRespondRoleArn ? { s3abRespondRoleArn } : {}),
-      customerUsageDashboardRoleArn: customerUsageDashboardRole.arn,
+      ...(customerUsageDashboardRoleArn ? { customerUsageDashboardRoleArn } : {}),
       trialLimitChangeFunctionName: trialLimitChange.name,
     };
   },

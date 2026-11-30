@@ -3,49 +3,71 @@
 // `lambda:InvokeFunction`.
 
 import type Stripe from 'stripe';
-import { Resource } from 'sst';
 
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import {
   extendTrial,
   TrialChangeRefused,
+  type ExtendTrialDeps,
+  type ExtendTrialOutcome,
   type ExtendTrialRequest,
-  type ExtendTrialResult,
   type TrialChangeActor,
   type TrialStripe,
 } from '../lib/extend-trial.ts';
-import { getStripeClient } from '../lib/stripe-client.ts';
+import { getTrialChangeStripeClient } from '../lib/stripe-client.ts';
 
+const EVENT_FIELDS = new Set(['action', 'accountId', 'changes', 'actor', 'reason']);
 const CHANGE_FIELDS = new Set(['trialEnd', 'storageCapBytes', 'egressCapBytes']);
 
 /**
- * `{ action, accountId, changes, actor, reason }` in, `{ before, after, applied }` out.
+ * `{ action, accountId, changes, actor, reason }` in.
+ * `{ ok: true, before, after, applied }` or `{ ok: false, code, message }` out.
  *
  * `preview` is a dry run. `apply` writes. `changes.trialEnd` is the user-facing
  * trial end. Cap fields are stored as `trialStorageLimitBytes` and
- * `trialEgressLimitBytes`.
+ * `trialEgressLimitBytes`; `null` clears an override. The audit's request id
+ * is this invocation's id, not a field of the event.
  */
-export async function handler(event: unknown): Promise<ExtendTrialResult> {
-  return extendTrial(requestFromEvent(event), {
-    stripe: adaptStripe(getStripeClient()),
-    dynamo: getDynamoClient(),
-    billingTableName: Resource.BillingTable.name,
-    userInfoTableName: Resource.UserInfoTable.name,
-  });
+export async function handler(
+  event: unknown,
+  context: { awsRequestId?: string },
+): Promise<ExtendTrialOutcome> {
+  try {
+    return await extendTrial(requestFromEvent(event, context.awsRequestId), dependencies());
+  } catch (err) {
+    if (err instanceof TrialChangeRefused) {
+      return { ok: false, code: err.code, message: err.message };
+    }
+    throw err;
+  }
 }
 
-function requestFromEvent(event: unknown): ExtendTrialRequest {
+function dependencies(): ExtendTrialDeps {
+  return {
+    stripe: adaptStripe(getTrialChangeStripeClient()),
+    dynamo: getDynamoClient(),
+    billingTableName: requiredEnv('BILLING_TABLE_NAME'),
+    userInfoTableName: requiredEnv('USER_INFO_TABLE_NAME'),
+  };
+}
+
+function requestFromEvent(event: unknown, requestId: string | undefined): ExtendTrialRequest {
   if (!isRecord(event)) refuse('The input must be an object.');
+  const unknown = Object.keys(event).filter((key) => !EVENT_FIELDS.has(key));
+  if (unknown.length > 0) refuse(`Unknown field: ${unknown.join(', ')}.`);
   if (event.action !== 'preview' && event.action !== 'apply') {
     refuse('action must be preview or apply.');
   }
   if (!isRecord(event.changes)) refuse('changes must be an object.');
-  const unknown = Object.keys(event.changes).filter((key) => !CHANGE_FIELDS.has(key));
-  if (unknown.length > 0) refuse(`Unknown change: ${unknown.join(', ')}.`);
+  const unknownChange = Object.keys(event.changes).filter((key) => !CHANGE_FIELDS.has(key));
+  if (unknownChange.length > 0) refuse(`Unknown change: ${unknownChange.join(', ')}.`);
+  const id = requestId?.trim() ?? '';
+  if (!id) refuse('A request id is required.');
   return {
     accountId: requireString(event.accountId, 'accountId'),
     reason: requireString(event.reason, 'reason'),
     actor: requireActor(event.actor),
+    requestId: id,
     dryRun: event.action === 'preview',
     ...trialEndChange(event.changes),
     ...capChanges(event.changes),
@@ -72,8 +94,10 @@ function optionalCap(
   field: 'storageCapBytes' | 'egressCapBytes',
 ): Partial<Pick<ExtendTrialRequest, 'storageCapBytes' | 'egressCapBytes'>> {
   if (!Object.hasOwn(changes, field)) return {};
-  if (typeof changes[field] !== 'number') refuse(`changes.${field} must be a number.`);
-  return { [field]: changes[field] };
+  const value = changes[field];
+  if (value === null) return { [field]: null };
+  if (typeof value !== 'number') refuse(`changes.${field} must be a number or null.`);
+  return { [field]: value };
 }
 
 function requireActor(value: unknown): TrialChangeActor {
@@ -91,6 +115,12 @@ function requireActor(value: unknown): TrialChangeActor {
 
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string') refuse(`${field} must be a string.`);
+  return value;
+}
+
+function requiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Missing ${name}.`);
   return value;
 }
 

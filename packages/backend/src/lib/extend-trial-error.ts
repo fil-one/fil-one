@@ -4,7 +4,9 @@
  */
 export const TRIAL_CHANGE_REFUSALS = [
   'reason_required',
+  'reason_too_long',
   'actor_required',
+  'request_required',
   'account_required',
   'trial_end_conflict',
   'no_change',
@@ -14,6 +16,7 @@ export const TRIAL_CHANGE_REFUSALS = [
   'would_shorten',
   'not_trialing',
   'canceled',
+  'cancel_scheduled',
   'manual_billing',
   'deleting',
   'missing_billing_row',
@@ -21,6 +24,7 @@ export const TRIAL_CHANGE_REFUSALS = [
   'missing_subscription',
   'missing_trial_end',
   'stripe_not_trialing',
+  'stripe_mismatch',
   'cap_out_of_bounds',
   'lock_lost',
   'invalid_input',

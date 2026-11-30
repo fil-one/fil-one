@@ -62,6 +62,13 @@ describe('buildExtendTrialRequest', () => {
       refusal: 'A reason is required.',
     });
   });
+
+  it('refuses a trial end with no time zone', () => {
+    expect(buildExtendTrialRequest({ ...INPUT, trialEnd: '2026-08-01' })).toMatchObject({
+      ok: false,
+      refusal: '--trial-end must be an ISO-8601 timestamp with a time zone.',
+    });
+  });
 });
 
 describe('formatTrialChangeReport', () => {

@@ -1,55 +1,48 @@
 // The IAM the Customer Usage Dashboard needs to change a trial.
 //
-// The dashboard, running on Vercel, assumes one role through Vercel's OIDC
-// provider. That role's only permission is `lambda:InvokeFunction` on the
-// trial-limit function. The trust below is configuration: the defaults are
-// placeholders, and none of them is a Fil One account id. Set the
-// CUSTOMER_USAGE_DASHBOARD_VERCEL_* variables at deploy time to point the
-// trust at the dashboard's team, project, and the account's OIDC provider.
+// The dashboard, running on Vercel, assumes one role through the account's
+// existing Vercel OIDC provider — the same provider the s3-auditbroker roles
+// already trust. The role is created only for staging and production, and its
+// trust is this constant data plus the provider ARN looked up at deploy time.
+// Nothing here reads deploy-time environment variables, so a deploy that
+// forgets a variable cannot replace the trust with a placeholder.
+
+export const CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM = 'filecoin-foundations-projects';
+
+/** The Vercel project slug. A rename of that project has to change this too. */
+export const CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT = 'customer-usage-dashboard';
+
+const IAM_ROLE_NAME_MAX_LENGTH = 64;
 
 export interface CustomerUsageDashboardOidcTrust {
   teamSlug: string;
   projectName: string;
-  /** ARN of the account's Vercel OIDC provider. A placeholder until configured. */
+  /** ARN returned by looking up the account's existing OIDC provider. */
   providerArn: string;
   environments: readonly string[];
 }
 
 /**
- * Safe to deploy as-is. `000000000000` is not a Fil One account; it keeps the
- * provider ARN shaped like an ARN until an operator replaces it.
+ * Production trusts only the production deployment. Staging also trusts
+ * preview deployments, matching the s3-auditbroker billing-read role: a
+ * preview can reach staging, and neither preview nor staging can reach
+ * production.
  */
-export const PLACEHOLDER_CUSTOMER_USAGE_DASHBOARD_OIDC: CustomerUsageDashboardOidcTrust = {
-  teamSlug: 'placeholder-team',
-  projectName: 'placeholder-customer-usage-dashboard',
-  providerArn: 'arn:aws:iam::000000000000:oidc-provider/oidc.vercel.com/placeholder-team',
-  environments: ['production'],
-};
+export function customerUsageDashboardEnvironments(
+  stage: 'staging' | 'production',
+): readonly string[] {
+  return stage === 'production' ? ['production'] : ['production', 'preview'];
+}
 
-export function readCustomerUsageDashboardOidcTrust(
-  env: Record<string, string | undefined>,
-): CustomerUsageDashboardOidcTrust {
-  const listed = env.CUSTOMER_USAGE_DASHBOARD_VERCEL_ENVIRONMENTS;
-  return {
-    teamSlug: orPlaceholder(
-      env.CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM_SLUG,
-      PLACEHOLDER_CUSTOMER_USAGE_DASHBOARD_OIDC.teamSlug,
-    ),
-    projectName: orPlaceholder(
-      env.CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
-      PLACEHOLDER_CUSTOMER_USAGE_DASHBOARD_OIDC.projectName,
-    ),
-    providerArn: orPlaceholder(
-      env.CUSTOMER_USAGE_DASHBOARD_VERCEL_OIDC_PROVIDER_ARN,
-      PLACEHOLDER_CUSTOMER_USAGE_DASHBOARD_OIDC.providerArn,
-    ),
-    environments: listed
-      ? listed
-          .split(',')
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0)
-      : [...PLACEHOLDER_CUSTOMER_USAGE_DASHBOARD_OIDC.environments],
-  };
+/** The role name for one stage. IAM rejects a name longer than 64 characters. */
+export function customerUsageDashboardRoleName(stage: string): string {
+  const name = `filone-${stage}-customer-usage-dashboard`;
+  if (name.length > IAM_ROLE_NAME_MAX_LENGTH) {
+    throw new Error(
+      `Role name is ${name.length} characters; IAM allows ${IAM_ROLE_NAME_MAX_LENGTH}.`,
+    );
+  }
+  return name;
 }
 
 export interface AssumeRolePolicy {
@@ -62,7 +55,7 @@ export interface AssumeRolePolicy {
   }>;
 }
 
-/** Trust policy: Vercel OIDC for the configured team, project, and environments. */
+/** Trust policy: Vercel OIDC for the dashboard's team, project, and environments. */
 export function customerUsageDashboardAssumeRolePolicy(
   trust: CustomerUsageDashboardOidcTrust,
 ): AssumeRolePolicy {
@@ -97,7 +90,7 @@ export interface InvokePolicy<T> {
   }>;
 }
 
-/** Identity policy: invoke this function, and nothing else. */
+/** Identity policy: invoke this function, and nothing else. Same-account invoke needs no resource policy. */
 export function customerUsageDashboardInlinePolicy<T>(lambdaArn: T): InvokePolicy<T> {
   return {
     Version: '2012-10-17',
@@ -109,27 +102,4 @@ export function customerUsageDashboardInlinePolicy<T>(lambdaArn: T): InvokePolic
       },
     ],
   };
-}
-
-export interface InvokePermission<F, P> {
-  action: 'lambda:InvokeFunction';
-  function: F;
-  principal: P;
-}
-
-/** Resource policy: the dashboard role may invoke the function. */
-export function customerUsageDashboardInvokePermission<F, P>(
-  functionName: F,
-  principal: P,
-): InvokePermission<F, P> {
-  return {
-    action: 'lambda:InvokeFunction',
-    function: functionName,
-    principal,
-  };
-}
-
-function orPlaceholder(value: string | undefined, placeholder: string): string {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : placeholder;
 }

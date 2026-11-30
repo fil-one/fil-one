@@ -1,26 +1,18 @@
 import {
-  ConditionalCheckFailedException,
   DynamoDBClient,
   GetItemCommand,
-  PutItemCommand,
-  UpdateItemCommand,
-  type AttributeValue,
+  TransactionCanceledException,
+  TransactWriteItemsCommand,
 } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('sst', () => ({
-  Resource: {
-    BillingTable: { name: 'BillingTable' },
-    UserInfoTable: { name: 'UserInfoTable' },
-  },
-}));
-
 import {
   extendTrial,
   MAX_TRIAL_CAP_BYTES,
   MAX_TRIAL_EXTENSION_DAYS,
+  MIN_TRIAL_CAP_BYTES,
   type ExtendTrialDeps,
   type ExtendTrialRequest,
 } from './extend-trial.ts';
@@ -34,6 +26,7 @@ const CURRENT_TRIAL_END = '2026-06-15T00:00:00.000Z';
 const EXTENDED_TRIAL_END = '2026-07-15T00:00:00.000Z';
 const ACCOUNT_ID = 'any-org';
 const SUBSCRIPTION_ID = 'sub_any';
+const REQUEST_ID = 'any-request';
 
 const ddbMock = mockClient(DynamoDBClient);
 
@@ -58,13 +51,14 @@ function request(overrides: Partial<ExtendTrialRequest> = {}): ExtendTrialReques
     accountId: ACCOUNT_ID,
     actor: { id: 'any-operator', email: 'ops@example.com' },
     reason: 'the customer asked for more time',
+    requestId: REQUEST_ID,
     dryRun: false,
     extendDays: 30,
     ...overrides,
   };
 }
 
-type DynamoItem = Record<string, AttributeValue>;
+type DynamoItem = Record<string, import('@aws-sdk/client-dynamodb').AttributeValue>;
 
 function billingItem(overrides: DynamoItem = {}): DynamoItem {
   return {
@@ -97,22 +91,16 @@ function deps(): ExtendTrialDeps {
 }
 
 function installAccount(options?: {
-  billing?: ReturnType<typeof billingItem>;
-  profileReads?: Array<ReturnType<typeof profileItem> | undefined>;
+  billing?: DynamoItem | undefined;
+  profile?: DynamoItem | undefined;
   stripeTrialEnd?: number | null;
   stripeStatus?: string;
+  cancelAtPeriodEnd?: boolean;
 }) {
-  const profiles = options?.profileReads ?? [profileItem()];
-  let profileRead = 0;
-  // The mock has no store of its own. A later read returns what the update wrote,
-  // which is what a consistent read after a successful UpdateItem returns.
-  let billing: DynamoItem = options?.billing ?? billingItem();
+  const billing = options && 'billing' in options ? options.billing : billingItem();
+  const profile = options && 'profile' in options ? options.profile : profileItem();
   ddbMock.on(GetItemCommand).callsFake((input) => {
-    if (input.TableName === 'UserInfoTable') {
-      const item = profiles[Math.min(profileRead, profiles.length - 1)];
-      profileRead += 1;
-      return { Item: item };
-    }
+    if (input.TableName === 'UserInfoTable') return { Item: profile };
     return { Item: billing };
   });
   mockRetrieve.mockResolvedValue({
@@ -121,21 +109,25 @@ function installAccount(options?: {
       options && 'stripeTrialEnd' in options
         ? options.stripeTrialEnd
         : stripeTrialEndUnix(CURRENT_TRIAL_END),
+    cancel_at_period_end: options?.cancelAtPeriodEnd ?? false,
   });
-  mockUpdate.mockResolvedValue({});
-  ddbMock.on(UpdateItemCommand).callsFake((input) => {
-    const values = input.ExpressionAttributeValues ?? {};
-    if (values[':trialEndsAt']?.S)
-      billing = { ...billing, trialEndsAt: { S: values[':trialEndsAt'].S } };
-    if (values[':storage']?.N) {
-      billing = { ...billing, trialStorageLimitBytes: { N: values[':storage'].N } };
-    }
-    if (values[':egress']?.N) {
-      billing = { ...billing, trialEgressLimitBytes: { N: values[':egress'].N } };
-    }
-    return {};
-  });
-  ddbMock.on(PutItemCommand).resolves({});
+  mockUpdate.mockImplementation(async (_id: string, params: { trial_end: number }) => ({
+    trial_end: params.trial_end,
+  }));
+  ddbMock.on(TransactWriteItemsCommand).resolves({});
+}
+
+function transactItems() {
+  return ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0].input.TransactItems ?? [];
+}
+
+function billingUpdate() {
+  return transactItems().find((item) => item.Update)?.Update;
+}
+
+function auditItem() {
+  const put = transactItems().find((item) => item.Put)?.Put;
+  return put?.Item ? unmarshall(put.Item) : undefined;
 }
 
 describe('extendTrial', () => {
@@ -152,6 +144,7 @@ describe('extendTrial', () => {
     const result = await extendTrial(withoutDryRun, deps());
 
     expect(result).toMatchObject({
+      ok: true,
       applied: false,
       before: {
         subscriptionStatus: 'trialing',
@@ -165,16 +158,15 @@ describe('extendTrial', () => {
       },
     });
     expect(mockUpdate).not.toHaveBeenCalled();
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('does not write when dryRun is true', async () => {
     const result = await extendTrial(request({ dryRun: true }), deps());
 
-    expect(result.applied).toBe(false);
+    expect(result).toMatchObject({ ok: true, applied: false });
     expect(mockUpdate).not.toHaveBeenCalled();
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('sets Stripe trial_end to the user-facing trial end plus 7 days, with no proration', async () => {
@@ -186,31 +178,44 @@ describe('extendTrial', () => {
       trial_end: stripeTrialEndUnix(EXTENDED_TRIAL_END),
       proration_behavior: 'none',
     });
+    expect(mockUpdate.mock.calls[0]?.[2]).toStrictEqual({
+      idempotencyKey: `extend-trial-${REQUEST_ID}`,
+    });
+  });
+
+  it('uses a different Stripe idempotency key for each request id', async () => {
+    await extendTrial(request({ requestId: 'attempt-a' }), deps());
+    await extendTrial(request({ requestId: 'attempt-b' }), deps());
+
+    expect(mockUpdate.mock.calls.map((call) => call[2])).toStrictEqual([
+      { idempotencyKey: 'extend-trial-attempt-a' },
+      { idempotencyKey: 'extend-trial-attempt-b' },
+    ]);
   });
 
   it('stores the user-facing trial end on the billing row, not the grace-extended Stripe date', async () => {
     await extendTrial(request(), deps());
 
-    const update = ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input;
-    expect(update).toMatchObject({
+    expect(billingUpdate()).toMatchObject({
       TableName: 'BillingTable',
       Key: { pk: { S: `ORG#${ACCOUNT_ID}` }, sk: { S: 'SUBSCRIPTION' } },
       ExpressionAttributeValues: {
         ':trialEndsAt': { S: EXTENDED_TRIAL_END },
         ':trialing': { S: 'trialing' },
+        ':subscriptionId': { S: SUBSCRIPTION_ID },
         ':currentTrialEndsAt': { S: CURRENT_TRIAL_END },
       },
     });
-    expect(update?.UpdateExpression).toContain('trialEndsAt = :trialEndsAt');
-    expect(update?.ConditionExpression).toContain('subscriptionStatus = :trialing');
-    expect(update?.ConditionExpression).toContain('attribute_not_exists(deletedAt)');
-    expect(update?.ExpressionAttributeValues?.[':trialEndsAt']?.S).not.toBe(
+    expect(billingUpdate()?.UpdateExpression).toContain('trialEndsAt = :trialEndsAt');
+    expect(billingUpdate()?.ConditionExpression).toContain('subscriptionStatus = :trialing');
+    expect(billingUpdate()?.ConditionExpression).toContain('subscriptionId = :subscriptionId');
+    expect(billingUpdate()?.ConditionExpression).toContain('attribute_not_exists(deletedAt)');
+    expect(billingUpdate()?.ExpressionAttributeValues?.[':trialEndsAt']?.S).not.toBe(
       stripeTrialEndIso(EXTENDED_TRIAL_END),
     );
   });
 
   it('repairs a Stripe trial_end that omitted the 7-day grace without moving the user-facing date', async () => {
-    // The bug: Stripe's trial_end was set to the user-facing date itself.
     installAccount({ stripeTrialEnd: Math.floor(Date.parse(CURRENT_TRIAL_END) / 1000) });
 
     const result = await extendTrial(
@@ -219,6 +224,7 @@ describe('extendTrial', () => {
     );
 
     expect(result).toMatchObject({
+      ok: true,
       applied: true,
       before: { trialEndsAt: CURRENT_TRIAL_END, stripeTrialEnd: CURRENT_TRIAL_END },
       after: {
@@ -232,10 +238,64 @@ describe('extendTrial', () => {
     });
   });
 
+  it('refuses to pull a hand-extended Stripe trial_end earlier', async () => {
+    const handExtended = stripeTrialEndUnix(plusDays(CURRENT_TRIAL_END, 60));
+    installAccount({ stripeTrialEnd: handExtended });
+
+    const result = await extendTrial(request({ extendDays: 30 }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'would_shorten' });
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('leaves Stripe alone on a cap-only change, including when its trial_end was extended by hand', async () => {
+    const handExtended = stripeTrialEndUnix(plusDays(CURRENT_TRIAL_END, 60));
+    installAccount({ stripeTrialEnd: handExtended });
+
+    const result = await extendTrial(
+      request({
+        extendDays: undefined,
+        storageCapBytes: 5 * MIN_TRIAL_CAP_BYTES,
+      }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      applied: true,
+      after: {
+        trialEndsAt: CURRENT_TRIAL_END,
+        stripeTrialEnd: new Date(handExtended * 1000).toISOString(),
+        trialStorageLimitBytes: 5 * MIN_TRIAL_CAP_BYTES,
+      },
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  it('leaves Stripe alone on a cap-only change when Stripe omitted the 7-day grace', async () => {
+    installAccount({ stripeTrialEnd: Math.floor(Date.parse(CURRENT_TRIAL_END) / 1000) });
+
+    const result = await extendTrial(
+      request({ extendDays: undefined, egressCapBytes: MIN_TRIAL_CAP_BYTES }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      applied: true,
+      after: { stripeTrialEnd: CURRENT_TRIAL_END, trialEgressLimitBytes: MIN_TRIAL_CAP_BYTES },
+    });
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
   it('extends the stored trial end by extendDays', async () => {
     const result = await extendTrial(request({ extendDays: 30 }), deps());
 
-    expect(result.after.trialEndsAt).toBe(plusDays(CURRENT_TRIAL_END, 30));
+    expect(result).toMatchObject({
+      ok: true,
+      after: { trialEndsAt: plusDays(CURRENT_TRIAL_END, 30) },
+    });
   });
 
   it('sets the trial end to the timestamp the caller named', async () => {
@@ -246,99 +306,225 @@ describe('extendTrial', () => {
       deps(),
     );
 
-    expect(result.after).toMatchObject({
-      trialEndsAt: named,
-      stripeTrialEnd: stripeTrialEndIso(named),
+    expect(result).toMatchObject({
+      ok: true,
+      after: { trialEndsAt: named, stripeTrialEnd: stripeTrialEndIso(named) },
     });
   });
 
-  it('refuses when the reason is blank and writes nothing', async () => {
-    await expect(extendTrial(request({ reason: '   ' }), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'reason_required',
+  it('accepts a timestamp with a numeric offset and stores it in UTC', async () => {
+    const result = await extendTrial(
+      request({ extendDays: undefined, newTrialEnd: '2026-07-01T00:00:00+00:00' }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      after: { trialEndsAt: '2026-07-01T00:00:00.000Z' },
     });
+  });
+
+  it.each([
+    ['a calendar date', '2026-07-15'],
+    ['a timestamp with no time zone', '2026-07-15T00:00:00'],
+  ])('refuses %s', async (_label, newTrialEnd) => {
+    const result = await extendTrial(request({ extendDays: undefined, newTrialEnd }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_trial_end' });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
+  });
+
+  it('refuses when the reason is blank and writes nothing', async () => {
+    const result = await extendTrial(request({ reason: '   ' }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'reason_required' });
     expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
     expect(mockRetrieve).not.toHaveBeenCalled();
   });
 
+  it('refuses a reason longer than 500 characters', async () => {
+    const result = await extendTrial(request({ reason: 'a'.repeat(501) }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'reason_too_long' });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
+  });
+
+  it('accepts a reason of 500 characters', async () => {
+    const result = await extendTrial(request({ reason: 'a'.repeat(500), dryRun: true }), deps());
+
+    expect(result).toMatchObject({ ok: true, applied: false });
+  });
+
   it('refuses when no actor id is given', async () => {
-    await expect(extendTrial(request({ actor: { id: '  ' } }), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'actor_required',
-    });
+    const result = await extendTrial(request({ actor: { id: '  ' } }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'actor_required' });
+  });
+
+  it('refuses when no request id is given', async () => {
+    const result = await extendTrial(request({ requestId: ' ' }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'request_required' });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    ['blank', ''],
+    ['containing a hash', 'any#org'],
+  ])('refuses an account id that is %s', async (_label, accountId) => {
+    const result = await extendTrial(request({ accountId }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'account_required' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
   });
 
   it('refuses when newTrialEnd and extendDays are both set', async () => {
-    await expect(
-      extendTrial(request({ extendDays: 10, newTrialEnd: EXTENDED_TRIAL_END }), deps()),
-    ).rejects.toMatchObject({ name: 'TrialChangeRefused', code: 'trial_end_conflict' });
+    const result = await extendTrial(
+      request({ extendDays: 10, newTrialEnd: EXTENDED_TRIAL_END }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({ ok: false, code: 'trial_end_conflict' });
     expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses when nothing would change', async () => {
+    const result = await extendTrial(request({ extendDays: undefined }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'no_change' });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
+  });
+
+  it.each([0, -3, 1.5])('refuses extendDays of %s', async (extendDays) => {
+    const result = await extendTrial(request({ extendDays }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_extend_days' });
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
   });
 
   it.each([
     ['active', 'not_trialing'],
     ['past_due', 'not_trialing'],
     ['grace_period', 'not_trialing'],
+    ['inactive', 'not_trialing'],
     ['canceled', 'canceled'],
     ['manual', 'manual_billing'],
   ] as const)('refuses a %s billing row with %s and does not call Stripe', async (status, code) => {
     installAccount({ billing: billingItem({ subscriptionStatus: { S: status } }) });
 
-    await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code,
-    });
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code });
     expect(mockRetrieve).not.toHaveBeenCalled();
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('refuses a deleting org before it calls Stripe', async () => {
-    installAccount({ profileReads: [profileItem({ deleting: { BOOL: true } })] });
+  it('refuses a billing row that is already marked deleted', async () => {
+    installAccount({ billing: billingItem({ deletedAt: { S: NOW } }) });
 
-    await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'deleting',
-    });
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'deleting' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the org has no billing row', async () => {
+    installAccount({ billing: undefined });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'missing_billing_row' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the org has no profile', async () => {
+    installAccount({ profile: undefined });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'missing_profile' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the billing row has no subscription id', async () => {
+    const billing = billingItem();
+    delete billing.subscriptionId;
+    installAccount({ billing });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'missing_subscription' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses when the billing row has no trial end', async () => {
+    const billing = billingItem();
+    delete billing.trialEndsAt;
+    installAccount({ billing });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'missing_trial_end' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('refuses a deleting org before it calls Stripe', async () => {
+    installAccount({ profile: profileItem({ deleting: { BOOL: true } }) });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'deleting' });
     expect(mockRetrieve).not.toHaveBeenCalled();
   });
 
   it('refuses when Stripe reports the subscription canceled', async () => {
     installAccount({ stripeStatus: 'canceled' });
 
-    await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'canceled',
-    });
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'canceled' });
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('refuses when Stripe reports a status other than trialing', async () => {
     installAccount({ stripeStatus: 'active' });
 
-    await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'stripe_not_trialing',
-    });
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'stripe_not_trialing' });
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('refuses a trial end earlier than the current one', async () => {
-    await expect(
-      extendTrial(
-        request({ extendDays: undefined, newTrialEnd: '2026-06-10T00:00:00.000Z' }),
-        deps(),
-      ),
-    ).rejects.toMatchObject({ name: 'TrialChangeRefused', code: 'would_shorten' });
+  it('refuses a trialing subscription that is set to cancel', async () => {
+    installAccount({ cancelAtPeriodEnd: true });
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'cancel_scheduled' });
     expect(mockUpdate).not.toHaveBeenCalled();
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('refuses a trial end earlier than the current one', async () => {
+    const result = await extendTrial(
+      request({ extendDays: undefined, newTrialEnd: '2026-06-10T00:00:00.000Z' }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({ ok: false, code: 'would_shorten' });
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it(`refuses a trial end more than ${MAX_TRIAL_EXTENSION_DAYS} days from now`, async () => {
     const tooLate = plusDays(NOW, MAX_TRIAL_EXTENSION_DAYS + 1);
 
-    await expect(
-      extendTrial(request({ extendDays: undefined, newTrialEnd: tooLate }), deps()),
-    ).rejects.toMatchObject({ name: 'TrialChangeRefused', code: 'extension_too_long' });
+    const result = await extendTrial(
+      request({ extendDays: undefined, newTrialEnd: tooLate }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({ ok: false, code: 'extension_too_long' });
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
@@ -350,7 +536,7 @@ describe('extendTrial', () => {
       deps(),
     );
 
-    expect(result.after.trialEndsAt).toBe(atCap);
+    expect(result).toMatchObject({ ok: true, after: { trialEndsAt: atCap } });
     expect(mockUpdate.mock.calls[0]?.[1]).toMatchObject({ trial_end: stripeTrialEndUnix(atCap) });
   });
 
@@ -366,6 +552,7 @@ describe('extendTrial', () => {
     );
 
     expect(result).toMatchObject({
+      ok: true,
       applied: false,
       before: {
         trialEndsAt: EXTENDED_TRIAL_END,
@@ -377,11 +564,10 @@ describe('extendTrial', () => {
       },
     });
     expect(mockUpdate).not.toHaveBeenCalled();
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
-  it('updates Stripe, then the billing row, re-checks the lock, then writes an audit record', async () => {
+  it('updates Stripe, then commits the billing row and the audit row together', async () => {
     const order: string[] = [];
     mockRetrieve.mockImplementation(async () => {
       order.push('stripe.retrieve');
@@ -389,55 +575,50 @@ describe('extendTrial', () => {
     });
     mockUpdate.mockImplementation(async () => {
       order.push('stripe.update');
-      return {};
+      return { trial_end: stripeTrialEndUnix(EXTENDED_TRIAL_END) };
     });
-    let billingReads = 0;
     ddbMock.on(GetItemCommand).callsFake((input) => {
       if (input.TableName === 'UserInfoTable') {
         order.push('read.profile');
         return { Item: profileItem() };
       }
-      billingReads += 1;
       order.push('read.billing');
-      // The second read is the lock re-check, after the update has landed.
-      return {
-        Item: billingItem(billingReads > 1 ? { trialEndsAt: { S: EXTENDED_TRIAL_END } } : {}),
-      };
+      return { Item: billingItem() };
     });
-    ddbMock.on(UpdateItemCommand).callsFake(() => {
-      order.push('billing.update');
-      return {};
-    });
-    ddbMock.on(PutItemCommand).callsFake(() => {
-      order.push('audit.write');
+    ddbMock.on(TransactWriteItemsCommand).callsFake(() => {
+      order.push('transact');
       return {};
     });
 
     const result = await extendTrial(request(), deps());
 
-    expect(result.applied).toBe(true);
+    expect(result).toMatchObject({ ok: true, applied: true });
     expect(order).toStrictEqual([
       'read.billing',
       'read.profile',
       'stripe.retrieve',
       'stripe.update',
-      'billing.update',
-      'read.profile',
-      'read.billing',
-      'audit.write',
+      'transact',
+    ]);
+    expect(transactItems().map((item) => Object.keys(item)[0])).toStrictEqual([
+      'ConditionCheck',
+      'Update',
+      'Put',
     ]);
   });
 
-  it('writes an audit record of the actor, the reason, and the before and after dates', async () => {
+  it('writes an audit record of the actor, the request, the reason, and the before and after dates', async () => {
     await extendTrial(request(), deps());
 
-    const item = unmarshall(ddbMock.commandCalls(PutItemCommand)[0]!.args[0].input.Item!);
-    expect(item).toMatchObject({
+    expect(auditItem()).toMatchObject({
       pk: `ORG#${ACCOUNT_ID}`,
+      sk: `TRIAL_CHANGE#${NOW}#${REQUEST_ID}`,
       orgId: ACCOUNT_ID,
+      requestId: REQUEST_ID,
       actorId: 'any-operator',
       actorEmail: 'ops@example.com',
       reason: 'the customer asked for more time',
+      createdAt: NOW,
       before: {
         trialEndsAt: CURRENT_TRIAL_END,
         stripeTrialEnd: stripeTrialEndIso(CURRENT_TRIAL_END),
@@ -447,89 +628,177 @@ describe('extendTrial', () => {
         stripeTrialEnd: stripeTrialEndIso(EXTENDED_TRIAL_END),
       },
     });
-    expect(item.sk).toMatch(/^TRIAL_CHANGE#/);
   });
 
-  it('does not write an audit record when the org is deleting after the billing update', async () => {
-    installAccount({ profileReads: [profileItem(), profileItem({ deleting: { BOOL: true } })] });
+  it('refuses when Stripe returns a trial_end other than the one requested, and does not commit', async () => {
+    mockUpdate.mockResolvedValue({ trial_end: stripeTrialEndUnix(EXTENDED_TRIAL_END) + 60 });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'lock_lost',
-    });
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(1);
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'stripe_mismatch' });
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+    expect(error).toHaveBeenCalledWith(
+      '[extend-trial] Stripe returned a different trial_end',
+      expect.objectContaining({ accountId: ACCOUNT_ID, requestId: REQUEST_ID }),
+    );
+    error.mockRestore();
   });
 
-  it('does not write an audit record when the billing condition rejects the update', async () => {
-    ddbMock
-      .on(UpdateItemCommand)
-      .rejects(new ConditionalCheckFailedException({ message: 'changed', $metadata: {} }));
+  it('logs and refuses when the transaction loses the lock after Stripe was updated', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [
+          { Code: 'ConditionalCheckFailed' },
+          { Code: 'None' },
+          { Code: 'None' },
+        ],
+      }),
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await extendTrial(request(), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'lock_lost' });
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      '[extend-trial] billing transaction failed after Stripe was updated',
+      expect.objectContaining({ accountId: ACCOUNT_ID, requestId: REQUEST_ID }),
+    );
+    error.mockRestore();
+  });
+
+  it('does not log a Stripe warning when a cap-only transaction loses the lock', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [
+          { Code: 'None' },
+          { Code: 'ConditionalCheckFailed' },
+          { Code: 'None' },
+        ],
+      }),
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const result = await extendTrial(
+      request({ extendDays: undefined, storageCapBytes: 5 * MIN_TRIAL_CAP_BYTES }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({ ok: false, code: 'lock_lost' });
+    expect(mockUpdate).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('rethrows a transaction failure that is not a lost lock', async () => {
+    const failure = new TransactionCanceledException({
+      message: 'throttled',
+      $metadata: {},
+      CancellationReasons: [{ Code: 'ThrottlingError' }],
+    });
+    ddbMock.on(TransactWriteItemsCommand).rejects(failure);
 
     await expect(extendTrial(request(), deps())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'lock_lost',
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'ThrottlingError' }],
     });
-    expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+  });
+
+  it('rethrows a Stripe update failure and does not commit', async () => {
+    mockUpdate.mockRejectedValue(new Error('stripe unavailable'));
+
+    await expect(extendTrial(request(), deps())).rejects.toThrow('stripe unavailable');
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('writes trialStorageLimitBytes and trialEgressLimitBytes and leaves Stripe unchanged', async () => {
     const result = await extendTrial(
       request({
         extendDays: undefined,
-        storageCapBytes: 5 * 1_000_000_000_000,
-        egressCapBytes: 9 * 1_000_000_000_000,
+        storageCapBytes: 5 * MIN_TRIAL_CAP_BYTES,
+        egressCapBytes: 9 * MIN_TRIAL_CAP_BYTES,
       }),
       deps(),
     );
 
     expect(result).toMatchObject({
+      ok: true,
       applied: true,
       before: { trialEndsAt: CURRENT_TRIAL_END },
       after: {
         trialEndsAt: CURRENT_TRIAL_END,
         stripeTrialEnd: stripeTrialEndIso(CURRENT_TRIAL_END),
-        trialStorageLimitBytes: 5 * 1_000_000_000_000,
-        trialEgressLimitBytes: 9 * 1_000_000_000_000,
+        trialStorageLimitBytes: 5 * MIN_TRIAL_CAP_BYTES,
+        trialEgressLimitBytes: 9 * MIN_TRIAL_CAP_BYTES,
       },
     });
     expect(mockUpdate).not.toHaveBeenCalled();
-    const update = ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input;
-    expect(update?.UpdateExpression).toContain('trialStorageLimitBytes = :storage');
-    expect(update?.UpdateExpression).toContain('trialEgressLimitBytes = :egress');
-    expect(update?.ExpressionAttributeValues).toMatchObject({
-      ':storage': { N: String(5 * 1_000_000_000_000) },
-      ':egress': { N: String(9 * 1_000_000_000_000) },
+    expect(billingUpdate()?.UpdateExpression).toContain('trialStorageLimitBytes = :storage');
+    expect(billingUpdate()?.UpdateExpression).toContain('trialEgressLimitBytes = :egress');
+    expect(billingUpdate()?.ExpressionAttributeValues).toMatchObject({
+      ':storage': { N: String(5 * MIN_TRIAL_CAP_BYTES) },
+      ':egress': { N: String(9 * MIN_TRIAL_CAP_BYTES) },
     });
+  });
+
+  it('removes a stored cap when the caller clears it', async () => {
+    installAccount({
+      billing: billingItem({ trialStorageLimitBytes: { N: String(5 * MIN_TRIAL_CAP_BYTES) } }),
+    });
+
+    const result = await extendTrial(
+      request({ extendDays: undefined, storageCapBytes: null }),
+      deps(),
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      applied: true,
+      before: { trialStorageLimitBytes: 5 * MIN_TRIAL_CAP_BYTES },
+    });
+    expect(result).toMatchObject({ ok: true, after: { trialEndsAt: CURRENT_TRIAL_END } });
+    if (result.ok) expect(result.after.trialStorageLimitBytes).toBeUndefined();
+    expect(billingUpdate()?.UpdateExpression).toContain('REMOVE trialStorageLimitBytes');
+    expect(billingUpdate()?.ConditionExpression).toContain(
+      'trialStorageLimitBytes = :currentStorage',
+    );
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it.each([
     ['zero', 0],
     ['negative', -1],
+    ['one byte', 1],
     ['fractional', 1.5],
     ['above 100 TB', MAX_TRIAL_CAP_BYTES + 1],
   ])('refuses a %s storage cap', async (_label, storageCapBytes) => {
-    await expect(
-      extendTrial(request({ extendDays: undefined, storageCapBytes }), deps()),
-    ).rejects.toMatchObject({ name: 'TrialChangeRefused', code: 'cap_out_of_bounds' });
+    const result = await extendTrial(request({ extendDays: undefined, storageCapBytes }), deps());
+
+    expect(result).toMatchObject({ ok: false, code: 'cap_out_of_bounds' });
     expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
   });
 
-  it('accepts a cap of 1 byte and a cap of 100 TB', async () => {
+  it('accepts a cap of 1 GB and a cap of 100 TB', async () => {
     const result = await extendTrial(
       request({
         extendDays: undefined,
-        storageCapBytes: 1,
+        storageCapBytes: MIN_TRIAL_CAP_BYTES,
         egressCapBytes: MAX_TRIAL_CAP_BYTES,
       }),
       deps(),
     );
 
-    expect(result.after).toMatchObject({
-      trialStorageLimitBytes: 1,
-      trialEgressLimitBytes: MAX_TRIAL_CAP_BYTES,
+    expect(result).toMatchObject({
+      ok: true,
+      after: {
+        trialStorageLimitBytes: MIN_TRIAL_CAP_BYTES,
+        trialEgressLimitBytes: MAX_TRIAL_CAP_BYTES,
+      },
     });
   });
 });

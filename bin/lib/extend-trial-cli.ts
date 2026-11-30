@@ -62,8 +62,12 @@ function trialLength(
     return { ok: true, value: { extendDays: Number(days) } };
   }
   if (trialEnd !== undefined) {
-    if (Number.isNaN(Date.parse(trialEnd))) {
-      return { ok: false, refusal: '--trial-end must be an ISO-8601 timestamp.' };
+    // Same rule as extendTrial: a zone is required. Date.parse accepts a bare date.
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trialEnd)) {
+      return {
+        ok: false,
+        refusal: '--trial-end must be an ISO-8601 timestamp with a time zone.',
+      };
     }
     return { ok: true, value: { newTrialEnd: trialEnd } };
   }

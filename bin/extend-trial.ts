@@ -7,6 +7,11 @@
 // billing row stores as trialEndsAt. Stripe's trial_end is the same instant
 // plus 7 days of grace, with no proration.
 //
+// The previous script reset a non-production account: it recreated a canceled
+// Stripe subscription and unlocked Aurora and FTH. That reset is gone.
+// Unlocking tenants is bin/unlock-tenants.ts. This script only moves a
+// trialing org's trial end forward, and it is safe to run in production.
+//
 // Dry run by default; --execute writes. The run prints the before and after
 // dates either way. It refuses an org that is not trialing, is canceled, is
 // being deleted, or is billed manually, and it refuses a shorter trial or one
@@ -26,14 +31,14 @@ const cli = parseCli({
     '--actor <id>           Required. Who is making the change.',
     '--actor-email <email>  Optional. Stored beside the actor id.',
     '--days <n>             Extend the current user-facing trial end by n days.',
-    '--trial-end <iso>      Set the user-facing trial end to this timestamp.',
+    '--trial-end <iso>      Set the user-facing trial end. Must include a time zone.',
     'Pass --days or --trial-end, not both. Stripe trial_end is that date plus 7 days.',
   ],
   runbook: 'bin/README.md',
 });
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { extendTrial, TrialChangeRefused } from '@filone/backend/src/lib/extend-trial.ts';
+import { extendTrial } from '@filone/backend/src/lib/extend-trial.ts';
 import Stripe from 'stripe';
 
 import { buildExtendTrialRequest, formatTrialChangeReport } from './lib/extend-trial-cli.ts';
@@ -62,10 +67,13 @@ assertStageResources(cli.stage, tables);
 
 // Read into a local and hand it to the client. Nothing below prints it.
 const stripeKey = readStageSecret(cli.stage, 'StripeSecretKey');
-const stripe = new Stripe(stripeKey);
+// 8s and no retries, the same bound as the trial-change Lambda, so one call
+// cannot sit for the SDK's default 80s.
+const stripe = new Stripe(stripeKey, { timeout: 8_000, maxNetworkRetries: 0 });
 
-try {
-  const result = await extendTrial(built.request, {
+const result = await extendTrial(
+  { ...built.request, requestId: crypto.randomUUID() },
+  {
     stripe: {
       subscriptions: {
         retrieve: (id) => stripe.subscriptions.retrieve(id),
@@ -75,23 +83,21 @@ try {
     dynamo: new DynamoDBClient({ region: awsRegionForStage(cli.stage) }),
     billingTableName: tables.BillingTable,
     userInfoTableName: tables.UserInfoTable,
-  });
-  console.log(
-    formatTrialChangeReport({
-      stage: cli.stage,
-      accountId: built.request.accountId,
-      reason: built.request.reason,
-      execute: cli.execute,
-      result,
-    }),
-  );
-  if (!cli.execute) {
-    console.log('Dry run only — nothing was written. Re-run with --execute to apply.');
-  }
-} catch (err) {
-  if (err instanceof TrialChangeRefused) {
-    console.error(`Refused: ${err.message}`);
-    process.exit(1);
-  }
-  throw err;
+  },
+);
+if (!result.ok) {
+  console.error(`Refused: ${result.message}`);
+  process.exit(1);
+}
+console.log(
+  formatTrialChangeReport({
+    stage: cli.stage,
+    accountId: built.request.accountId,
+    reason: built.request.reason,
+    execute: cli.execute,
+    result,
+  }),
+);
+if (!cli.execute) {
+  console.log('Dry run only — nothing was written. Re-run with --execute to apply.');
 }

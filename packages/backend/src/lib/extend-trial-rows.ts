@@ -1,7 +1,17 @@
-import { DynamoDBClient, GetItemCommand, type AttributeValue } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
 
-import { SubscriptionKeys } from './subscription-store.ts';
+/**
+ * BillingTable and UserInfoTable keys for an org. Written out here so this
+ * module does not import the subscription store, which pulls in sst.
+ * `ORG#{orgId}` / `SUBSCRIPTION` and `ORG#{orgId}` / `PROFILE` are those keys.
+ */
+export function orgPk(accountId: string): string {
+  return `ORG#${accountId}`;
+}
+
+export const SUBSCRIPTION_SK = 'SUBSCRIPTION';
+export const PROFILE_SK = 'PROFILE';
 
 export interface BillingRow {
   subscriptionStatus?: string;
@@ -25,7 +35,7 @@ export async function readBilling(
   const { Item } = await deps.dynamo.send(
     new GetItemCommand({
       TableName: deps.billingTableName,
-      Key: subscriptionKey(accountId),
+      Key: { pk: { S: orgPk(accountId) }, sk: { S: SUBSCRIPTION_SK } },
       ConsistentRead: true,
     }),
   );
@@ -40,17 +50,13 @@ export async function readProfile(
   const { Item } = await deps.dynamo.send(
     new GetItemCommand({
       TableName: deps.userInfoTableName,
-      Key: { pk: { S: SubscriptionKeys.orgPk(accountId) }, sk: { S: 'PROFILE' } },
+      Key: { pk: { S: orgPk(accountId) }, sk: { S: PROFILE_SK } },
       ConsistentRead: true,
     }),
   );
   if (!Item) return undefined;
   const raw = unmarshall(Item);
   return { deleting: raw.deleting === true };
-}
-
-function subscriptionKey(accountId: string): Record<string, AttributeValue> {
-  return { pk: { S: SubscriptionKeys.orgPk(accountId) }, sk: { S: SubscriptionKeys.sk() } };
 }
 
 function billingRow(raw: Record<string, unknown>): BillingRow {

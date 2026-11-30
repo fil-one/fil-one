@@ -1,9 +1,9 @@
 import {
   DynamoDBClient,
   GetItemCommand,
-  PutItemCommand,
-  UpdateItemCommand,
+  TransactWriteItemsCommand,
 } from '@aws-sdk/client-dynamodb';
+import { unmarshall } from '@aws-sdk/util-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +14,9 @@ const mockUpdate = vi.fn();
 
 vi.mock('sst', () => sstResourceMock());
 vi.mock('../lib/stripe-client.ts', () => ({
-  getStripeClient: () => ({ subscriptions: { retrieve: mockRetrieve, update: mockUpdate } }),
+  getTrialChangeStripeClient: () => ({
+    subscriptions: { retrieve: mockRetrieve, update: mockUpdate },
+  }),
 }));
 
 const ddbMock = mockClient(DynamoDBClient);
@@ -27,6 +29,7 @@ const NOW_MS = Date.parse('2026-06-01T00:00:00.000Z');
 const CURRENT_TRIAL_END = '2026-06-15T00:00:00.000Z';
 const NAMED_TRIAL_END = '2026-07-15T00:00:00.000Z';
 const ACCOUNT_ID = 'any-org';
+const ONE_GB = 1_000_000_000;
 
 function stripeTrialEndUnix(userFacingIso: string): number {
   return Math.floor(Date.parse(userFacingIso) / 1000) + GRACE_DAYS * DAY_SECONDS;
@@ -53,6 +56,8 @@ function billingItem(status = 'trialing') {
   };
 }
 
+const context = { awsRequestId: 'any-request' };
+
 describe('change-trial-limits handler', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -64,36 +69,31 @@ describe('change-trial-limits handler', () => {
     mockUpdate.mockReset();
     vi.useFakeTimers();
     vi.setSystemTime(NOW_MS);
+    process.env.BILLING_TABLE_NAME = 'BillingTable';
+    process.env.USER_INFO_TABLE_NAME = 'UserInfoTable';
 
-    let billing = billingItem();
     ddbMock.on(GetItemCommand).callsFake((input) => {
       if (input.TableName === 'UserInfoTable') {
         return { Item: { pk: { S: `ORG#${ACCOUNT_ID}` }, sk: { S: 'PROFILE' } } };
       }
-      return { Item: billing };
+      return { Item: billingItem() };
     });
-    ddbMock.on(UpdateItemCommand).callsFake((input) => {
-      const values = input.ExpressionAttributeValues ?? {};
-      billing = {
-        ...billing,
-        ...(values[':trialEndsAt']?.S ? { trialEndsAt: { S: values[':trialEndsAt'].S } } : {}),
-        ...(values[':storage']?.N ? { trialStorageLimitBytes: { N: values[':storage'].N } } : {}),
-        ...(values[':egress']?.N ? { trialEgressLimitBytes: { N: values[':egress'].N } } : {}),
-      };
-      return {};
-    });
-    ddbMock.on(PutItemCommand).resolves({});
+    ddbMock.on(TransactWriteItemsCommand).resolves({});
     mockRetrieve.mockResolvedValue({
       status: 'trialing',
       trial_end: stripeTrialEndUnix(CURRENT_TRIAL_END),
+      cancel_at_period_end: false,
     });
-    mockUpdate.mockResolvedValue({});
+    mockUpdate.mockImplementation(async (_id: string, params: { trial_end: number }) => ({
+      trial_end: params.trial_end,
+    }));
   });
 
   it('previews the grace-adjusted Stripe date and writes nothing', async () => {
-    const result = await handler(event({ action: 'preview' }));
+    const result = await handler(event({ action: 'preview' }), context);
 
     expect(result).toMatchObject({
+      ok: true,
       applied: false,
       before: { trialEndsAt: CURRENT_TRIAL_END },
       after: {
@@ -102,21 +102,20 @@ describe('change-trial-limits handler', () => {
       },
     });
     expect(mockUpdate).not.toHaveBeenCalled();
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('applies the user-facing trial end plus 7 days on Stripe, and the cap attributes on the row', async () => {
-    const storageCapBytes = 4 * 1_000_000_000_000;
-    const egressCapBytes = 8 * 1_000_000_000_000;
+    const storageCapBytes = 4 * ONE_GB;
+    const egressCapBytes = 8 * ONE_GB;
 
     const result = await handler(
-      event({
-        changes: { trialEnd: NAMED_TRIAL_END, storageCapBytes, egressCapBytes },
-      }),
+      event({ changes: { trialEnd: NAMED_TRIAL_END, storageCapBytes, egressCapBytes } }),
+      context,
     );
 
     expect(result).toMatchObject({
+      ok: true,
       applied: true,
       after: {
         trialEndsAt: NAMED_TRIAL_END,
@@ -128,30 +127,65 @@ describe('change-trial-limits handler', () => {
       trial_end: stripeTrialEndUnix(NAMED_TRIAL_END),
       proration_behavior: 'none',
     });
-    const update = ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input;
+    expect(mockUpdate.mock.calls[0]?.[2]).toStrictEqual({
+      idempotencyKey: 'extend-trial-any-request',
+    });
+    const update = ddbMock
+      .commandCalls(TransactWriteItemsCommand)[0]
+      ?.args[0].input.TransactItems?.find((item) => item.Update)?.Update;
     expect(update?.ExpressionAttributeValues).toMatchObject({
       ':trialEndsAt': { S: NAMED_TRIAL_END },
       ':storage': { N: String(storageCapBytes) },
       ':egress': { N: String(egressCapBytes) },
     });
-    expect(update?.UpdateExpression).toContain('trialStorageLimitBytes = :storage');
-    expect(update?.UpdateExpression).toContain('trialEgressLimitBytes = :egress');
-    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(1);
+    const put = ddbMock
+      .commandCalls(TransactWriteItemsCommand)[0]
+      ?.args[0].input.TransactItems?.find((item) => item.Put)?.Put;
+    expect(unmarshall(put!.Item!)).toMatchObject({
+      requestId: 'any-request',
+      actorId: 'any-operator',
+    });
   });
 
   it('rejects an action other than preview or apply before it reads the account', async () => {
-    await expect(handler(event({ action: 'commit' }))).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'invalid_input',
-    });
+    const result = await handler(event({ action: 'commit' }), context);
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_input' });
     expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
   });
 
-  it('rejects a change named with the billing attribute instead of storageCapBytes', async () => {
-    await expect(handler(event({ changes: { trialStorageLimitBytes: 10 } }))).rejects.toMatchObject(
-      { name: 'TrialChangeRefused', code: 'invalid_input' },
-    );
+  it('rejects a field other than action, account, changes, actor, and reason', async () => {
+    const result = await handler(event({ requestId: 'caller-supplied' }), context);
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_input' });
     expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('rejects a change named with the billing attribute instead of storageCapBytes', async () => {
+    const result = await handler(event({ changes: { trialStorageLimitBytes: 10 } }), context);
+
+    expect(result).toMatchObject({ ok: false, code: 'invalid_input' });
+    expect(mockRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('clears a cap when the change is null', async () => {
+    ddbMock.on(GetItemCommand).callsFake((input) => {
+      if (input.TableName === 'UserInfoTable') {
+        return { Item: { pk: { S: `ORG#${ACCOUNT_ID}` }, sk: { S: 'PROFILE' } } };
+      }
+      return {
+        Item: { ...billingItem(), trialStorageLimitBytes: { N: String(4 * ONE_GB) } },
+      };
+    });
+
+    const result = await handler(event({ changes: { storageCapBytes: null } }), context);
+
+    expect(result).toMatchObject({ ok: true, applied: true });
+    const update = ddbMock
+      .commandCalls(TransactWriteItemsCommand)[0]
+      ?.args[0].input.TransactItems?.find((item) => item.Update)?.Update;
+    expect(update?.UpdateExpression).toContain('REMOVE trialStorageLimitBytes');
+    expect(mockUpdate).not.toHaveBeenCalled();
   });
 
   it('refuses a manually billed org', async () => {
@@ -162,10 +196,9 @@ describe('change-trial-limits handler', () => {
       return { Item: billingItem('manual') };
     });
 
-    await expect(handler(event())).rejects.toMatchObject({
-      name: 'TrialChangeRefused',
-      code: 'manual_billing',
-    });
+    const result = await handler(event(), context);
+
+    expect(result).toMatchObject({ ok: false, code: 'manual_billing' });
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 });
