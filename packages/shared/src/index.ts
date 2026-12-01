@@ -38,12 +38,14 @@ export {
   TRIAL_GRACE_DAYS,
   PAID_GRACE_DAYS,
   UNLIMITED,
+  getTrialCapLimits,
   getUsageLimits,
   senderAddress,
 } from './constants.ts';
 export type { StorageNetwork } from './constants.ts';
 export type {
   AccessModel,
+  TrialCapOverrides,
   UsageLimits,
   StageLike,
   S3RegionLike,

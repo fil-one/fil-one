@@ -106,7 +106,7 @@ export function ObjectDetailPage(props: ObjectDetailPageProps) {
     });
     // Every version's details, the plain key's among them: they may be the
     // deleted version's too
-    removeObjectMetadata(bucketName, objectKey);
+    removeObjectMetadata(bucketName, region, objectKey);
     if (versionId && hasReadableLatestAfterDeleting(versions, versionId)) {
       void navigate({
         to: '/buckets/$bucketName/objects',
@@ -173,6 +173,10 @@ export function ObjectDetailPage(props: ObjectDetailPageProps) {
                   />
                 )}
               <ObjectPreviewCard
+                // A fresh card per version, so a preview that failed on one
+                // version is not carried to the next. Not keyed by the signed
+                // URL: a renewed URL keeps the player and its position.
+                key={`${objectKey}:${versionId ?? ''}`}
                 bucketName={bucketName}
                 region={region}
                 objectKey={objectKey}

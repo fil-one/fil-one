@@ -196,7 +196,13 @@ describe('ObjectDetailPage while the metadata loads', () => {
   it('shows the version history from the bucket listing before the metadata arrives', () => {
     deferPresign();
     pageCacheClient.setQueryData(
-      queryKeys.objectsPage({ bucketName: BUCKET, region: REGION, prefix: '', cursor: null }),
+      queryKeys.objectsPage({
+        bucketName: BUCKET,
+        region: REGION,
+        prefix: '',
+        search: '',
+        cursor: null,
+      }),
       {
         versions: [
           {
@@ -377,5 +383,54 @@ describe('ObjectDetailPage when the version history fails to load', () => {
 
     await screen.findByText('Failed to load version history. Reload the page to try again.');
     expect(screen.getByTestId('object-version-line')).toHaveTextContent('Older version');
+  });
+});
+
+describe('ObjectDetailPage image preview across versions', () => {
+  // The `.png` extension makes the object an image, since the HEAD names no type
+  const IMAGE_KEY = 'any-image.png';
+
+  beforeEach(() => {
+    mockBatchPresign.mockReset();
+    mockBatchPresign.mockResolvedValue(PRESIGNED_HEAD);
+  });
+
+  afterEach(() => {
+    pageCacheClient.clear();
+  });
+
+  it('shows the image again on returning to a version after another version failed to load', async () => {
+    seedBucketWithoutObjectLock();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedPermissions(client, OrgRole.Owner);
+    client.setQueryData(queryKeys.objectVersions(BUCKET, REGION, IMAGE_KEY), [
+      historyEntry({ key: IMAGE_KEY, versionId: 'any-version-2', isLatest: true }),
+      historyEntry({ key: IMAGE_KEY, versionId: 'any-version-1' }),
+    ]);
+    const showVersion = (versionId: string) => (
+      <QueryClientProvider client={client}>
+        <ToastProvider>
+          <ObjectDetailPage
+            bucketName={BUCKET}
+            region={REGION}
+            objectKey={IMAGE_KEY}
+            versionId={versionId}
+          />
+        </ToastProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(showVersion('any-version-2'));
+    await screen.findByRole('img', { name: IMAGE_KEY });
+
+    rerender(showVersion('any-version-1'));
+    // The signed URL carries no expiry, so the error counts as a real failure
+    fireEvent.error(await screen.findByRole('img', { name: IMAGE_KEY }));
+    await screen.findByText('Preview didn’t load');
+
+    // This version's metadata and URL are cached, so nothing loads in between
+    rerender(showVersion('any-version-2'));
+
+    expect(await screen.findByRole('img', { name: IMAGE_KEY })).toBeInTheDocument();
+    expect(screen.queryByText('Preview didn’t load')).not.toBeInTheDocument();
   });
 });

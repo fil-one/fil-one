@@ -2,7 +2,7 @@ import { convertToAttr } from '@aws-sdk/util-dynamodb';
 import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { PlanId, SubscriptionStatus, TRIAL_GRACE_DAYS } from '@filone/shared';
+import { getTrialCapLimits, PlanId, SubscriptionStatus, TRIAL_GRACE_DAYS } from '@filone/shared';
 import type { BillingInfo, ErrorResponse, SubscriptionDiscount } from '@filone/shared';
 import type Stripe from 'stripe';
 import { describeSubscriptionDiscount } from '../lib/promotion-codes.ts';
@@ -57,7 +57,11 @@ export async function baseHandler(
   // the agreement, and any Stripe ids on the row belong to the trial it left.
   if (storedStatus === SubscriptionStatus.Manual) {
     const response: BillingInfo = {
-      subscription: { planId: PlanId.Manual, status: SubscriptionStatus.Manual },
+      subscription: {
+        planId: PlanId.Manual,
+        status: SubscriptionStatus.Manual,
+        ...effectiveTrialCaps(billingRecord),
+      },
     };
     return new ResponseBuilder().status(200).body(response).build();
   }
@@ -97,6 +101,23 @@ export async function baseHandler(
 }
 
 /**
+ * The trial caps a reader should show for this row.
+ *
+ * The numbers are already resolved: a missing or unusable attribute is the
+ * product default, so the caller does not repeat that fallback.
+ */
+function effectiveTrialCaps(record: SubscriptionRecord | null): {
+  trialStorageLimitBytes: number;
+  trialEgressLimitBytes: number;
+} {
+  const limits = getTrialCapLimits(record ?? undefined);
+  return {
+    trialStorageLimitBytes: limits.storageLimitBytes,
+    trialEgressLimitBytes: limits.egressLimitBytes,
+  };
+}
+
+/**
  * The account holds no entitlement: no billing record, or a record with no
  * subscription status. Reports `planId: none, status: inactive` — the read
  * counterpart of the guard's SUBSCRIPTION_INACTIVE 403. Deliberately no
@@ -111,6 +132,7 @@ function inactiveResponse(
     subscription: {
       planId: PlanId.None,
       status: SubscriptionStatus.Inactive,
+      ...effectiveTrialCaps(billingRecord),
     },
     ...(billingRecord ? { paymentMethod: cachedPaymentMethod(billingRecord) } : {}),
   };
@@ -495,6 +517,7 @@ function buildBillingResponse(
           ? PlanId.FreeTrial
           : PlanId.PayAsYouGo,
       status: currentStatus,
+      ...effectiveTrialCaps(billingRecord),
       ...(currentStatus === SubscriptionStatus.Trialing && billingRecord.trialEndsAt
         ? { trialEndsAt: billingRecord.trialEndsAt }
         : {}),

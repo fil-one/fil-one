@@ -50,7 +50,7 @@ function renderDrawer(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedPermissions(client, role);
   if (details) {
-    const metadataKey = queryKeys.objectMetadata(BUCKET, KEY, props.versionId);
+    const metadataKey = queryKeys.objectMetadata(BUCKET, REGION, KEY, props.versionId);
     client.setQueryDefaults(metadataKey, { staleTime: Infinity });
     client.setQueryData(metadataKey, {
       key: KEY,

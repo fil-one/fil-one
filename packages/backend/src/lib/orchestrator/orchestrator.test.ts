@@ -78,6 +78,7 @@ import {
   AccessKeyValidationError,
   BucketAlreadyExistsError,
   BucketConfigurationError,
+  BucketPolicyWriteError,
   BucketNotEmptyError,
   BucketNotFoundError,
   PolicyConflictError,
@@ -456,19 +457,22 @@ describe('createBucket', () => {
     expect(mockPutBucketPolicy).toHaveBeenCalledTimes(2);
   });
 
-  it('passes a PolicyValidationError from the policy write through unwrapped', async () => {
+  // The wrapper tells the handler the bucket exists; the cause is what it answers for.
+  it("wraps a failed policy write in BucketPolicyWriteError carrying the write's own error", async () => {
     s3Mock.on(CreateBucketCommand).resolves({});
     const err = new PolicyValidationError('unknown principal');
     mockPutBucketPolicy.mockRejectedValue(err);
 
-    // The handler answers 400 only for a PolicyValidationError.
-    await expect(
-      orchestrator.createBucket(tenantId, {
+    const rejection = orchestrator
+      .createBucket(tenantId, {
         region: S3Region.UsEast1,
         bucketName: 'my-bucket',
         policy: grantGetObjectToUser,
-      }),
-    ).rejects.toBe(err);
+      })
+      .catch((caught: unknown) => caught);
+
+    await expect(rejection).resolves.toBeInstanceOf(BucketPolicyWriteError);
+    await expect(rejection).resolves.toMatchObject({ bucketName: 'my-bucket', cause: err });
   });
 
   it('does not write a policy when the create has no policy', async () => {
@@ -663,9 +667,11 @@ describe('listBuckets', () => {
   // A bucket is served by one region, and the gateway says which. Taking the
   // network's own first region instead would misfile every bucket outside it.
   it('labels each bucket with the region the gateway reports for it', async () => {
+    // No network serves two regions today. The orchestrator serves whatever
+    // regions it is built with, so eu-west-1 stands in for a second one.
     const network = new FilOneOrchestrator({
       id: 'forge',
-      regions: [S3Region.EuCentral3, S3Region.UsEast9],
+      regions: [S3Region.EuCentral3, S3Region.EuWest1],
       stage: 'test',
       api: { baseUrl: 'https://api.example.com', accessToken: 'partner-key' },
     });
@@ -673,14 +679,14 @@ describe('listBuckets', () => {
     s3Mock.on(ListBucketsCommand).resolves({
       Buckets: [
         {
-          Name: 'eu-bucket',
+          Name: 'central-bucket',
           CreationDate: new Date('2026-01-01T00:00:00Z'),
           BucketRegion: 'eu-central-3',
         },
         {
-          Name: 'us-bucket',
+          Name: 'west-bucket',
           CreationDate: new Date('2026-01-02T00:00:00Z'),
-          BucketRegion: 'us-east-9',
+          BucketRegion: 'eu-west-1',
         },
       ],
     });
@@ -688,8 +694,8 @@ describe('listBuckets', () => {
     const result = await network.listBuckets(tenantId);
 
     expect(result.map((b) => [b.bucketName, b.region])).toStrictEqual([
-      ['eu-bucket', S3Region.EuCentral3],
-      ['us-bucket', S3Region.UsEast9],
+      ['central-bucket', S3Region.EuCentral3],
+      ['west-bucket', S3Region.EuWest1],
     ]);
   });
 
