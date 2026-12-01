@@ -482,6 +482,24 @@ export const WithSearch: Story = {
   ),
 };
 
+/** Typed text whose listing has not arrived: the unsearched rows hold, marked as loading. */
+export const SearchLoading: Story = {
+  render: () => (
+    <ObjectBrowserHarness
+      bucketName="my-bucket"
+      region={S3Region.EuWest1}
+      versions={sampleVersions}
+      currentPrefix=""
+      onDownload={() => {}}
+      downloading={null}
+      onBulkDelete={() => Promise.resolve()}
+      search="read"
+      listedSearch=""
+      onSearchChange={() => {}}
+    />
+  ),
+};
+
 export const DeleteMarker: Story = {
   render: () => (
     <ObjectBrowserHarness

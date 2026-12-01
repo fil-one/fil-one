@@ -91,3 +91,30 @@ describe('ObjectSearchBar count', () => {
     expect(screen.queryByText(/items|matches/)).not.toBeInTheDocument();
   });
 });
+
+describe('ObjectSearchBar loading', () => {
+  it('shows loading while the typed search has not been listed yet', () => {
+    render(searchBar({ search: 'any-search', listedSearch: '' }));
+
+    expect(screen.getByLabelText('Loading objects')).toBeInTheDocument();
+  });
+
+  it('shows loading while the next page loads', () => {
+    render(searchBar({ paging: firstPage({ hasNext: false, changing: true }) }));
+
+    expect(screen.getByLabelText('Loading objects')).toBeInTheDocument();
+  });
+
+  it('shows no loading once the rows answer the typed search', () => {
+    render(searchBar({ search: 'any-search', listedSearch: 'any-search' }));
+
+    expect(screen.queryByLabelText('Loading objects')).not.toBeInTheDocument();
+  });
+
+  it('shows no loading when the listing failed', () => {
+    // A failed search never lists, so the rows trail the box for good.
+    render(searchBar({ search: 'any-search', listedSearch: '', rowCount: undefined }));
+
+    expect(screen.queryByLabelText('Loading objects')).not.toBeInTheDocument();
+  });
+});

@@ -486,7 +486,7 @@ export function ObjectBrowser({
   };
 
   const groups = groupVersionsByKey(versions);
-  const entries = getEntriesAtPrefix(groups, folders, currentPrefix);
+  const entries = getEntriesAtPrefix(groups, folders, currentPrefix, listedSearch);
   const idsOnPage = entries.map((entry) =>
     entry.kind === 'object'
       ? selectionId(entry.group.key, entry.group.latest.versionId)

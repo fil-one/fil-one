@@ -63,8 +63,8 @@ function getPageQueryOptions(
 }
 
 /** The rows a page renders, which is what the range label counts. */
-function countRows(page: ObjectListingPage, prefix: string): number {
-  return getEntriesAtPrefix(groupVersionsByKey(page.versions), page.folders, prefix).length;
+function countRows(page: ObjectListingPage, prefix: string, search: string): number {
+  return getEntriesAtPrefix(groupVersionsByKey(page.versions), page.folders, prefix, search).length;
 }
 
 /**
@@ -130,7 +130,7 @@ export function useObjectListing({
     );
   }, [queryClient, enabled, nextCursor, bucketName, region, versioning, prefix, search]);
 
-  const rowCount = page ? countRows(page, prefix) : 0;
+  const rowCount = page ? countRows(page, prefix, listedSearch) : 0;
   // While the next page loads the table still shows the page the reader left,
   // so the label describes that page rather than the one on its way.
   const shownOffset = query.isPlaceholderData ? paging.leftOffset : current.offset;
