@@ -42,6 +42,18 @@ describe('getEntriesAtPrefix', () => {
     expect(entries.map((entry) => entry.name)).toStrictEqual(['a.txt']);
   });
 
+  it('gives a searched sub-folder’s zero-byte marker key no row', () => {
+    // The search 'sub/' lists 'any/sub/', whose marker is that prefix itself.
+    const entries = getEntriesAtPrefix(
+      groupVersionsByKey([version('any/sub/'), version('any/sub/a.txt')]),
+      [],
+      'any/',
+      'sub/',
+    );
+
+    expect(entries.map((entry) => entry.name)).toStrictEqual(['sub/a.txt']);
+  });
+
   it('links each folder row to its full prefix', () => {
     const entries = getEntriesAtPrefix([], ['any/sub/'], 'any/');
 

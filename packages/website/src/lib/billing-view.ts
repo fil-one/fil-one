@@ -8,8 +8,13 @@
 // from the price the subscription is billed on, and where they are absent this
 // module says "see your agreement" rather than filling the gap in.
 
-import { PlanId, SubscriptionStatus, TB_BYTES, getUsageLimits } from '@filone/shared';
-import type { BillingInfo, Subscription, SubscriptionDiscount } from '@filone/shared';
+import { PlanId, SubscriptionStatus, TB_BYTES, getTrialCapLimits } from '@filone/shared';
+import type {
+  BillingInfo,
+  Subscription,
+  SubscriptionDiscount,
+  TrialCapOverrides,
+} from '@filone/shared';
 
 import { daysUntil, formatDate, formatDaysLeft, formatMonthDay, pluralizeDays } from './time.js';
 
@@ -382,14 +387,19 @@ function isBilling(status: SubscriptionStatus): boolean {
  * ceiling is in the contract and not in this API. A bar against a made-up limit
  * is the worst of the options, so paid plans get a number and no bar.
  */
-export function usageLimits(status: SubscriptionStatus): {
+export function usageLimits(
+  status: SubscriptionStatus,
+  caps?: TrialCapOverrides,
+): {
   storageLimitBytes: number | null;
   egressLimitBytes: number | null;
 } {
   if (status !== SubscriptionStatus.Trialing) {
     return { storageLimitBytes: null, egressLimitBytes: null };
   }
-  const limits = getUsageLimits(false);
+  const limits = getTrialCapLimits(caps);
+  // A zero cap is a real allowance, but `|| null` drops it so no bar is drawn
+  // against zero. Callers must not read that null as "not a trial".
   return {
     storageLimitBytes: limits.storageLimitBytes || null,
     egressLimitBytes: limits.egressLimitBytes || null,
