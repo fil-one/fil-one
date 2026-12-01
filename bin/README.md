@@ -144,14 +144,13 @@ network, then resets the stage's state for the network's region the same way
 `reset-region-provisioning.ts` does. Use it to start a stage over on a network.
 
 ```bash
-node bin/reset-forge-network.ts --network dev --stage $USER --dry-run
+node bin/reset-forge-network.ts --network staging --stage $USER --dry-run
 node bin/reset-forge-network.ts --network staging --stage staging
 ```
 
-| Network   | Region         | Token secret                 |
-| --------- | -------------- | ---------------------------- |
-| `staging` | `eu-central-3` | `ForgeManagementApiToken`    |
-| `dev`     | `us-east-9`    | `ForgeDevManagementApiToken` |
+| Network   | Region         | Token secret              |
+| --------- | -------------- | ------------------------- |
+| `staging` | `eu-central-3` | `ForgeManagementApiToken` |
 
 Forge cannot list tenants, and other stages share the network, so the tenants
 are the `{orchestratorId}TenantId` values in the stage's UserInfoTable. The
@@ -165,8 +164,8 @@ the host may not resolve. Set the Lambda's variable in your shell to override
 it:
 
 ```bash
-FORGE_DEV_MANAGEMENT_API_URL=http://localhost:15110 \
-  node bin/reset-forge-network.ts --network dev --stage $USER --dry-run
+FORGE_MANAGEMENT_API_URL=http://localhost:15110 \
+  node bin/reset-forge-network.ts --network staging --stage local --dry-run
 ```
 
 Each account's tenant is disabled and deleted first, with retries; a tenant
@@ -192,7 +191,7 @@ and read access to the stage's SST secrets.
 | `rag-access.ts`                    | Enable, disable, or check RAG access for one email                                                                                                                                                             |
 | `unlock-tenants.ts`                | Set one org's tenants to `active` in every provisioned region (lifts a trial-limit, grace or leftover lock), production included; changes no billing; dry run by default, `--execute` unlocks                  |
 | `set-manual-billing.ts`            | Move one org onto manual billing (a sales agreement invoiced outside Stripe), or `--revert` it into the paid grace period; changes only the BillingTable row; dry run by default, `--execute` writes           |
-| `extend-trial.ts`                  | Reset a non-production test account back to a fresh `trialing` state, across Stripe, BillingTable, Aurora, and FTH                                                                                             |
+| `extend-trial.ts`                  | Extend a trialing org's trial end (Stripe adds 7 days). The old non-production reset of Aurora and FTH is gone. Dry run by default                                                                             |
 | `probe-trial-pause.ts`             | Check in the Stripe sandbox whether a metered trial can pause at or after trial end (it can't, as of FIL-1545); test key only, deletes what it creates                                                         |
 | `tail-logs.sh`                     | Tail CloudWatch logs for a Lambda function                                                                                                                                                                     |
 | `tail-tenant-setup-logs.sh`        | Tail logs for the Aurora tenant setup Lambda                                                                                                                                                                   |
@@ -208,6 +207,8 @@ and read access to the stage's SST secrets.
 | `fth-s3-env.ts`                    | Print FTH (us-east-1) S3 environment variables for one org, without `sst shell`                                                                                                                                |
 | `check-ci-unit-tests.ts`           | Fail when `.github/workflows/packages-ci.yaml` does not unit-test exactly the packages `pnpm test:unit` tests; runs in pre-commit and in CI's `lint` job                                                       |
 
+The invoke-only `TrialLimitChange` Lambda calls the same `extendTrial` function as `extend-trial.ts`. Its actions are `preview`, `apply`, and `getTrialInfo`. `getTrialInfo` takes `{ action: "getTrialInfo", orgId }` and GetItems `ORG#{orgId}` / `SUBSCRIPTION` on BillingTable. It returns `{ orgId, trialEndsAt, trialStorageLimitBytes, trialEgressLimitBytes, found }` and writes nothing.
+
 ### Shared helpers (`bin/lib/`)
 
 | Module                     | What it holds                                                                                              |
@@ -221,6 +222,7 @@ and read access to the stage's SST secrets.
 | `billing-verify.ts`        | The checks behind `backfill-billing-to-org.ts --verify` — the flip PR's merge gate                         |
 | `org-conversion.ts`        | The same, for the org membership conversion                                                                |
 | `trial-entitlement-org.ts` | Which org a pre-existing trial claim was spent on, for `prefill-trial-entitlement-org.ts`                  |
+| `extend-trial-cli.ts`      | The flag mapping and the before/after report for `extend-trial.ts`                                         |
 | `region-reset.ts`          | What un-provisioning one region deletes, per account, and the plan the operator reads                      |
 | `region-reset-run.ts`      | Scanning, backup, confirmation and the deletes for a region reset                                          |
 | `forge-network.ts`         | The Forge networks, and each one's Management API URL and token for a stage                                |
