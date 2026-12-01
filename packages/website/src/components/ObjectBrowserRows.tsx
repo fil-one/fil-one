@@ -5,7 +5,7 @@ import {
   DownloadSimpleIcon,
   FileIcon,
   FolderIcon,
-  LinkIcon,
+  ExportIcon,
   TrashIcon,
 } from '@phosphor-icons/react/dist/ssr';
 
@@ -71,7 +71,20 @@ export type RowActions = {
   /** Absent for a role without `objects.delete` — the control is not rendered. */
   onRequestDelete?: (target: DeleteRequest) => void;
   onNavigate: (key: string, versionId: string) => void;
+  /**
+   * The pointer rests on a row, or a control in it takes focus: the user may open
+   * it next, so its details can start loading.
+   */
+  onHover?: (key: string, versionId: string) => void;
+  onHoverEnd?: () => void;
 };
+
+/** A row's hover and focus handlers, which tell the browser the row may be opened next. */
+function hoverHandlers(actions: RowActions, key: string, versionId: string) {
+  const start = () => actions.onHover?.(key, versionId);
+  const end = () => actions.onHoverEnd?.();
+  return { onMouseEnter: start, onFocus: start, onMouseLeave: end, onBlur: end };
+}
 
 /**
  * The version a row asks to delete. A delete marker is named apart from an
@@ -145,7 +158,7 @@ function VersionActions({
       // The label carries the reason while sharing is unavailable, as a
       // disabled menu item has no tooltip to explain itself.
       label: canShare ? 'Share link' : 'Share link (paid plans)',
-      icon: LinkIcon,
+      icon: ExportIcon,
       disabled: !canShare,
       onSelect: () => onShare(groupKey, version.versionId),
     },
@@ -205,6 +218,7 @@ function VersionSubRow({
       // unselected so it never competes with the selected background.
       className={isSelected ? undefined : 'bg-zinc-50/50 hover:bg-zinc-100/50'}
       onActivate={() => actions.onNavigate(groupKey, version.versionId)}
+      {...hoverHandlers(actions, groupKey, version.versionId)}
     >
       {selection.selectable && (
         <Table.SelectCell
@@ -344,6 +358,7 @@ function LatestVersionRow({
       data-object-key={group.key}
       selected={isSelected}
       onActivate={() => actions.onNavigate(group.key, group.latest.versionId)}
+      {...hoverHandlers(actions, group.key, group.latest.versionId)}
     >
       {selection.selectable && (
         <Table.SelectCell

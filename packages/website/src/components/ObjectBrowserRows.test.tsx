@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 
 import type { S3ObjectVersion } from '@filone/shared';
@@ -154,6 +154,16 @@ describe('ObjectEntryRows: controls in a row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'any-object' }));
 
     expect(actions.onNavigate).toHaveBeenCalledWith('any-object', 'any-version');
+  });
+
+  // The row is not a tab stop, so keyboard focus reaches it through its name.
+  it('starts loading the object when its name takes keyboard focus', () => {
+    const actions = rowActions({ onHover: vi.fn() });
+    renderObject(version({ key: 'any-object', versionId: 'any-version' }), actions);
+
+    act(() => screen.getByRole('button', { name: 'any-object' }).focus());
+
+    expect(actions.onHover).toHaveBeenCalledWith('any-object', 'any-version');
   });
 
   it('downloads without also opening the object', () => {

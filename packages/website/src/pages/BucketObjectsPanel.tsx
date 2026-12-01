@@ -9,6 +9,7 @@ import {
 import { TableSkeleton, type SkeletonColumn } from '../components/Table/TableSkeleton';
 import type { FolderDeleteJobs } from '../lib/use-folder-delete-jobs.js';
 import type { useObjectActions } from '../lib/use-object-actions.js';
+import { useBucketObjectDrawer, type OpenObject } from './BucketObjectDrawer';
 
 // Mirrors ObjectBrowser's columns so the placeholder holds the same shape as the
 // table it stands in for.
@@ -63,6 +64,9 @@ export function ObjectsPanel({
   mayCreateKeys,
   onAddKeyOpenChange,
   onShowKeys,
+  openObject,
+  objectLockEnabled,
+  onObjectDeleted,
   ...browser
 }: {
   loading: boolean;
@@ -90,7 +94,21 @@ export function ObjectsPanel({
   onSearchChange: (search: string) => void;
   folderDeleteJobs: FolderDeleteJobs;
   onFoldersDeleted: () => void;
+  /** The object open in the details panel, from the URL. */
+  openObject?: OpenObject;
+  objectLockEnabled: boolean;
+  onObjectDeleted: (key: string, versionId?: string) => void;
 }) {
+  // A reload or a link with an object open shows the panel over the placeholder
+  // and a failed listing too, since the panel loads the object on its own.
+  const objectDrawer = useBucketObjectDrawer({
+    ...browser,
+    openObject,
+    objectLockEnabled,
+    onDownload: objectActions.downloadObject,
+    onDeleted: onObjectDeleted,
+  });
+
   // An empty bucket's next steps depend on its keys and the caller's permissions, so its
   // empty state waits for both and appears once, in its final form; a bucket with objects
   // does not wait. A failed listing is not empty, so its error does not wait either.
@@ -101,24 +119,33 @@ export function ObjectsPanel({
     browser.listedSearch === '' &&
     !browser.listingError;
   if (loading || (looksEmpty && isEmptyStateUnsettled)) {
-    return <TableSkeleton columns={OBJECT_SKELETON_COLUMNS} aria-label="Loading objects" />;
+    return (
+      <>
+        <TableSkeleton columns={OBJECT_SKELETON_COLUMNS} aria-label="Loading objects" />
+        {objectDrawer.drawer}
+      </>
+    );
   }
 
   return (
-    <ObjectBrowser
-      {...browser}
-      onDownload={objectActions.downloadObject}
-      downloading={objectActions.downloading}
-      canUpload={mayUpload}
-      keyAction={getEmptyBucketKeyAction({
-        activeAccessKeyCount,
-        accessKeysFailed,
-        mayCreateKeys,
-        onAddKeyOpenChange,
-        onShowKeys,
-      })}
-      onDelete={mayDelete ? objectActions.deleteObject : undefined}
-      onBulkDelete={mayDelete ? objectActions.deleteObjects : undefined}
-    />
+    <>
+      <ObjectBrowser
+        {...browser}
+        {...objectDrawer.browserProps}
+        onDownload={objectActions.downloadObject}
+        downloading={objectActions.downloading}
+        canUpload={mayUpload}
+        keyAction={getEmptyBucketKeyAction({
+          activeAccessKeyCount,
+          accessKeysFailed,
+          mayCreateKeys,
+          onAddKeyOpenChange,
+          onShowKeys,
+        })}
+        onDelete={mayDelete ? objectActions.deleteObject : undefined}
+        onBulkDelete={mayDelete ? objectActions.deleteObjects : undefined}
+      />
+      {objectDrawer.drawer}
+    </>
   );
 }
