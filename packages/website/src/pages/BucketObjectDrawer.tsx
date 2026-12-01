@@ -191,7 +191,7 @@ export function BucketObjectDrawer({
     bucketName,
     region,
     onDeleted: (deletedKey, deletedVersionId) => {
-      removeObjectMetadata(bucketName, deletedKey);
+      removeObjectMetadata(bucketName, region, deletedKey);
       onDeleted(deletedKey, deletedVersionId);
       navigation.close();
     },

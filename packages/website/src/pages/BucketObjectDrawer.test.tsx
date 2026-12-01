@@ -233,7 +233,11 @@ describe('BucketObjectDrawer', () => {
 
     await act(() => props.onDelete());
 
-    expect(removeObjectMetadata).toHaveBeenCalledExactlyOnceWith('any-bucket', 'any-folder/b.txt');
+    expect(removeObjectMetadata).toHaveBeenCalledExactlyOnceWith(
+      'any-bucket',
+      S3Region.EuWest1,
+      'any-folder/b.txt',
+    );
     expect(onDeleted).toHaveBeenCalledExactlyOnceWith('any-folder/b.txt', 'any-version');
     expect(navigation.close).toHaveBeenCalledOnce();
   });

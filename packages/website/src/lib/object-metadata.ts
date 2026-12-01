@@ -126,7 +126,7 @@ async function fetchObjectMetadata({
  */
 export function objectMetadataQueryOptions(ref: ObjectRef) {
   return {
-    queryKey: queryKeys.objectMetadata(ref.bucketName, ref.objectKey, ref.versionId),
+    queryKey: queryKeys.objectMetadata(ref.bucketName, ref.region, ref.objectKey, ref.versionId),
     staleTime: OBJECT_METADATA_STALE_TIME,
     queryFn: () => fetchObjectMetadata(ref),
   };
@@ -142,8 +142,12 @@ export function useObjectMetadata(ref: ObjectRef, { enabled = true }: { enabled?
  * deleting it asks S3 again. Marking them stale would not do: a view would
  * still show the old details beside the error S3 answers with.
  */
-export function removeObjectMetadata(bucketName: string, objectKey: string): void {
-  queryClient.removeQueries({ queryKey: queryKeys.objectMetadata(bucketName, objectKey) });
+export function removeObjectMetadata(
+  bucketName: string,
+  region: S3Region,
+  objectKey: string,
+): void {
+  queryClient.removeQueries({ queryKey: queryKeys.objectMetadata(bucketName, region, objectKey) });
 }
 
 /** Starts loading an object's details ahead of a click that is likely to come. */

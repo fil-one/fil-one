@@ -106,7 +106,7 @@ export function ObjectDetailPage(props: ObjectDetailPageProps) {
     });
     // Every version's details, the plain key's among them: they may be the
     // deleted version's too
-    removeObjectMetadata(bucketName, objectKey);
+    removeObjectMetadata(bucketName, region, objectKey);
     if (versionId && hasReadableLatestAfterDeleting(versions, versionId)) {
       void navigate({
         to: '/buckets/$bucketName/objects',

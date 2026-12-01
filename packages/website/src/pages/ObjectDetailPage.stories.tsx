@@ -105,7 +105,7 @@ function Seeded({ scenario, children }: { scenario: Scenario; children: React.Re
   useStubbedFetch(scenario.network);
   useState(() => {
     const { objectKey, versionId } = scenario;
-    const metadataKey = queryKeys.objectMetadata(BUCKET, objectKey, versionId);
+    const metadataKey = queryKeys.objectMetadata(BUCKET, REGION, objectKey, versionId);
     const previewKey = queryKeys.objectPreviewUrl(BUCKET, REGION, objectKey, versionId);
     const versionsKey = queryKeys.objectVersions(BUCKET, REGION, objectKey);
     const bucketKey = queryKeys.bucket(BUCKET, REGION);
