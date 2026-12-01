@@ -252,6 +252,20 @@ export interface SubscriptionRecord {
   stripeCustomerId?: string;
   subscriptionStatus?: SubscriptionStatus;
   subscriptionId?: string;
+  /**
+   * Raw per-account override of the trial storage cap, in bytes. This is not
+   * the effective cap: `GET /api/billing` resolves a safe integer of zero or
+   * more bytes to itself and everything else, including -1 and a missing
+   * attribute, to the 1 TB default. A row from before this attribute needs
+   * no backfill.
+   */
+  trialStorageLimitBytes?: number;
+  /**
+   * Raw per-account override of the trial egress cap, in bytes. Same split as
+   * storage: the attribute is the raw override, and the API field of the same
+   * name is the effective cap (the override, or the 2 TB default).
+   */
+  trialEgressLimitBytes?: number;
   trialEndsAt?: string;
   gracePeriodEndsAt?: string;
   /** The billing period the meter reports against; written with the period end. */
