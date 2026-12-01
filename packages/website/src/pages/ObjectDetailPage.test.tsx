@@ -196,7 +196,13 @@ describe('ObjectDetailPage while the metadata loads', () => {
   it('shows the version history from the bucket listing before the metadata arrives', () => {
     deferPresign();
     pageCacheClient.setQueryData(
-      queryKeys.objectsPage({ bucketName: BUCKET, region: REGION, prefix: '', cursor: null }),
+      queryKeys.objectsPage({
+        bucketName: BUCKET,
+        region: REGION,
+        prefix: '',
+        search: '',
+        cursor: null,
+      }),
       {
         versions: [
           {
