@@ -94,13 +94,18 @@ vi.mock('../lib/use-presign.js', () => ({
 const sendListing = () => Promise.resolve({ text: () => Promise.resolve('<ListBucketResult/>') });
 const mockExecutePresignedUrl = vi.fn(sendListing);
 
-vi.mock('../lib/aurora-s3.js', () => ({
+vi.mock('../lib/aurora-s3.js', async () => ({
+  // The details panel tells a missing object apart by this error's class
+  S3RequestError: (
+    await vi.importActual<typeof import('../lib/aurora-s3.js')>('../lib/aurora-s3.js')
+  ).S3RequestError,
   executePresignedUrl: () => mockExecutePresignedUrl(),
   parseListObjectVersionsResponse: () => ({ versions: [], commonPrefixes: [], isTruncated: false }),
   parseListObjectsResponse: () => mockParseListObjects(),
 }));
 
 import { BucketDetailPage } from './BucketDetailPage.js';
+import type { OpenObject } from './BucketObjectDrawer.js';
 
 const USER_1 = '00000000-0000-0000-0000-000000000001';
 
@@ -157,14 +162,17 @@ function respond(path: string) {
 
 function renderPage(
   role: OrgRole = OrgRole.Owner,
-  { arePermissionsKnown = true }: { arePermissionsKnown?: boolean } = {},
+  {
+    arePermissionsKnown = true,
+    openObject,
+  }: { arePermissionsKnown?: boolean; openObject?: OpenObject } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (arePermissionsKnown) seedPermissions(client, role);
   const view = render(
     <QueryClientProvider client={client}>
       <ToastProvider>
-        <BucketDetailPage bucketName={BUCKET} region={REGION} />
+        <BucketDetailPage bucketName={BUCKET} region={REGION} openObject={openObject} />
       </ToastProvider>
     </QueryClientProvider>,
   );
@@ -844,5 +852,18 @@ describe('BucketDetailPage: a search whose listing fails', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
 
     expect(await screen.findByTestId('object-row')).toBeInTheDocument();
+  });
+});
+
+describe('BucketDetailPage: a link to an object whose folder fails to list', () => {
+  it('shows the object panel beside the failure', async () => {
+    mockParseListObjects.mockImplementation(() => {
+      throw new Error('any listing failure');
+    });
+
+    renderPage(OrgRole.Owner, { openObject: { key: 'any-key' } });
+
+    expect(await screen.findByText('Objects did not load')).toBeInTheDocument();
+    expect(await screen.findByTestId('object-details-drawer-panel')).toBeInTheDocument();
   });
 });
