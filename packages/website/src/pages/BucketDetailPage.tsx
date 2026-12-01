@@ -324,12 +324,14 @@ function describeListing(objects: ReturnType<typeof useObjectListing>, currentPr
 
 /**
  * Lists the bucket again after a server-side deletion (emptying it, or deleting
- * folders), along with the analytics that count its objects.
+ * folders), along with its objects' version histories and the analytics that
+ * count its objects.
  */
 function useRefreshAfterBulkDelete(bucketName: string, region: S3Region) {
   const queryClient = useQueryClient();
   return useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.objectVersions(bucketName, region) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.bucketAnalytics(bucketName, region) });
   }, [queryClient, bucketName, region]);
 }
@@ -428,6 +430,9 @@ export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPag
         );
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.objectVersions(bucketName, region),
+      });
       void queryClient.invalidateQueries({
         queryKey: queryKeys.bucketAnalytics(bucketName, region),
       });
