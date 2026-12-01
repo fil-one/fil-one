@@ -72,7 +72,7 @@ function TableRow({ selected, onActivate, className, onClick, ...props }: TableR
       )}
       onClick={(event) => {
         onClick?.(event);
-        if (onActivate && isRowItself(event.currentTarget, event.target)) onActivate();
+        if (onActivate && isRowActivationTarget(event.currentTarget, event.target)) onActivate();
       }}
       {...props}
     />
@@ -86,7 +86,7 @@ function TableRow({ selected, onActivate, className, onClick, ...props }: TableR
  * React passes events up through portals, so a click in a menu or dialog opened
  * from the row reaches the row as well; those are outside the row's elements.
  */
-function isRowItself(row: Element, target: EventTarget): boolean {
+function isRowActivationTarget(row: Element, target: EventTarget): boolean {
   return (
     target instanceof Element &&
     row.contains(target) &&
