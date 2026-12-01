@@ -107,7 +107,8 @@ export async function getSubscription(
 export const BILLING_IDENTITY_PROJECTION = 'stripeCustomerId, subscriptionId';
 
 /** The attributes a cancellation reads to size the grace period it starts. */
-export const GRACE_STATE_PROJECTION = 'subscriptionStatus, canceledAt, gracePeriodEndsAt';
+export const GRACE_STATE_PROJECTION =
+  'subscriptionStatus, canceledAt, gracePeriodEndsAt, trialEndsAt';
 
 /**
  * A condition clause, and its value, that refuses a write to an org billed by
@@ -121,6 +122,23 @@ export const GRACE_STATE_PROJECTION = 'subscriptionStatus, canceledAt, gracePeri
 export const NOT_BILLED_MANUALLY = {
   condition: 'attribute_not_exists(subscriptionStatus) OR subscriptionStatus <> :manual',
   values: { ':manual': { S: SubscriptionStatus.Manual } },
+} as const;
+
+/**
+ * The scan filter for the subscriptions whose storage is metered to Stripe.
+ * `attribute_not_exists(deletedAt)` is redundant against the status a scrub
+ * writes, and deliberately so: either alone keeps a torn-down org out. An org
+ * billed manually is invoiced by hand, so Stripe gets none of its usage.
+ */
+export const METERED_SUBSCRIPTIONS = {
+  filterExpression:
+    'sk = :sk AND subscriptionStatus <> :canceled AND subscriptionStatus <> :manual ' +
+    'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt)',
+  expressionAttributeValues: {
+    ':sk': { S: 'SUBSCRIPTION' },
+    ':canceled': { S: SubscriptionStatus.Canceled },
+    ':manual': { S: SubscriptionStatus.Manual },
+  },
 } as const;
 
 /** The attributes every row carries about who it belongs to. */
