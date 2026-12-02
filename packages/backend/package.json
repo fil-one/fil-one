@@ -8,13 +8,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1163.0",
-    "@aws-sdk/client-lambda": "^3.1163.0",
-    "@aws-sdk/client-s3": "^3.1163.0",
-    "@aws-sdk/client-sqs": "^3.1163.0",
-    "@aws-sdk/client-ssm": "^3.1163.0",
-    "@aws-sdk/s3-presigned-post": "^3.1163.0",
-    "@aws-sdk/s3-request-presigner": "^3.1163.0",
+    "@aws-sdk/client-dynamodb": "^3.1178.0",
+    "@aws-sdk/client-lambda": "^3.1178.0",
+    "@aws-sdk/client-s3": "^3.1178.0",
+    "@aws-sdk/client-sqs": "^3.1178.0",
+    "@aws-sdk/client-ssm": "^3.1178.0",
+    "@aws-sdk/s3-presigned-post": "^3.1178.0",
+    "@aws-sdk/s3-request-presigner": "^3.1178.0",
     "@aws-sdk/util-dynamodb": "^3.996.9",
     "@filone/aurora-backoffice-client": "workspace:*",
     "@filone/aurora-portal-client": "workspace:*",
@@ -24,11 +24,11 @@
     "@middy/core": "^7.9.2",
     "@middy/http-header-normalizer": "^7.9.2",
     "disposable-domains": "^2.0.9",
-    "jose": "^6.2.15",
+    "jose": "^6.2.18",
     "p-map": "^7.1.1",
     "p-retry": "^8.0.0",
     "psl": "^1.15.0",
-    "quick-lru": "^7.3.0",
+    "quick-lru": "^8.0.0",
     "sst": "^4.17.2",
     "stripe": "^23.2.0",
     "validator": "^13.15.35"
@@ -36,9 +36,9 @@
   "devDependencies": {
     "@types/aws-lambda": "^8.10.164",
     "@types/validator": "^13.15.10",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "aws-sdk-client-mock": "^4.1.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }

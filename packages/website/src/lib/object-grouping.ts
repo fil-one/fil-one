@@ -40,12 +40,18 @@ export type BrowseEntry =
  * straight from S3 and every key in `groups` sits directly under `prefix`. A key
  * equal to `prefix` is the zero-byte marker some tools write to create an empty
  * folder; it is the folder itself rather than something in it, so it gets no row.
+ *
+ * A search extends the listed prefix past the folder, so typing a path such as
+ * `photos/` lists that sub-folder, and its marker equals `prefix + search`.
+ * Names stay relative to `prefix`, the folder the breadcrumb shows.
  */
 export function getEntriesAtPrefix(
   groups: VersionGroup[],
   folders: string[],
   prefix: string,
+  search = '',
 ): BrowseEntry[] {
+  const listedPrefix = `${prefix}${search}`;
   const folderEntries: BrowseEntry[] = folders
     .map((folder) => ({
       kind: 'folder' as const,
@@ -55,7 +61,7 @@ export function getEntriesAtPrefix(
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const files: BrowseEntry[] = groups
-    .filter((group) => group.key !== prefix)
+    .filter((group) => group.key !== listedPrefix)
     .map((group) => ({ kind: 'object' as const, name: group.key.slice(prefix.length), group }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
