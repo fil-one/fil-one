@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { PlanId, SubscriptionStatus, TB_BYTES } from '@filone/shared';
+import {
+  PlanId,
+  SubscriptionStatus,
+  TB_BYTES,
+  TRIAL_EGRESS_LIMIT,
+  TRIAL_STORAGE_LIMIT,
+} from '@filone/shared';
 import type { Subscription } from '@filone/shared';
 
 import { formatDate, formatMonthDay } from './time.js';
@@ -300,14 +306,48 @@ describe('costDisclosure', () => {
 });
 
 describe('usageLimits', () => {
-  it('gives a trial the ceiling it actually has', () => {
-    const limits = usageLimits(SubscriptionStatus.Trialing);
-    expect(limits.storageLimitBytes).toBeGreaterThan(0);
-    expect(limits.egressLimitBytes).toBeGreaterThan(0);
+  it('gives a trial the default caps when the account has no overrides', () => {
+    expect(usageLimits(SubscriptionStatus.Trialing)).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('gives a trial the caps stored for that account', () => {
+    expect(
+      usageLimits(SubscriptionStatus.Trialing, {
+        trialStorageLimitBytes: 5 * TB_BYTES,
+        trialEgressLimitBytes: 500_000_000_000,
+      }),
+    ).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: 500_000_000_000,
+    });
+  });
+
+  it('keeps the default for the trial cap the account does not override', () => {
+    expect(
+      usageLimits(SubscriptionStatus.Trialing, { trialStorageLimitBytes: 5 * TB_BYTES }),
+    ).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
   });
 
   it('gives a paid plan no ceiling, so nothing draws a bar against a made-up one', () => {
-    expect(usageLimits(SubscriptionStatus.Active)).toEqual({
+    expect(usageLimits(SubscriptionStatus.Active)).toStrictEqual({
+      storageLimitBytes: null,
+      egressLimitBytes: null,
+    });
+  });
+
+  it('gives a paid plan no ceiling even when the account has trial cap overrides', () => {
+    expect(
+      usageLimits(SubscriptionStatus.Active, {
+        trialStorageLimitBytes: 5 * TB_BYTES,
+        trialEgressLimitBytes: 5 * TB_BYTES,
+      }),
+    ).toStrictEqual({
       storageLimitBytes: null,
       egressLimitBytes: null,
     });

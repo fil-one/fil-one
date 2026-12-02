@@ -3,17 +3,66 @@ import { test, expect, type Page } from '@playwright/test';
 import { STORAGE_STATE } from './roles.util.ts';
 import { REGIONS, type Region } from './regions.util.ts';
 import { uniqueBucketName } from './buckets.util.ts';
+import { deleteObject, readCsrfToken, UPLOAD_KEY_PREFIX } from './presign.util.ts';
 
-// In-memory upload fixture so the test does not depend on a checked-in file.
-// The object key is minted per upload (see `uniqueObjectName`) so reusing a
-// bucket across runs never collides with a previously uploaded object.
-const UPLOAD_FILE = {
-  mimeType: 'text/plain',
-  buffer: Buffer.from('e2e test upload content'),
+// In-memory upload fixtures so the tests do not depend on checked-in files.
+// Each upload goes into a folder minted per upload (see `uniqueObjectFolder`)
+// so reusing a bucket across runs never collides with a previously uploaded
+// object.
+//
+// The image is a 1x1 PNG, so uploading it also checks that the object panel
+// can load a preview from the region's S3 endpoint.
+const IMAGE_FILE = {
+  name: 'upload.png',
+  mimeType: 'image/png',
+  buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  ),
 } as const;
 
-function uniqueObjectName(): string {
-  return `e2e-upload-${randomUUID()}.txt`;
+const AUDIO_FILE = {
+  name: 'upload.wav',
+  mimeType: 'audio/wav',
+  buffer: buildSilentWav(),
+} as const;
+
+type UploadFile = typeof IMAGE_FILE | typeof AUDIO_FILE;
+
+// A file to upload and the folder it goes into
+interface Upload {
+  file: UploadFile;
+  folder: string;
+}
+
+// A tenth of a second of silence as 8 kHz, 8-bit mono PCM: the smallest file
+// every browser's <audio> decodes.
+function buildSilentWav(): Buffer {
+  const sampleRate = 8000;
+  const samples = Buffer.alloc(sampleRate / 10, 0x80); // 0x80 is silence at 8 bits
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16); // size of the format chunk
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate, 28); // bytes per second
+  header.writeUInt16LE(1, 32); // bytes per sample
+  header.writeUInt16LE(8, 34); // bits per sample
+  header.write('data', 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+}
+
+// The upload tests put their object in a folder of its own. The bucket lists
+// 100 entries per page, sorted by key, and keeps every object a failed run
+// left behind, so an object at the bucket root can land on any page. Opening
+// the folder lists that one object.
+function uniqueObjectFolder(): string {
+  return `${UPLOAD_KEY_PREFIX}${randomUUID()}/`;
 }
 
 async function createBucketWithKey(page: Page, bucketName: string, region: Region): Promise<void> {
@@ -79,9 +128,10 @@ const UPLOAD_TEST_TIMEOUT_MS = 120_000;
 async function submitUploadExpectingSuccess(
   page: Page,
   bucketName: string,
-  objectName: string,
+  { file, folder }: Upload,
   region: Region,
 ): Promise<void> {
+  const objectKey = `${folder}${file.name}`;
   const presignResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname.endsWith('/api/presign') &&
@@ -94,11 +144,11 @@ async function submitUploadExpectingSuccess(
   const putResponse = page.waitForResponse(
     (response) =>
       response.request().method() === 'PUT' &&
-      new URL(response.url()).pathname.endsWith(`/${objectName}`),
+      new URL(response.url()).pathname.endsWith(`/${objectKey}`),
     { timeout: UPLOAD_PUT_TIMEOUT_MS },
   );
 
-  await submitUpload(page, bucketName, objectName);
+  await submitUpload(page, bucketName, file, folder);
 
   const presign = await presignResponse;
   if (!presign.ok()) {
@@ -108,14 +158,14 @@ async function submitUploadExpectingSuccess(
     putResponse.catch(() => {});
     throw new Error(
       `POST /api/presign returned ${presign.status()} for a putObject in ${region} ` +
-        `(bucket "${bucketName}", key "${objectName}"). Response body: ${await presign.text()}`,
+        `(bucket "${bucketName}", key "${objectKey}"). Response body: ${await presign.text()}`,
     );
   }
 
   const put = await putResponse;
   if (!put.ok()) {
     throw new Error(
-      `PUT ${new URL(put.url()).origin} returned ${put.status()} when uploading "${objectName}" ` +
+      `PUT ${new URL(put.url()).origin} returned ${put.status()} when uploading "${objectKey}" ` +
         `to "${bucketName}" in ${region}, so the region's storage backend rejected the write. ` +
         `Response body: ${await put.text()}`,
     );
@@ -123,9 +173,14 @@ async function submitUploadExpectingSuccess(
 }
 
 // Drives the upload form on the bucket detail page: opens the upload page,
-// selects the in-memory file under the given object name, and submits. Stops
-// at submit so callers can assert success or failure for their role.
-async function submitUpload(page: Page, bucketName: string, objectName: string): Promise<void> {
+// selects the in-memory file, puts it in the given folder, and submits. Stops at
+// submit so callers can assert success or failure for their role.
+async function submitUpload(
+  page: Page,
+  bucketName: string,
+  file: UploadFile,
+  folder = '',
+): Promise<void> {
   // The page header CTA renders only for non-empty buckets; an empty bucket
   // offers the upload CTA in the object browser's empty state instead. The
   // unpaid role's buckets are always empty, since that role can never upload.
@@ -133,12 +188,124 @@ async function submitUpload(page: Page, bucketName: string, objectName: string):
   await expect(page).toHaveURL((url) => url.pathname === `/buckets/${bucketName}/upload`);
 
   // Setting files directly on the (hidden) files input triggers React's
-  // onChange handler, which derives the object key from the file name (empty
-  // prefix → key is the file name verbatim).
-  await page.locator('#upload-file-input').setInputFiles({ ...UPLOAD_FILE, name: objectName });
+  // onChange handler, which derives the object key from the file name and the
+  // Prefix field. The field renders once a file is selected.
+  await page.locator('#upload-file-input').setInputFiles(file);
+  if (folder) await page.locator('#object-prefix').fill(folder);
 
   await page.locator('#upload-submit-button').click();
 }
+
+// Uploads a file into a folder of its own and opens it in the object panel from
+// the folder's listing. The afterEach hook below deletes the object unless the
+// test deletes it itself (see expandAndDeleteObject). Callers must raise the
+// test timeout to UPLOAD_TEST_TIMEOUT_MS first (see
+// submitUploadExpectingSuccess).
+async function uploadAndOpenInPanel(
+  page: Page,
+  region: Region,
+  file: UploadFile,
+): Promise<{ bucketName: string; objectKey: string }> {
+  const bucketName = await openFirstBucketInRegion(page, region);
+  const objectFolder = uniqueObjectFolder();
+  const objectKey = `${objectFolder}${file.name}`;
+  uploadsToDelete.push({ region, bucket: bucketName, key: objectKey });
+
+  await submitUploadExpectingSuccess(page, bucketName, { file, folder: objectFolder }, region);
+
+  // On success the upload page navigates back to the bucket detail page.
+  await expect(page).toHaveURL((url) => isBucketPage(url, bucketName, region));
+
+  // Through the URL rather than the folder's row: the row can sit on any page
+  // of the bucket root, for the reason given at uniqueObjectFolder.
+  await page.goto(
+    `/buckets/${bucketName}?${new URLSearchParams({ region, prefix: objectFolder })}`,
+  );
+
+  // The object row is keyed by its object key via data-object-key. Clicking it
+  // opens the object panel beside the list, named in the URL's `object` param.
+  await page.locator(`[data-testid="object-row"][data-object-key="${objectKey}"]`).click();
+  await expect(page).toHaveURL(
+    (url) => isBucketPage(url, bucketName, region) && url.searchParams.get('object') === objectKey,
+  );
+  await expect(page.getByTestId('object-details-drawer-panel')).toBeVisible();
+  return { bucketName, objectKey };
+}
+
+function isBucketPage(url: URL, bucketName: string, region: Region): boolean {
+  return url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region;
+}
+
+// Follows the panel's expand button to the object's own page and deletes the
+// object there, so the shared bucket does not keep growing.
+async function expandAndDeleteObject(
+  page: Page,
+  bucketName: string,
+  objectKey: string,
+  region: Region,
+): Promise<void> {
+  await page.getByTestId('object-details-drawer-expand').click();
+  await expect(page).toHaveURL(
+    (url) =>
+      url.pathname === `/buckets/${bucketName}/objects` &&
+      url.searchParams.get('region') === region &&
+      url.searchParams.get('key') === objectKey,
+  );
+
+  // The object page navigates back to the bucket only once the delete succeeded.
+  await page.locator('#object-delete-button').click();
+  await page.locator('#confirm-dialog-confirm-button').click();
+  await expect(page).toHaveURL((url) => isBucketPage(url, bucketName, region));
+  // Deleted, so the afterEach hook must not delete it again: in a versioned
+  // bucket a second delete would add a delete marker.
+  uploadsToDelete.splice(0);
+}
+
+// The preview loads straight from a presigned URL on the region's S3 endpoint,
+// so the page's CSP must allow that host for images and media. A blocked or
+// failed load swaps the element for the "Preview didn't load" placeholder, so
+// the element never reaches the state polled for here.
+async function expectImagePreviewLoaded(page: Page, objectKey: string): Promise<void> {
+  const image = page
+    .getByTestId('object-details-drawer-panel')
+    .locator('img[data-testid="object-preview-media"]');
+  await expect
+    .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth), {
+      message: `the preview of ${objectKey} never decoded`,
+    })
+    .toBeGreaterThan(0);
+}
+
+async function expectAudioPreviewLoaded(page: Page, objectKey: string): Promise<void> {
+  const audio = page
+    .getByTestId('object-details-drawer-panel')
+    .locator('audio[data-testid="object-preview-media"]');
+  // HAVE_METADATA (1) or later: the browser fetched and parsed the file
+  await expect
+    .poll(() => audio.evaluate((element: HTMLAudioElement) => element.readyState), {
+      message: `the player for ${objectKey} never loaded its metadata`,
+    })
+    .toBeGreaterThanOrEqual(1);
+}
+
+// The objects the current test uploaded. A worker runs one test at a time, so
+// the list never holds another test's object.
+const uploadsToDelete: Array<{ region: Region; bucket: string; key: string }> = [];
+
+// Runs after every attempt, also one that failed or timed out, unlike a
+// `finally` in the test body: on a timeout Playwright abandons the body. An
+// attempt that reached its own delete step has emptied the list. A failed
+// cleanup only warns, so it never hides why the test failed; the seed step
+// sweeps what is left (see deleteStaleUploads).
+test.afterEach(async ({ page }) => {
+  for (const object of uploadsToDelete.splice(0)) {
+    try {
+      await deleteObject(page.request, await readCsrfToken(page.request), object);
+    } catch (error) {
+      console.warn(`Could not delete "${object.key}" after the test: ${String(error)}`);
+    }
+  }
+});
 
 for (const region of REGIONS) {
   test.describe(`paid user (${region})`, () => {
@@ -154,28 +321,23 @@ for (const region of REGIONS) {
       await createBucketWithKey(page, uniqueBucketName('paid', region), region);
     });
 
-    test(`paid user can upload object and navigate to it (${region})`, async ({ page }) => {
+    test(`paid user can upload an image, preview it in the object panel and delete it (${region})`, async ({
+      page,
+    }) => {
       test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
 
-      const bucketName = await openFirstBucketInRegion(page, region);
-      const objectName = uniqueObjectName();
+      const { bucketName, objectKey } = await uploadAndOpenInPanel(page, region, IMAGE_FILE);
+      await expectImagePreviewLoaded(page, objectKey);
+      await expandAndDeleteObject(page, bucketName, objectKey, region);
+    });
 
-      await submitUploadExpectingSuccess(page, bucketName, objectName, region);
+    test(`paid user can play an uploaded audio file in the object panel (${region})`, async ({
+      page,
+    }) => {
+      test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
 
-      // On success the upload page navigates back to the bucket detail page.
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region,
-      );
-
-      // The object row is keyed by its object key via data-object-key.
-      await page.locator(`[data-testid="object-row"][data-object-key="${objectName}"]`).click();
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}/objects` &&
-          url.searchParams.get('region') === region &&
-          url.searchParams.get('key') === objectName,
-      );
+      const { objectKey } = await uploadAndOpenInPanel(page, region, AUDIO_FILE);
+      await expectAudioPreviewLoaded(page, objectKey);
     });
   });
 
@@ -192,26 +354,23 @@ for (const region of REGIONS) {
       await createBucketWithKey(page, uniqueBucketName('trial', region), region);
     });
 
-    test(`trial user can upload object and navigate to it (${region})`, async ({ page }) => {
+    test(`trial user can upload an image, preview it in the object panel and delete it (${region})`, async ({
+      page,
+    }) => {
       test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
 
-      const bucketName = await openFirstBucketInRegion(page, region);
-      const objectName = uniqueObjectName();
+      const { bucketName, objectKey } = await uploadAndOpenInPanel(page, region, IMAGE_FILE);
+      await expectImagePreviewLoaded(page, objectKey);
+      await expandAndDeleteObject(page, bucketName, objectKey, region);
+    });
 
-      await submitUploadExpectingSuccess(page, bucketName, objectName, region);
+    test(`trial user can play an uploaded audio file in the object panel (${region})`, async ({
+      page,
+    }) => {
+      test.setTimeout(UPLOAD_TEST_TIMEOUT_MS);
 
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}` && url.searchParams.get('region') === region,
-      );
-
-      await page.locator(`[data-testid="object-row"][data-object-key="${objectName}"]`).click();
-      await expect(page).toHaveURL(
-        (url) =>
-          url.pathname === `/buckets/${bucketName}/objects` &&
-          url.searchParams.get('region') === region &&
-          url.searchParams.get('key') === objectName,
-      );
+      const { objectKey } = await uploadAndOpenInPanel(page, region, AUDIO_FILE);
+      await expectAudioPreviewLoaded(page, objectKey);
     });
   });
 
@@ -256,7 +415,7 @@ for (const region of REGIONS) {
     test(`unpaid user cannot upload object (${region})`, async ({ page }) => {
       const bucketName = await openFirstBucketInRegion(page, region);
 
-      await submitUpload(page, bucketName, uniqueObjectName());
+      await submitUpload(page, bucketName, IMAGE_FILE, uniqueObjectFolder());
 
       // Presign endpoint returns 403 (GRACE_PERIOD_WRITE_BLOCKED) for past_due
       // accounts; the upload hook catches the error, marks the file as failed,
