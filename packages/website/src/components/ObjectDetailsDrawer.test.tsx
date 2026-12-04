@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -44,9 +45,10 @@ const listed: S3ObjectVersion = {
 function renderDrawer(
   props: Partial<ObjectDetailsDrawerProps> = {},
   details?: Partial<ObjectMetadataResponse>,
+  role: OrgRole = OrgRole.Owner,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  seedPermissions(client, OrgRole.Owner);
+  seedPermissions(client, role);
   if (details) {
     const metadataKey = queryKeys.objectMetadata(BUCKET, REGION, KEY, props.versionId);
     client.setQueryDefaults(metadataKey, { staleTime: Infinity });
@@ -58,8 +60,13 @@ function renderDrawer(
       ...details,
     });
   }
-  const rootRoute = createRootRoute({
-    component: () => (
+  // Replaces the panel's props, as the page does once a step has changed the
+  // URL. The root sets it when it first renders.
+  let setShownProps: (next: Partial<ObjectDetailsDrawerProps>) => void = () => {};
+  function Root() {
+    const [shownProps, setProps] = useState(props);
+    setShownProps = setProps;
+    return (
       <ToastProvider>
         <ObjectDetailsDrawer
           bucketName={BUCKET}
@@ -71,11 +78,12 @@ function renderDrawer(
           onDownload={() => {}}
           onDelete={() => Promise.resolve()}
           onClose={() => {}}
-          {...props}
+          {...shownProps}
         />
       </ToastProvider>
-    ),
-  });
+    );
+  }
+  const rootRoute = createRootRoute({ component: Root });
   const objectRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/buckets/$bucketName/objects',
@@ -85,23 +93,26 @@ function renderDrawer(
     routeTree: rootRoute.addChildren([objectRoute]),
     history: createMemoryHistory({ initialEntries: ['/'] }),
   });
-  return render(
+  render(
     <QueryClientProvider client={client}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return {
+    rerenderWith: (next: Partial<ObjectDetailsDrawerProps>) => act(() => setShownProps(next)),
+  };
 }
 
 function siblings() {
   return { position: 2, total: 3, onPrevious: vi.fn(), onNext: vi.fn() };
 }
 
-describe('ObjectDetailsDrawer', () => {
-  afterEach(() => {
-    queryClient.clear();
-    batchPresign.mockImplementation(() => new Promise(() => {}));
-  });
+afterEach(() => {
+  queryClient.clear();
+  batchPresign.mockImplementation(() => new Promise(() => {}));
+});
 
+describe('ObjectDetailsDrawer', () => {
   it('focuses the panel itself on open, so no button shows its tooltip', async () => {
     renderDrawer({ siblings: { position: 2, total: 3, onPrevious: vi.fn(), onNext: vi.fn() } });
 
@@ -232,7 +243,10 @@ describe('ObjectDetailsDrawer', () => {
   it('disables Next on the last object in the folder', async () => {
     renderDrawer({ siblings: { ...siblings(), onNext: undefined } });
 
-    expect(await screen.findByTestId('object-details-drawer-next')).toBeDisabled();
+    expect(await screen.findByTestId('object-details-drawer-next')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
   });
 
   it('expands to the object page for the version on screen', async () => {
@@ -243,5 +257,153 @@ describe('ObjectDetailsDrawer', () => {
     expect(expand.getAttribute('href')).toBe(
       `/buckets/${BUCKET}/objects?key=${encodeURIComponent(KEY)}&region=${REGION}&versionId=any-older-version`,
     );
+  });
+});
+
+describe('ObjectDetailsDrawer stepping from the keyboard', () => {
+  it.each([
+    ['onNext', 'j'],
+    ['onNext', 'ArrowDown'],
+    ['onPrevious', 'k'],
+    ['onPrevious', 'ArrowUp'],
+  ] as const)('calls %s on %s, pressed straight after opening', async (handler, key) => {
+    const steps = siblings();
+    renderDrawer({ siblings: steps });
+    const panel = await screen.findByTestId('object-details-drawer-panel');
+    await waitFor(() => expect(panel).toHaveFocus());
+
+    fireEvent.keyDown(panel, { key });
+
+    expect(steps[handler]).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['Shift', { shiftKey: true }],
+    ['Cmd', { metaKey: true }],
+    ['Ctrl', { ctrlKey: true }],
+    ['Alt', { altKey: true }],
+  ])('does not step on a key held with %s, which belongs to the browser', async (_, modifier) => {
+    const steps = siblings();
+    renderDrawer({ siblings: steps });
+
+    fireEvent.keyDown(await screen.findByTestId('object-details-drawer-panel'), {
+      key: 'ArrowDown',
+      ...modifier,
+    });
+
+    expect(steps.onNext).not.toHaveBeenCalled();
+  });
+
+  // The panel renders no field today, but one added later keeps its own
+  // keys; the text preview renders as a pre, and the players as video and audio
+  it.each(['input', 'textarea', 'select', 'pre', 'video', 'audio'])(
+    'leaves the keys to a focused %s inside the panel',
+    async (tag) => {
+      const steps = siblings();
+      renderDrawer({ siblings: steps });
+      const panel = await screen.findByTestId('object-details-drawer-panel');
+      const element = document.createElement(tag);
+      panel.append(element);
+
+      fireEvent.keyDown(element, { key: 'ArrowDown' });
+
+      expect(steps.onNext).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the object on screen when a key is pressed in the Delete confirmation', async () => {
+    const steps = siblings();
+    renderDrawer({ siblings: steps });
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete object' }));
+
+    fireEvent.keyDown(await screen.findByTestId('confirm-dialog'), { key: 'j' });
+
+    expect(steps.onNext).not.toHaveBeenCalled();
+  });
+
+  it('keeps the object on screen when a key is pressed in the Share modal', async () => {
+    const steps = siblings();
+    // A Member cannot read billing, so Share is offered without a plan to check
+    renderDrawer({ siblings: steps }, undefined, OrgRole.Member);
+    fireEvent.click(await screen.findByRole('button', { name: 'Share' }));
+
+    fireEvent.keyDown(await screen.findByTestId('share-object-modal'), { key: 'j' });
+
+    expect(steps.onNext).not.toHaveBeenCalled();
+  });
+
+  it('keeps focus on Next once a step reaches the last object', async () => {
+    const steps = siblings();
+    const { rerenderWith } = renderDrawer({ siblings: steps });
+    const next = await screen.findByTestId('object-details-drawer-next');
+    next.focus();
+
+    fireEvent.click(next);
+    // The page passes the last object, which has nothing after it
+    rerenderWith({ siblings: { ...steps, position: 3, onNext: undefined } });
+
+    expect(next).toHaveFocus();
+  });
+
+  it('steps back from the keyboard once a step reaches the last object', async () => {
+    const steps = siblings();
+    const { rerenderWith } = renderDrawer({ siblings: steps });
+    const next = await screen.findByTestId('object-details-drawer-next');
+    next.focus();
+    fireEvent.click(next);
+    // The page passes the last object, which has nothing after it
+    rerenderWith({ siblings: { ...steps, position: 3, onNext: undefined } });
+
+    fireEvent.keyDown(next, { key: 'k' });
+
+    expect(steps.onPrevious).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['Previous object', 'Up arrow or K', 'ArrowUp K'],
+    ['Next object', 'Down arrow or J', 'ArrowDown J'],
+  ])('names the keys for %s to screen readers', async (name, spoken, shortcuts) => {
+    renderDrawer({ siblings: siblings() });
+
+    const button = await screen.findByRole('button', { name });
+
+    expect(button).toHaveAccessibleDescription(`Shortcut: ${spoken}`);
+    expect(button).toHaveAttribute('aria-keyshortcuts', shortcuts);
+  });
+
+  it.each([
+    ['Previous object', '↑ or K'],
+    ['Next object', '↓ or J'],
+  ])('names the keys for %s in its tooltip', async (name, shown) => {
+    renderDrawer({ siblings: siblings() });
+
+    fireEvent.mouseEnter(await screen.findByRole('button', { name }));
+
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(`${name}${shown}`);
+  });
+
+  it('announces nothing on open', async () => {
+    renderDrawer({ siblings: siblings() });
+
+    expect(await screen.findByTestId('object-details-drawer-announcement')).toBeEmptyDOMElement();
+  });
+
+  it('announces only the new object and its position across a step, never the one left', async () => {
+    const steps = siblings();
+    const { rerenderWith } = renderDrawer({ siblings: steps });
+    const announcement = await screen.findByTestId('object-details-drawer-announcement');
+    const announced: string[] = [];
+
+    fireEvent.keyDown(screen.getByTestId('object-details-drawer-panel'), { key: 'j' });
+    // The page passes the next object only once the URL has changed
+    announced.push(announcement.textContent ?? '');
+    rerenderWith({
+      objectKey: 'any-folder/other-file.bin',
+      listed: undefined,
+      siblings: { ...steps, position: 3 },
+    });
+    announced.push(announcement.textContent ?? '');
+
+    expect(announced.filter(Boolean)).toStrictEqual(['other-file.bin, 3 of 3']);
   });
 });
