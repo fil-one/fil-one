@@ -176,8 +176,8 @@ describe('create-bucket baseHandler', () => {
       statusCode: 500,
       body: {
         message:
-          'Bucket "my-bucket" was created, but its versioning or object lock settings could not be applied. ' +
-          'Delete it on the Buckets page, or ask the organization Owner or Admin to delete it, then create a new bucket with a different name. ' +
+          'Bucket "my-bucket" was created without its versioning or object lock settings. ' +
+          "Delete it on the Buckets page, or ask your organization's Owner or Admin to, then create a bucket with a new name. " +
           'If this keeps happening, contact support@filone.com.',
         code: 'BUCKET_CONFIGURATION_FAILED',
       },

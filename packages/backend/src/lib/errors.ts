@@ -34,8 +34,8 @@ export class BucketConfigurationError extends Error {
   readonly bucketName: string;
   constructor(bucketName: string, options?: ErrorOptions) {
     super(
-      `Bucket "${bucketName}" was created, but its versioning or object lock settings could not be applied. ` +
-        `Delete it on the Buckets page, or ask the organization Owner or Admin to delete it, then create a new bucket with a different name. ` +
+      `Bucket "${bucketName}" was created without its versioning or object lock settings. ` +
+        `Delete it on the Buckets page, or ask your organization's Owner or Admin to, then create a bucket with a new name. ` +
         `If this keeps happening, contact support@filone.com.`,
       options,
     );
