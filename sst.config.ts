@@ -422,8 +422,9 @@ export default $config({
 
     // Extra hostnames the production console answers on: the unlisted demo alias for
     // when fil.one is blocklisted, and app.fil.one, the console's previous canonical
-    // host. They are alternate domain names on this same distribution, not another
-    // deployment.
+    // host, whose page loads the website's CloudFront Function redirects to the
+    // canonical host. They are alternate domain names on this same distribution, not
+    // another deployment.
     const aliasHosts = isProduction ? [...PROD_CONSOLE_ALIAS_HOSTS] : [];
 
     // ACM cert must be in us-east-1 for CloudFront. Ephemeral stages share a
@@ -605,7 +606,7 @@ export default $config({
       'utf8',
     ) as string;
     const spaRewriteFunction = new aws.cloudfront.Function('WebsiteSpaRewrite', {
-      comment: 'Rewrite website document navigations to /index.html',
+      comment: 'Rewrite website navigations to /index.html; redirect app.fil.one page loads',
       runtime: 'cloudfront-js-2.0',
       code: spaRewriteCode,
       publish: true,
@@ -642,8 +643,10 @@ export default $config({
         ? undefined
         : {
             name: domainName,
-            // Aliases keep visitors on the hostname they came in on (unlike
-            // `redirects`, which would send them to the canonical host). The cert
+            // Aliases serve the API and assets on the hostname they came in on
+            // (unlike `redirects`, which would send every request, API calls
+            // included, to the canonical host); page loads on app.fil.one are
+            // redirected by the website's CloudFront Function instead. The cert
             // above must cover every entry or CloudFront rejects the deploy.
             aliases: aliasHosts,
             // Ephemeral stages: SST creates the Route 53 alias in the delegated

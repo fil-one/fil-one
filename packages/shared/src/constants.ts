@@ -244,8 +244,9 @@ export const PROD_CONSOLE_HOST = 'app.filone.com';
 
 /**
  * Alias hostnames the production console is also served on: the unlisted demo alias
- * app.filone.ai, and app.fil.one, the console's previous canonical host, which keeps
- * serving until it redirects to app.filone.com.
+ * app.filone.ai, and app.fil.one, the console's previous canonical host, which still
+ * answers API calls but redirects page loads to app.filone.com (see
+ * packages/cloudfront-functions/src/spa-rewrite.js).
  *
  * These are alternate domain names on the same CloudFront distribution serving the
  * same bundle — not a separate deployment. The CloudFront cert must cover every entry;

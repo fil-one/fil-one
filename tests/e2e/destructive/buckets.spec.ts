@@ -252,8 +252,10 @@ async function expandAndDeleteObject(
       url.searchParams.get('key') === objectKey,
   );
 
-  // The object page navigates back to the bucket only once the delete succeeded.
-  await page.locator('#object-delete-button').click();
+  // Delete sits in the object page's actions menu. The page navigates back to
+  // the bucket only once the delete succeeded.
+  await page.getByTestId('object-actions-menu').click();
+  await page.getByTestId('object-delete-button').click();
   await page.locator('#confirm-dialog-confirm-button').click();
   await expect(page).toHaveURL((url) => isBucketPage(url, bucketName, region));
   // Deleted, so the afterEach hook must not delete it again: in a versioned

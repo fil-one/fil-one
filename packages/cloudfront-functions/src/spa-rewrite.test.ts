@@ -4,14 +4,29 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
+interface QueryValue {
+  value: string;
+  multiValue?: { value: string }[];
+}
+
 interface CloudFrontRequest {
   method: string;
   uri: string;
-  querystring?: Record<string, { value: string }>;
+  querystring?: Record<string, QueryValue>;
   headers: Record<string, { value: string }>;
 }
 
-type Handler = (event: { request: CloudFrontRequest }) => CloudFrontRequest;
+interface CloudFrontResponse {
+  statusCode: number;
+  statusDescription: string;
+  headers: Record<string, { value: string }>;
+}
+
+// The handler returns either the request, possibly rewritten, or a redirect
+// response. Making every field of both optional lets the rewrite tests read
+// `.uri` directly, and the redirect tests compare the whole object.
+type HandlerResult = Partial<CloudFrontRequest> & Partial<CloudFrontResponse>;
+type Handler = (event: { request: CloudFrontRequest }) => HandlerResult;
 
 const sourceUrl = new URL('./spa-rewrite.js', import.meta.url);
 const source = readFileSync(sourceUrl, 'utf8');
@@ -20,6 +35,10 @@ const source = readFileSync(sourceUrl, 'utf8');
 // the deployed bytes rather than a second model of the routing logic.
 const handler = runInNewContext(`${source}; handler`) as Handler;
 const sstConfig = readFileSync(new URL('../../../sst.config.ts', import.meta.url), 'utf8');
+const sharedConstants = readFileSync(
+  new URL('../../shared/src/constants.ts', import.meta.url),
+  'utf8',
+);
 
 function request(
   uri: string,
@@ -27,15 +46,34 @@ function request(
     method = 'GET',
     destination = 'document',
     querystring,
+    host,
   }: {
     method?: string;
     destination?: string | null;
-    querystring?: Record<string, { value: string }>;
+    querystring?: Record<string, QueryValue>;
+    host?: string;
   } = {},
 ): CloudFrontRequest {
   const headers: Record<string, { value: string }> = {};
   if (destination !== null) headers['sec-fetch-dest'] = { value: destination };
+  if (host !== undefined) headers.host = { value: host };
   return { method, uri, headers, querystring };
+}
+
+// The handler runs in its own vm context, so a response it builds has that
+// context's Object prototype and never strictly equals one built here. A
+// structured clone of its result brings it into this context without changing
+// its fields.
+function runHandler(req: CloudFrontRequest): HandlerResult {
+  return structuredClone(handler({ request: req }));
+}
+
+function expectedRedirect(location: string): CloudFrontResponse {
+  return {
+    statusCode: 308,
+    statusDescription: 'Permanent Redirect',
+    headers: { location: { value: location } },
+  };
 }
 
 function objectPaths(root: URL): string[] {
@@ -155,6 +193,125 @@ describe('SPA CloudFront rewrite', () => {
 
   it.each([...new Set(bucketObjects)])('passes bucket object %s through untouched', (uri) => {
     expect(handler({ request: request(uri) }).uri).toBe(uri);
+  });
+});
+
+describe('previous console host redirect', () => {
+  it('redirects to the console host in constants.ts', () => {
+    const canonicalHost = /PROD_CONSOLE_HOST = '([^']+)'/.exec(sharedConstants)?.[1];
+    expect(source).toContain(`var CANONICAL_ORIGIN = 'https://${canonicalHost}';`);
+  });
+
+  it('redirects from one of the console alias hosts in constants.ts', () => {
+    const aliasHosts = /PROD_CONSOLE_ALIAS_HOSTS = \[([^\]]*)\]/.exec(sharedConstants)?.[1] ?? '';
+    const previous = /var PREVIOUS_HOST = '([^']+)';/.exec(source)?.[1];
+    expect(aliasHosts).toContain(`'${previous}'`);
+  });
+
+  // The rest use the deployed hostnames from the source, so they test the same
+  // bytes CloudFront runs.
+  const oldHost = /var PREVIOUS_HOST = '([^']+)';/.exec(source)?.[1] ?? '';
+  const canonicalOrigin = /var CANONICAL_ORIGIN = '([^']+)';/.exec(source)?.[1] ?? '';
+
+  it.each([
+    ['the root', '/'],
+    ['a console route', '/dashboard'],
+    ['a nested route', '/buckets/my.bucket.com/objects'],
+    ['an encoded route segment', '/buckets/example%20bucket'],
+  ])('redirects a navigation to %s to the same path on the console host', (_name, uri) => {
+    expect(runHandler(request(uri, { host: oldHost }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}${uri}`),
+    );
+  });
+
+  // The distribution's default root object turns `/` into /index.html before
+  // the function runs.
+  it('redirects a navigation to /index.html to the root on the console host', () => {
+    expect(runHandler(request('/index.html', { host: oldHost }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/`),
+    );
+  });
+
+  it('redirects a navigation from a client that sends no Fetch Metadata', () => {
+    expect(runHandler(request('/dashboard', { host: oldHost, destination: null }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/dashboard`),
+    );
+  });
+
+  it('matches the host case-insensitively', () => {
+    expect(runHandler(request('/dashboard', { host: oldHost.toUpperCase() }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/dashboard`),
+    );
+  });
+
+  it.each([
+    [
+      'single values, as received',
+      { tab: { value: 'billing' }, returnTo: { value: '%2Fbuckets%2Fa%26b' } },
+      'tab=billing&returnTo=%2Fbuckets%2Fa%26b',
+    ],
+    [
+      'a repeated key',
+      { id: { value: 'one', multiValue: [{ value: 'one' }, { value: 'two' }] } },
+      'id=one&id=two',
+    ],
+    ['a key with no value', { flag: { value: '' } }, 'flag'],
+  ])('keeps a query string with %s', (_name, querystring, query) => {
+    expect(runHandler(request('/settings', { host: oldHost, querystring }))).toStrictEqual(
+      expectedRedirect(`${canonicalOrigin}/settings?${query}`),
+    );
+  });
+
+  it('redirects a HEAD for a console page, as link checkers send', () => {
+    expect(
+      runHandler(request('/dashboard', { host: oldHost, method: 'HEAD', destination: null })),
+    ).toStrictEqual(expectedRedirect(`${canonicalOrigin}/dashboard`));
+  });
+
+  // The handler returns the request object it was given, so each of these
+  // compares against a copy taken before the call.
+  it.each(['script', 'style', 'image', 'font', 'empty'])(
+    'leaves a sec-fetch-dest=%s request on the previous host unchanged',
+    (destination) => {
+      const req = request('/dashboard', { host: oldHost, destination });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
+    },
+  );
+
+  it.each([
+    ['GET', '/assets/index-abc123.js'],
+    ['GET', '/favicon.svg'],
+    ['HEAD', '/assets/index-abc123.js'],
+  ])(
+    'passes a %s for bucket object %s through on the previous host to a client that sends no Fetch Metadata',
+    (method, uri) => {
+      const req = request(uri, { host: oldHost, method, destination: null });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
+    },
+  );
+
+  it.each(['POST', 'PUT', 'DELETE', 'OPTIONS'])(
+    'leaves a %s request on the previous host unchanged',
+    (method) => {
+      const req = request('/dashboard', { host: oldHost, method });
+      const before = structuredClone(req);
+      expect(runHandler(req)).toStrictEqual(before);
+    },
+  );
+
+  it('leaves a HEAD request on any other host unchanged', () => {
+    const req = request('/dashboard', { host: 'any-other-host.example', method: 'HEAD' });
+    const before = structuredClone(req);
+    expect(runHandler(req)).toStrictEqual(before);
+  });
+
+  it.each([
+    ['the console host', new URL(canonicalOrigin).host],
+    ['another alias', 'any-other-alias.example'],
+  ])('rewrites rather than redirects a navigation on %s', (_name, host) => {
+    expect(handler({ request: request('/dashboard', { host }) }).uri).toBe('/index.html');
   });
 });
 
