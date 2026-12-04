@@ -8,10 +8,12 @@
   }
 
   .tab-item {
-    @apply relative -mb-px cursor-pointer border-b-2 border-transparent px-4 py-2.5 text-sm font-medium text-zinc-500 transition-colors hover:text-zinc-700;
+    @apply relative -mb-px cursor-pointer border-b-2 border-transparent px-4 py-2.5 text-ui font-medium text-zinc-500 transition-colors duration-150 hover:text-zinc-700;
 
+    /* An inset ring, so it draws inside the tab and the list's bottom line
+       never clips it. */
     &:focus-visible {
-      @apply brand-outline outline-offset-[-2px];
+      @apply outline-none ring-2 ring-brand-600 ring-inset;
     }
 
     /* Headless UI selected state */

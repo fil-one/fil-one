@@ -31,36 +31,67 @@ export const ToastContext = createContext<ToastContextValue | null>(null);
 
 const DEFAULT_DURATION = 4000;
 
-const variantBorderClass: Record<ToastVariant, string> = {
-  success: 'toast-item--success',
-  error: 'toast-item--error',
-  info: 'toast-item--info',
+/** How long the fade-out plays before a dismissed toast leaves the DOM; matches toast.css. */
+const EXIT_DURATION = 200;
+
+/** The status leads as a small dot in its colour, so the message carries the toast. */
+const variantDotClassName: Record<ToastVariant, string> = {
+  success: 'bg-green-600',
+  error: 'bg-red-600',
+  info: 'bg-brand-600',
 };
 
-// Individual toast item — handles its own auto-dismiss timer
 function ToastEntry({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) => void }) {
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      onDismiss(item.id);
-    }, item.duration);
+  const [leaving, setLeaving] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  // Time left before auto-dismiss, carried across pauses.
+  const remaining = useRef(item.duration);
 
+  // Auto-dismiss, held while the pointer or focus is on the toast, so a message
+  // with a link in it does not vanish while it is being read.
+  const paused = hovered || focused;
+  useEffect(() => {
+    if (paused || leaving) return;
+    const startedAt = Date.now();
+    const timer = setTimeout(() => setLeaving(true), remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current -= Date.now() - startedAt;
+    };
+  }, [paused, leaving]);
+
+  // Leaves the DOM once its fade-out has played.
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => onDismiss(item.id), EXIT_DURATION);
     return () => clearTimeout(timer);
-  }, [item.id, item.duration, onDismiss]);
+  }, [leaving, item.id, onDismiss]);
 
   return (
     <div
       data-testid="toast"
       data-toast-variant={item.variant}
-      className={`toast-item ${variantBorderClass[item.variant]}`}
+      className={`toast-item ${leaving ? 'toast-item--leaving' : ''}`}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        // Focus moving between the toast's own link and close button is not leaving it.
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+      }}
     >
+      <span className="toast-status" aria-hidden="true">
+        <span className={`toast-status-dot ${variantDotClassName[item.variant]}`} />
+      </span>
       <p className="toast-message">{item.message}</p>
       <button
         type="button"
         className="toast-close"
-        onClick={() => onDismiss(item.id)}
+        onClick={() => setLeaving(true)}
         aria-label="Dismiss notification"
       >
-        <XIcon width={16} height={16} />
+        <XIcon width={12} height={12} weight="bold" />
       </button>
     </div>
   );
