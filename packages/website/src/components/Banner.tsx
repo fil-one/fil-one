@@ -75,7 +75,7 @@ export function Banner({ variant = 'info', children, action, onClose }: BannerPr
             'absolute right-3 rounded-md p-1 transition-colors duration-150 focus-visible:brand-outline',
             variant === 'warning'
               ? 'text-amber-500 hover:bg-amber-100 hover:text-amber-700'
-              : 'text-zinc-400 hover:bg-black/5 hover:text-zinc-600',
+              : 'text-zinc-400 hover:bg-zinc-950/5 hover:text-zinc-600',
           )}
         >
           <XIcon width={14} height={14} />

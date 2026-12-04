@@ -59,7 +59,10 @@ export function AvatarUploadButton({
             shape,
             uploading
               ? 'bg-black/40 text-white'
-              : 'bg-black/0 text-transparent group-hover:bg-black/40 group-hover:text-white group-focus-visible:bg-black/40 group-focus-visible:text-white',
+              : disabled
+                ? // No camera on hover when there is nothing to upload to.
+                  'bg-black/0 text-transparent'
+                : 'bg-black/0 text-transparent group-hover:bg-black/40 group-hover:text-white group-focus-visible:bg-black/40 group-focus-visible:text-white',
           )}
         >
           {uploading ? (

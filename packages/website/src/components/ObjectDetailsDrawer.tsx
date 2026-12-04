@@ -121,9 +121,9 @@ export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
         <div className="fixed inset-y-0 right-0 flex w-full sm:w-120">
           <TransitionChild
             as={Fragment}
-            enter="transition-transform duration-200 ease-out"
+            enter="transition-transform duration-200 ease-out motion-reduce:duration-0"
             enterFrom="translate-x-full"
-            leave="transition-transform duration-200 ease-in"
+            leave="transition-transform duration-200 ease-in motion-reduce:duration-0"
             leaveTo="translate-x-full"
           >
             <DialogPanel

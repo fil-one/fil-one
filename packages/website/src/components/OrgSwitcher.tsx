@@ -102,7 +102,10 @@ export function OrgSwitcher({ memberships, activeOrgId, onClose }: OrgSwitcherPr
                 logoUrl={membership.logoUrl}
                 size="xs"
               />
-              <span className="min-w-0 flex-1 truncate">
+              <span
+                className="min-w-0 flex-1 truncate"
+                title={membership.orgName || 'Untitled organization'}
+              >
                 {membership.orgName || 'Untitled organization'}
               </span>
               {isActive && (
@@ -119,10 +122,12 @@ export function OrgSwitcher({ memberships, activeOrgId, onClose }: OrgSwitcherPr
 function rowClassName({ isActive, isInert }: { isActive: boolean; isInert: boolean }): string {
   return [
     // The bucket dropdown's row metrics, the console's default for a dropdown.
-    'flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs transition-colors',
+    'flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs transition-colors duration-150',
     'focus-visible:brand-outline',
     isActive ? 'font-medium text-zinc-900' : 'text-zinc-600',
-    isInert ? '' : 'hover:bg-zinc-100 hover:text-zinc-900',
+    // An inert row is `aria-disabled`, not `disabled`, so the global pointer
+    // rule still matches it; the arrow says it does nothing.
+    isInert ? 'cursor-default' : 'hover:bg-zinc-100 hover:text-zinc-900',
     // The arrow keys move focus, and a hover-only highlight would leave a
     // keyboard caller not knowing where it is.
     isInert ? '' : 'data-focus:bg-zinc-100 data-focus:text-zinc-900',

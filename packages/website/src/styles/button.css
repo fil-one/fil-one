@@ -354,12 +354,17 @@
 }
 
 @layer components {
+  /* Sized like BucketActionMenu, the console's canonical dropdown (DESIGN.md §7). */
   .split-button__menu {
-    @apply z-[9999] min-w-[160px] overflow-hidden rounded-md border border-zinc-200 bg-white py-1 shadow-md [--anchor-gap:4px];
+    @apply z-[9999] min-w-36 overflow-hidden rounded-lg border border-zinc-200 bg-white py-1 shadow-md [--anchor-gap:4px];
   }
 
   .split-button__item {
-    @apply flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-sm text-zinc-700 transition-colors;
+    @apply flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150;
+
+    & svg {
+      @apply text-zinc-400;
+    }
 
     &:hover,
     &[data-focus] {

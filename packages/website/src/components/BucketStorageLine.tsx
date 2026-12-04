@@ -84,7 +84,7 @@ export function BucketStorageLine({
   return (
     <>
       <MobileSeparator />
-      <span>
+      <span className="tabular-nums">
         {formatBytes(data.bytesUsed)} · {data.objectCount.toLocaleString()}{' '}
         {data.objectCount === 1 ? 'object' : 'objects'}
       </span>
