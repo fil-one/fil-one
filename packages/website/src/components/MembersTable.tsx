@@ -191,7 +191,7 @@ export function MembersTable({
                   the actions past the card's edge. */}
               <Table.Cell className="w-full max-w-0 sm:w-auto sm:max-w-none">
                 <div className="flex items-center gap-2">
-                  <p className="min-w-0 truncate text-sm font-medium text-zinc-900" title={name}>
+                  <p className="min-w-0 truncate font-medium text-zinc-900" title={name}>
                     {name}
                   </p>
                   {member.userId === currentUserId && (

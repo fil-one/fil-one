@@ -110,7 +110,7 @@ export function InvoicesCard({ invoices, loading, errorMessage, onViewAll }: Inv
         <Table.Body>
           {invoices.map((invoice) => (
             <Table.Row key={invoice.id} data-testid="invoice-row" data-invoice-id={invoice.id}>
-              <Table.Cell className="text-xs font-medium whitespace-nowrap text-zinc-900">
+              <Table.Cell className="font-medium text-zinc-900">
                 {formatDate(invoice.createdAt)}
                 {/* Status rides under the date below `sm`, where its column is hidden. */}
                 <div className="mt-1 sm:hidden">
@@ -120,7 +120,7 @@ export function InvoicesCard({ invoices, loading, errorMessage, onViewAll }: Inv
               <Table.Cell className={SECONDARY_COLUMN}>
                 <InvoiceStatusBadge status={invoice.status} />
               </Table.Cell>
-              <Table.Cell className="text-right text-xs tabular-nums whitespace-nowrap">
+              <Table.Cell className="text-right tabular-nums">
                 {/* A voided invoice was cancelled, so it is owed nothing rather
                     than owed zero. `$0.00` in a money column reads as a charge
                     that happened to come to nothing; the dash says there is no

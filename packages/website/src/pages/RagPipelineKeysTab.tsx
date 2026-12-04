@@ -336,15 +336,15 @@ function RagKeysTable({
       <Table.Body>
         {keys.map((k) => (
           <Table.Row key={k.id}>
-            <Table.Cell className="text-sm font-medium text-zinc-900">{k.keyName}</Table.Cell>
+            <Table.Cell className="font-medium text-zinc-900">{k.keyName}</Table.Cell>
             <Table.Cell>
               <span className="font-mono text-xs text-zinc-600">{k.keyPrefix}…</span>
             </Table.Cell>
             <Table.Cell>
               <ScopeCell apiKey={k} />
             </Table.Cell>
-            <Table.Cell className="text-sm text-zinc-500">{formatDate(k.createdAt)}</Table.Cell>
-            <Table.Cell className="text-sm text-zinc-500">
+            <Table.Cell className="text-zinc-500">{formatDate(k.createdAt)}</Table.Cell>
+            <Table.Cell className="text-zinc-500">
               {k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'}
             </Table.Cell>
             {showActions && (
