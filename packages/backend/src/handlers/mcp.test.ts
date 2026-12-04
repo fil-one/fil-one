@@ -107,6 +107,13 @@ describe('mcp baseHandler', () => {
       { name: 'get_usage_trends', annotations: { readOnlyHint: true } },
       { name: 'get_activity', annotations: { readOnlyHint: true } },
       { name: 'list_audit_events', annotations: { readOnlyHint: true } },
+      { name: 'get_bucket_policy', annotations: { readOnlyHint: true } },
+      { name: 'put_bucket_policy', annotations: { readOnlyHint: false, destructiveHint: true } },
+      {
+        name: 'delete_bucket_policy',
+        annotations: { destructiveHint: true, idempotentHint: true },
+      },
+      { name: 'get_bucket_analytics', annotations: { readOnlyHint: true } },
     ]);
   });
 
@@ -606,6 +613,115 @@ describe('MCP tools that run a console route', () => {
     },
   );
 
+  const anyPolicy = { Version: '2012-10-17', Statement: [] };
+
+  it('reads a bucket’s policy through GET /api/buckets/{name}/policy, with the ETag a write sends back', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 200,
+      headers: { ETag: '"any-etag"' },
+      body: { policy: anyPolicy },
+    });
+
+    const response = await callTool('get_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'get-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      policy: anyPolicy,
+      etag: '"any-etag"',
+    });
+  });
+
+  it('replaces a bucket’s policy through PUT /api/buckets/{name}/policy, only if it is still at the ETag given', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 204,
+      headers: { ETag: '"next-etag"' },
+      body: undefined,
+    });
+
+    const response = await callTool('put_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      policy: anyPolicy,
+      etag: '"any-etag"',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'put-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+      headers: { 'if-match': '"any-etag"' },
+      body: { policy: anyPolicy },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ etag: '"next-etag"' });
+  });
+
+  it('replaces a bucket’s policy unconditionally when no ETag is given', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, headers: {}, body: undefined });
+
+    await callTool('put_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      policy: anyPolicy,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.not.objectContaining({ headers: expect.anything() }),
+    );
+  });
+
+  it('deletes the policy version read, through DELETE /api/buckets/{name}/policy with If-Match, and says the bucket has none', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
+
+    const response = await callTool('delete_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      etag: '"any-etag"',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'delete-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+      headers: { 'if-match': '"any-etag"' },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      bucketName: 'any-bucket',
+      policy: null,
+    });
+  });
+
+  it('reads a bucket’s analytics through GET /api/buckets/{name}/analytics', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'analytics' } });
+
+    const response = await callTool('get_bucket_analytics', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'get-bucket-analytics',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ any: 'analytics' });
+  });
+
   it('lists a bucket’s objects with the arguments as checked', async () => {
     listBucketObjects.mockResolvedValue({
       statusCode: 200,
@@ -776,6 +892,13 @@ describe('MCP tools that run a console route', () => {
       'get_usage_trends',
       { period: '1y' },
       'period must be one of 24h, 7d, 30d',
+    ],
+    // A policy is a JSON document, not its text.
+    [
+      'a policy that is not an object',
+      'put_bucket_policy',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, policy: '{"Version":"2012-10-17"}' },
+      'policy must be an object',
     ],
     // The activity route shows at most 50 entries.
     ['an activity limit above 50', 'get_activity', { limit: 51 }, 'limit must be from 1 to 50'],

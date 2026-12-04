@@ -1,8 +1,11 @@
 import { isRecord } from './json-rpc.ts';
 
-/** The JSON Schema subset tool inputs use: flat objects of scalar properties. */
+/**
+ * The JSON Schema subset tool inputs use: flat objects of scalar properties,
+ * or of an object whose contents the route checks, such as a bucket policy.
+ */
 export interface ToolInputProperty {
-  type: 'string' | 'boolean' | 'integer';
+  type: 'string' | 'boolean' | 'integer' | 'object';
   enum?: readonly string[];
   /** Bounds on an integer, inclusive. */
   minimum?: number;
@@ -63,6 +66,7 @@ function checkValue(key: string, property: ToolInputProperty, value: unknown) {
       ? undefined
       : `${key} must be from ${property.minimum} to ${property.maximum}`;
   }
+  if (property.type === 'object') return isRecord(value) ? undefined : `${key} must be an object`;
   return typeof value === property.type ? undefined : `${key} must be a ${property.type}`;
 }
 
