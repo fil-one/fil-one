@@ -3,6 +3,7 @@ import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import type { AuditOutcome, CreateBucketResponse, ErrorResponse, S3Region } from '@filone/shared';
 import {
+  ApiErrorCode,
   CreateBucketSchema,
   getCreatorBucketPolicy,
   isSupportedRegion,
@@ -106,12 +107,15 @@ export async function baseHandler(
     // The refusal and the rethrow answer for the policy write's own error.
     const err = unwrapPolicyWriteError(thrown);
     // The bucket was created but couldn't be fully configured. Surface the
-    // actionable message so the caller can finish setup via the S3 API instead
-    // of getting the generic 500 from errorHandlerMiddleware.
+    // error's own message, which tells the caller how to recover, instead of
+    // the generic 500 from errorHandlerMiddleware.
     if (err instanceof BucketConfigurationError) {
       return new ResponseBuilder()
         .status(500)
-        .body<ErrorResponse>({ message: err.message })
+        .body<ErrorResponse>({
+          message: err.message,
+          code: ApiErrorCode.BUCKET_CONFIGURATION_FAILED,
+        })
         .build();
     }
     const refusal = toCreateRefusalResponse(err, bucketName);

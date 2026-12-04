@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+import { queryKeys } from '../lib/query-client.js';
 import { seedPermissions } from '../lib/test-permissions.js';
 import { ToastProvider } from '../components/Toast/ToastProvider.js';
 
@@ -20,8 +21,7 @@ import { CreateBucketPage } from './CreateBucketPage.js';
 
 const BUCKET = 'my-bucket';
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   seedPermissions(qc);
   return render(
     <QueryClientProvider client={qc}>
@@ -210,6 +210,54 @@ describe('CreateBucketPage — a name that is already taken', () => {
     fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: 'any-other-name' } });
 
     expect(screen.queryByText('This name is already taken. Try another.')).not.toBeInTheDocument();
+  });
+});
+
+describe('CreateBucketPage — a bucket created without its settings', () => {
+  // What apiRequest throws for the backend's 500 when the bucket exists but its
+  // versioning or object lock settings could not be applied.
+  const configurationError = Object.assign(new Error('any configuration message'), {
+    status: 500,
+    code: 'BUCKET_CONFIGURATION_FAILED',
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function submitBucket() {
+    fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: BUCKET } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+  }
+
+  it('keeps the message open for 12 seconds instead of the default 4', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockApiRequest.mockRejectedValue(configurationError);
+    renderPage();
+    submitBucket();
+    await screen.findByText('any configuration message');
+
+    await act(() => vi.advanceTimersByTimeAsync(11_000));
+    expect(screen.getByText('any configuration message')).toBeInTheDocument();
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(screen.queryByText('any configuration message')).not.toBeInTheDocument();
+  });
+
+  // The bucket exists, so the console refreshes what a successful create refreshes.
+  it.each([
+    ['the bucket list', queryKeys.buckets],
+    ['usage', queryKeys.usage],
+  ])('refreshes %s', async (_name, queryKey) => {
+    mockApiRequest.mockRejectedValue(configurationError);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(queryKey, {});
+    renderPage(qc);
+
+    submitBucket();
+
+    await screen.findByText('any configuration message');
+    expect(qc.getQueryState(queryKey)).toMatchObject({ isInvalidated: true });
   });
 });
 
