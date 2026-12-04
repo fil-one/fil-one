@@ -94,6 +94,21 @@ describe('callConsoleRoute', () => {
     expect(baseHandler).not.toHaveBeenCalled();
   });
 
+  it('answers as the route’s error middleware would when its handler throws', async () => {
+    baseHandler.mockRejectedValue(new Error('any upstream outage'));
+
+    const result = await callConsoleRoute(mcpEvent(OrgRole.Member), {
+      handler: 'get-bucket',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+    });
+
+    expect(result).toStrictEqual({
+      statusCode: 500,
+      body: { message: 'An unexpected server error occurred. Please try again later.' },
+    });
+  });
+
   it('returns no body for a route that answers 204', async () => {
     baseHandler.mockResolvedValue({ statusCode: 204, body: '' });
 
