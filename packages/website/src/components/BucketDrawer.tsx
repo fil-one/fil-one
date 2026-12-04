@@ -228,10 +228,11 @@ function DrawerHeader({ bucket, onClose }: DrawerHeaderProps) {
         <BucketStatus bucket={bucket} />
       </div>
       <button
+        type="button"
         data-testid="bucket-drawer-close"
         onClick={onClose}
         aria-label="Close"
-        className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+        className="rounded-md p-1.5 text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline"
       >
         <XIcon size={16} weight="bold" />
       </button>

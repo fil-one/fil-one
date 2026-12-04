@@ -300,7 +300,7 @@ function NameCell({
       {hasMultipleVersions ? (
         <button
           type="button"
-          className="shrink-0 rounded-md text-zinc-400 hover:text-zinc-700 focus-visible:brand-outline"
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors duration-150 hover:text-zinc-700 focus-visible:brand-outline"
           // Named for its object: every row has one, and a name shared by all
           // of them would not say whose versions it opens.
           aria-label={`Older versions of ${name}`}
