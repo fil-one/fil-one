@@ -115,6 +115,10 @@ with the `cdn` transform, which assigns the default behavior's `functionAssociat
   turn those responses into 404s after AWS-authenticated policy verification.
 - `HEAD` is not rewritten, so a link checker that HEADs a console deep link gets S3's 403 rather
   than a 200 with no body. Browsers navigate with `GET`.
+- The function also redirects page loads on `app.fil.one`, the console's previous canonical host, to
+  the same path and query on `app.filone.com` with a 308, for `GET` and `HEAD` alike. Bucket
+  objects (except `/index.html`, which stands for `/`), subresources and the API's ordered behaviors are not redirected, so API-key scripts and
+  tabs still open on the old host keep working (2026-11, sc-251).
 - Static files in a subdirectory of `packages/website/public` would be served to `img`, `script`,
   and `style` requests but return the console shell when typed into the address bar. The
   cloudfront-functions test walks `public/` and `dist/` and asserts every object path passes
