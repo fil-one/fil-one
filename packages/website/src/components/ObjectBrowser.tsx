@@ -86,10 +86,10 @@ function EmptyListing({
     <div className="flex flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center">
       {searchMissed ? (
         <>
-          <p className="text-sm text-zinc-500">{`No names in this ${place} start with “${search}”`}</p>
+          <p className="max-w-full text-sm break-words text-zinc-500">{`No names in this ${place} start with “${search}”`}</p>
           {/* A miss at the top often means the object sits in a folder, which
               a search here does not look inside. */}
-          <p className="mt-1 max-w-sm text-xs text-balance text-zinc-400">
+          <p className="mt-1 max-w-sm text-xs text-balance text-zinc-500">
             Search matches the start of a name, case-sensitively, at this level only. To look inside
             a folder, open it or type its path, like photos/.
           </p>

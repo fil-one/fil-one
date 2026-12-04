@@ -64,14 +64,16 @@ export function AddBucketKeyModal({
     <Modal open={open} onClose={handleClose} size="lg" testId="add-bucket-key-modal">
       <ModalHeader onClose={handleClose}>Create API key for {bucketName}</ModalHeader>
       <ModalBody>
-        <div className="flex gap-6">
+        {/* Side by side from sm up; below that the tips follow the form, which
+            would otherwise be squeezed to a sliver at phone width. */}
+        <div className="flex flex-col gap-6 sm:flex-row">
           {/* Left: form fields */}
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
             <AccessKeyFormFields form={form} region={region} />
           </div>
 
           {/* Right: info panel */}
-          <div className="w-56 shrink-0">
+          <div className="w-full shrink-0 sm:w-56">
             <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4">
               <div className="mb-3 flex items-center gap-2">
                 <LightbulbIcon size={16} className="text-zinc-500" />
@@ -123,12 +125,14 @@ export function AddBucketKeyModal({
               Cancel
             </Button>
             <Button
+              loading={form.creating}
+              loadingLabel="Creating API key"
               id="add-bucket-key-submit-button"
               variant="primary"
               disabled={!form.canSubmit}
               onClick={form.handleSubmit}
             >
-              {form.creating ? 'Creating...' : 'Create API key'}
+              Create API key
             </Button>
           </div>
           <SlowOperationIndicator isLoading={form.creating} operation="Creating access key" />

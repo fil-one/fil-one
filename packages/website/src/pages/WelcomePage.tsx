@@ -121,13 +121,15 @@ export function WelcomePage({ suggestedName, email, onNamed }: WelcomePageProps)
         </FormField>
 
         <Button
+          loading={rename.isPending}
+          loadingLabel="Creating organization"
           type="submit"
           variant="primary"
           size="lg"
           disabled={rename.isPending || name.trim() === ''}
           className="mt-6 w-full justify-center"
         >
-          {rename.isPending ? 'Creating...' : 'Create organization'}
+          Create organization
         </Button>
       </form>
     </AuthCard>

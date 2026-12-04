@@ -60,7 +60,7 @@ export function StatusBanners({
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="text-zinc-500">Storage</span>
-                  <span className="text-zinc-700">
+                  <span className="tabular-nums text-zinc-700">
                     {formatBytes(storageUsed)} / {formatBytes(storageLimitBytes)}
                   </span>
                 </div>
@@ -69,7 +69,7 @@ export function StatusBanners({
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="text-zinc-500">Egress</span>
-                  <span className="text-zinc-700">
+                  <span className="tabular-nums text-zinc-700">
                     {formatBytes(egressUsed)} / {formatBytes(egressLimitBytes)}
                   </span>
                 </div>

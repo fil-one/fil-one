@@ -5,6 +5,7 @@ import { Alert } from './Alert';
 import { Button } from './Button';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from './Modal';
 import { Skeleton } from './Skeleton';
+import { formatDate } from '../lib/time.js';
 
 export type RoleNarrowingDialogProps = {
   open: boolean;
@@ -188,7 +189,7 @@ function AccessKeyRow({ accessKey }: { accessKey: AccessKeySummary }) {
         </span>
         <span className="text-xs text-zinc-500">
           {accessKey.regions.map(formatRegion).join(', ')} · created{' '}
-          {accessKey.createdAt.slice(0, 10)}
+          {formatDate(accessKey.createdAt)}
           {carries}
         </span>
       </span>
@@ -239,13 +240,15 @@ function ConfirmButton({
 }) {
   return (
     <Button
+      loading={pending}
+      loadingLabel="Changing role"
       id="role-narrowing-confirm-button"
       variant={destructive ? 'destructive' : 'primary'}
       size="md"
       onClick={onClick}
       disabled={pending || loading}
     >
-      {pending ? 'Changing...' : destructive ? 'Change role and revoke' : 'Change role'}
+      {destructive ? 'Change role and revoke' : 'Change role'}
     </Button>
   );
 }

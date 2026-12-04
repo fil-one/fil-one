@@ -259,9 +259,9 @@ function PeriodToggle({
           type="button"
           onClick={() => onChange(value)}
           aria-pressed={period === value}
-          className={`rounded-md px-2.5 py-1 text-meta font-medium transition-colors ${
+          className={`rounded-md px-2.5 py-1 text-meta font-medium transition duration-150 ${
             period === value
-              ? 'bg-white text-zinc-900 shadow-xs'
+              ? 'bg-white text-zinc-900 shadow-(--control-shadow-raised)'
               : 'text-zinc-500 hover:text-zinc-900'
           }`}
         >

@@ -51,6 +51,13 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
 
   useEffect(() => {
     if (!open) return;
+    // Escape closes the menu and hands focus back to the trigger, as a menu
+    // built on Headless UI does.
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    }
     function handleClick(e: MouseEvent) {
       if (
         menuRef.current &&
@@ -62,7 +69,11 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
       }
     }
     document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, [open]);
 
   function handleOpen() {
@@ -83,7 +94,7 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={handleOpen}
-        className="rounded-md p-1.5 text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+        className="rounded-md p-1.5 text-zinc-700 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:brand-outline"
       >
         <DotsThreeIcon weight="bold" width={18} height={18} aria-hidden="true" />
       </button>
@@ -108,7 +119,7 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
                   setOpen(false);
                   item.onSelect();
                 }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 focus-visible:bg-zinc-50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
               >
                 <Icon size={13} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
                 {item.label}

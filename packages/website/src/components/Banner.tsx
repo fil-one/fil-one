@@ -42,7 +42,7 @@ export function Banner({ variant = 'info', children, action, onClose }: BannerPr
   return (
     <div
       className={clsx(
-        'relative flex w-full shrink-0 items-center justify-center gap-3 border-b px-6 py-2',
+        'relative flex w-full shrink-0 items-center justify-center gap-3 border-b py-2 pr-10 pl-6',
         containerStyles[variant],
       )}
       role="alert"
@@ -71,10 +71,11 @@ export function Banner({ variant = 'info', children, action, onClose }: BannerPr
           onClick={handleClose}
           aria-label="Dismiss"
           className={clsx(
-            'absolute right-4 transition-colors',
+            // A padded target with a fill on hover, rather than a bare 14px glyph.
+            'absolute right-3 rounded-md p-1 transition-colors duration-150 focus-visible:brand-outline',
             variant === 'warning'
-              ? 'text-amber-400 hover:text-amber-700'
-              : 'text-zinc-400 hover:text-zinc-600',
+              ? 'text-amber-500 hover:bg-amber-100 hover:text-amber-700'
+              : 'text-zinc-400 hover:bg-zinc-950/5 hover:text-zinc-600',
           )}
         >
           <XIcon width={14} height={14} />

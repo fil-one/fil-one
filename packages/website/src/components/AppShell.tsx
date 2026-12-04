@@ -58,7 +58,7 @@ function MobileUserMenu() {
         aria-label={`User menu for ${displayName}`}
         aria-expanded={open}
         aria-haspopup="menu"
-        className="flex h-11 w-11 items-center justify-center rounded-lg"
+        className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
       >
         <UserAvatar src={me?.picture} initial={initial} />
       </button>
@@ -77,7 +77,7 @@ function MobileUserMenu() {
             href="/settings"
             role="menuitem"
             onClick={() => setOpen(false)}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-zinc-600 transition-colors hover:bg-zinc-100"
+            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
           >
             <GearIcon size={18} className="flex-shrink-0 text-zinc-400" />
             Settings
@@ -87,7 +87,7 @@ function MobileUserMenu() {
             role="menuitem"
             id="mobile-user-menu-logout-button"
             onClick={logout}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-zinc-600 transition-colors hover:bg-zinc-100"
+            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
           >
             <SignOutIcon size={18} className="flex-shrink-0 text-zinc-400" />
             Log out
@@ -122,7 +122,7 @@ function TenantBanners({
     if (!mayReadBilling) {
       return (
         <Banner variant="warning">
-          Uploads are disabled for this organization — contact an organization owner.
+          Uploads are disabled for this organization. Contact an organization owner.
         </Banner>
       );
     }
@@ -139,7 +139,7 @@ function TenantBanners({
     if (!mayReadBilling) {
       return (
         <Banner variant="error">
-          This organization&rsquo;s account is disabled — contact an organization owner.
+          This organization&rsquo;s account is disabled. Contact an organization owner.
         </Banner>
       );
     }
@@ -298,7 +298,7 @@ export function AppShell({ children }: AppShellProps) {
               type="button"
               onClick={closeDrawer}
               aria-label="Close"
-              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600"
+              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-600 focus-visible:brand-outline"
             >
               <XIcon size={20} />
             </button>
@@ -345,7 +345,7 @@ export function AppShell({ children }: AppShellProps) {
                 aria-label="Open navigation menu"
                 aria-expanded={mobileOpen}
                 aria-controls={drawerId}
-                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100"
+                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
               >
                 <ListIcon size={20} />
               </button>
@@ -369,7 +369,7 @@ export function AppShell({ children }: AppShellProps) {
               tooltip={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
               tooltipSide="right"
               onClick={() => setCollapsed((c) => !c)}
-              className="flex size-7 items-center justify-center rounded-md p-0 text-zinc-400 hover:text-zinc-600 focus-visible:brand-outline"
+              className="flex size-7 items-center justify-center rounded-md p-0 text-zinc-400 hover:text-zinc-600"
             />
             <div className="flex items-center gap-1">
               <ReportBugButton variant="icon" />

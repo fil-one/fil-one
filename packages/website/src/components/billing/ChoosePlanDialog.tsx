@@ -1,6 +1,7 @@
 import { CheckIcon, ArrowRightIcon } from '@phosphor-icons/react/dist/ssr';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '../Modal';
 import { Button } from '../Button';
+import { textButtonClassName } from '../text-button';
 
 type ChoosePlanDialogProps = {
   open: boolean;
@@ -92,7 +93,7 @@ export function ChoosePlanDialog({
                       <button
                         type="button"
                         onClick={onUseDifferentCard}
-                        className="font-medium text-brand-600 hover:underline"
+                        className={textButtonClassName}
                       >
                         Use a different card
                       </button>

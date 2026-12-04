@@ -26,6 +26,15 @@ export const Checked: Story = {
   },
 };
 
+/** Partly selected, as a select-all over a partial selection shows. Hover it: it darkens. */
+export const Indeterminate: Story = {
+  args: {
+    checked: false,
+    indeterminate: true,
+    'aria-label': 'Indeterminate checkbox',
+  },
+};
+
 export const Disabled: Story = {
   args: {
     checked: false,
