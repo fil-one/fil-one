@@ -10,9 +10,9 @@ export interface ToolInputProperty {
 export interface ToolInputSchema {
   type: 'object';
   properties: Record<string, ToolInputProperty>;
-  required?: string[];
+  required?: readonly string[];
   /** JSON Schema's rule that an argument, when given, needs these others too. */
-  dependentRequired?: Record<string, string[]>;
+  dependentRequired?: Record<string, readonly string[]>;
   additionalProperties: false;
 }
 
