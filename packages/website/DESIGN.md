@@ -266,6 +266,18 @@ hairline lift rather than a shadow, and is the ceiling for anything in the page.
 `shadow-[0px_0px_0px_1px_theme(colors.brand.100)]`) is a ring. Use a `ring-*` utility so it
 is not mistaken for one.
 
+**Controls are not surfaces.** Buttons, split buttons, fields and toggles take their depth
+from the `--control-*` tokens in `globals.css`, never a `shadow-*` step. The point is to
+make a control read as something to press without anyone being able to name why:
+
+| Control                                          | Treatment                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Filled buttons (primary, destructive, warning)   | Edge tinted lighter on top and darker below, `--control-shadow-filled`; primary adds `--control-sheen` |
+| Ghost buttons, the selected segment              | `--control-shadow-raised`                                                                              |
+| Inputs, selects, listbox triggers, switch tracks | `--control-shadow-recessed`                                                                            |
+| Pressed                                          | The outer shadow gives way to an inner one (`*-pressed`)                                               |
+| Disabled, tertiary at rest                       | Flat                                                                                                   |
+
 **Two exceptions:**
 
 - **`shadow-auth-card`** on the auth screens (`AuthCard`, `InvitationOutcome`). It matches
@@ -275,7 +287,7 @@ is not mistaken for one.
   resting surface.
 
 **Check:** Every `shadow-*` in a diff is on an overlay, is `shadow-xs`, is a ring expressed
-with `ring-*`, or is one of the two exceptions above.
+with `ring-*`, is a `--control-*` token on a control, or is one of the two exceptions above.
 
 ## 10. Style focus with `focus-visible`, never `focus`
 
