@@ -17,7 +17,7 @@ export function RecoveryCodeModal({ open, onDone, code }: RecoveryCodeModalProps
         <div className="mb-4">
           <Alert
             variant="amber"
-            description="This code will not be shown again. Save it somewhere safe — you can use it once to sign in if you lose your authenticator. After using it, you'll need to generate a new one."
+            description="This code will not be shown again. Save it somewhere safe: you can use it once to sign in if you lose your authenticator. After using it, you'll need to generate a new one."
           />
         </div>
 

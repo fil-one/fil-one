@@ -269,8 +269,10 @@ function StatsBar({ bucket, engine }: StatsBarProps) {
   return (
     <div data-testid="bucket-drawer-stats" className={wrapper}>
       <span data-testid="bucket-drawer-stat-files">
-        <span className="font-medium text-zinc-800">{bucket.filesIndexed.toLocaleString()}</span>{' '}
-        files
+        <span className="font-medium tabular-nums text-zinc-800">
+          {bucket.filesIndexed.toLocaleString()}
+        </span>{' '}
+        {bucket.filesIndexed === 1 ? 'file' : 'files'}
       </span>
       <span className="text-zinc-300">·</span>
       <span data-testid="bucket-drawer-stat-size" className="font-medium text-zinc-800">

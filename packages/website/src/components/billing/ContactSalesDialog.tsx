@@ -73,7 +73,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
         email,
         message: message.trim() || undefined,
       });
-      toast.success("Message sent! We'll be in touch.");
+      toast.success("Message sent. We'll be in touch.");
       resetForm();
       onClose();
     } catch {

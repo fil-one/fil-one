@@ -45,7 +45,7 @@ export function SaveCredentialsModal({ open, onDone, credentials }: SaveCredenti
         <div className="mb-4">
           <Alert
             variant="amber"
-            description="This is the only time your secret key is shown — copy or download it now. Store it somewhere safe and never share it."
+            description="This is the only time your secret key is shown. Copy or download it now, store it somewhere safe, and never share it."
           />
         </div>
 

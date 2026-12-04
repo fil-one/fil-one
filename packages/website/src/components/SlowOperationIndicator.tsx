@@ -12,7 +12,7 @@ export function SlowOperationIndicator({ isLoading, operation }: Props) {
   if (!showSpinner) return null;
 
   if (showMessage) {
-    return <Spinner ariaLabel={operation} message="Hang tight — this may take a moment." />;
+    return <Spinner ariaLabel={operation} message="Hang tight, this may take a moment." />;
   }
   return <Spinner ariaLabel={operation} />;
 }

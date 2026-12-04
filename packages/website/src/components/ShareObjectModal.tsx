@@ -196,7 +196,7 @@ function GeneratedLink({
         <CopyButton value={url} size="md" />
       </div>
       <p className="text-xs text-amber-600">
-        Copy this link now — it won&rsquo;t be shown again after you close this dialog.
+        Copy this link now. It won&rsquo;t be shown again after you close this dialog.
       </p>
       <div className="flex items-center gap-2 text-ui text-zinc-500">
         <span>Expires</span>

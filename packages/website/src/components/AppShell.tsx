@@ -122,7 +122,7 @@ function TenantBanners({
     if (!mayReadBilling) {
       return (
         <Banner variant="warning">
-          Uploads are disabled for this organization — contact an organization owner.
+          Uploads are disabled for this organization. Contact an organization owner.
         </Banner>
       );
     }
@@ -139,7 +139,7 @@ function TenantBanners({
     if (!mayReadBilling) {
       return (
         <Banner variant="error">
-          This organization&rsquo;s account is disabled — contact an organization owner.
+          This organization&rsquo;s account is disabled. Contact an organization owner.
         </Banner>
       );
     }
