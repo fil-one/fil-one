@@ -26,6 +26,7 @@ export function BucketIntelligencePage() {
   const {
     data: me,
     isError,
+    errorUpdateCount,
     isFetching,
     refetch,
   } = useQuery({
@@ -38,7 +39,12 @@ export function BucketIntelligencePage() {
   // and that answer still decides access.
   if (me) return me.ragAccess ? <RagPipelinePage /> : <Navigate to="/dashboard" replace />;
 
-  if (!isError) return <RagPipelineSkeleton />;
+  // A retry with no `/me` held puts the query back to pending and clears its
+  // error, so `isError` alone would swap the alert for the loading layout while
+  // Try again runs. A query that has failed before keeps the alert, and the
+  // button shows the retry's progress.
+  const hasFailed = isError || errorUpdateCount > 0;
+  if (!hasFailed) return <RagPipelineSkeleton />;
 
   return (
     <RagPipelineFrame testId="bucket-intelligence-error">
@@ -47,7 +53,13 @@ export function BucketIntelligencePage() {
         title="This page did not load"
         description="We could not load your account details."
         action={
-          <Button variant="tertiary" size="sm" disabled={isFetching} onClick={() => void refetch()}>
+          <Button
+            variant="tertiary"
+            size="sm"
+            loading={isFetching}
+            loadingLabel="Loading account details"
+            onClick={() => void refetch()}
+          >
             Try again
           </Button>
         }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { MeResponse } from '@filone/shared';
 
@@ -103,6 +103,35 @@ describe('BucketIntelligencePage', () => {
     expect(await screen.findByText('This page did not load')).toBeVisible();
     expect(screen.queryByRole('status', { name: 'Loading buckets' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('redirect-stub')).not.toBeInTheDocument();
+  });
+
+  it('keeps the alert in place while Try again reads /me again', async () => {
+    // The retry never resolves, so it stays in progress.
+    mockGetMe
+      .mockRejectedValueOnce(new Error('any failure'))
+      .mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(mockGetMe).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByText('This page did not load')).toBeVisible();
+    expect(screen.queryByRole('status', { name: 'Loading buckets' })).not.toBeInTheDocument();
+  });
+
+  it('shows Try again as busy while it reads /me again', async () => {
+    // The retry never resolves, so it stays in progress.
+    mockGetMe
+      .mockRejectedValueOnce(new Error('any failure'))
+      .mockReturnValue(new Promise(() => {}));
+    renderPage();
+
+    const button = await screen.findByRole('button', { name: 'Try again' });
+    fireEvent.click(button);
+
+    expect(await screen.findByLabelText('Loading account details')).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('aria-busy', 'true');
   });
 
   it('shows the page once Try again reads /me successfully after a failure', async () => {
