@@ -71,11 +71,12 @@ const emphasisStyles: Record<StatEmphasis, string> = {
  * guessed at.
  */
 export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: UsageCardProps) {
-  const limits = usageLimits(subscription.status);
+  const limits = usageLimits(subscription.status, subscription);
   const cost = costDisclosure(subscription, storageBytesUsed);
-  // Only a trial has allowances to fill, which is also the only state where
-  // egress is capped rather than simply free.
-  const onTrial = limits.storageLimitBytes !== null;
+  // The status, not the cap. A zero cap is a real allowance, and the limit
+  // helper turns it into null so no bar is drawn against zero. Reading the
+  // trial off that null would call the account paid and mark egress free.
+  const onTrial = subscription.status === SubscriptionStatus.Trialing;
   const period = billingPeriodRange(subscription);
   const daysLeft = daysLeftLabel(subscription);
 

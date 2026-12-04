@@ -24,18 +24,36 @@ export class BucketNotEmptyError extends Error {
 // step (versioning / object-lock / default retention) fails. These steps are
 // non-atomic with the create, so on this error the bucket already exists and a
 // naive retry will hit BucketAlreadyExistsError (409). The message is user-facing
-// guidance (surfaced to the API caller): it tells them the bucket exists and how to
-// finish configuring it via the S3 API, so a partial failure isn't a dead end.
+// (the console shows it as is), so it names only steps a user can take: no access
+// key can be granted the S3 configuration actions, so it cannot point at the S3 API.
+// Every role that can create a bucket must be able to follow it, and a Member can
+// create a bucket but not delete one, so it also offers asking an Owner or Admin.
+// Aurora keeps a deleted bucket's name reserved, so it asks for a new name rather
+// than recreating the same bucket.
 export class BucketConfigurationError extends Error {
   readonly bucketName: string;
   constructor(bucketName: string, options?: ErrorOptions) {
     super(
-      `Bucket "${bucketName}" was created, but applying its versioning/object-lock settings failed. ` +
-        `The bucket already exists; apply the remaining settings manually with the S3 API ` +
-        `(PutBucketVersioning for versioning, PutObjectLockConfiguration for object lock and default retention).`,
+      `Bucket "${bucketName}" was created without its versioning or object lock settings. ` +
+        `Delete it on the Buckets page, or ask your organization's Owner or Admin to, then create a bucket with a new name. ` +
+        `If this keeps happening, contact support@filone.com.`,
       options,
     );
     this.name = 'BucketConfigurationError';
+    this.bucketName = bucketName;
+  }
+}
+
+// The bucket was created, and the first policy written after it failed. The
+// policy write's own error is the cause. Wrapped so a caller can tell the bucket
+// exists whatever that error was: the write can fail in more ways than the
+// policy errors below name (a 403, a NoSuchBucket read right after the create,
+// a response missing its ETag).
+export class BucketPolicyWriteError extends Error {
+  readonly bucketName: string;
+  constructor(bucketName: string, options: ErrorOptions & { cause: unknown }) {
+    super(`Bucket "${bucketName}" was created, but its first policy could not be written`, options);
+    this.name = 'BucketPolicyWriteError';
     this.bucketName = bucketName;
   }
 }

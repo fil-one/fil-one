@@ -116,21 +116,31 @@ export const queryKeys = {
   bucket: (bucketName: string, region: S3Region) => ['bucket', bucketName, region] as const,
   objects: (bucketName: string, region: S3Region) => ['objects', bucketName, region] as const,
   // Shares the objects prefix so one invalidation refreshes every cached page
-  // of every folder. The folder sits at index 3, which the listing's
-  // placeholder relies on to tell a page change from a folder change.
+  // of every folder and search. The folder sits at index 3, which the
+  // listing's placeholder relies on to tell a folder change from the rest.
   objectsPage: ({
     bucketName,
     region,
     prefix,
+    search,
     cursor,
   }: {
     bucketName: string;
     region: S3Region;
     prefix: string;
+    search: string;
     cursor: ListingCursor | null;
-  }) => ['objects', bucketName, region, prefix, cursor] as const,
-  objectMetadata: (bucketName: string, objectKey: string, versionId?: string) =>
-    ['object-metadata', bucketName, objectKey, ...(versionId ? [versionId] : [])] as const,
+  }) => ['objects', bucketName, region, prefix, search, cursor] as const,
+  objectMetadata: (bucketName: string, region: S3Region, objectKey: string, versionId?: string) =>
+    ['object-metadata', bucketName, region, objectKey, ...(versionId ? [versionId] : [])] as const,
+  // Kept out of the ['objects', bucket, region] prefix: everything under it is a
+  // listing page, which the bucket page updates in place and reads by position.
+  // Without a key it is the prefix of every history in the bucket, so whatever
+  // invalidates the listing invalidates that too.
+  objectVersions: (bucketName: string, region: S3Region, objectKey?: string) =>
+    ['object-versions', bucketName, region, ...(objectKey ? [objectKey] : [])] as const,
+  objectPreviewUrl: (bucketName: string, region: S3Region, objectKey: string, versionId?: string) =>
+    ['object-preview', bucketName, region, objectKey, ...(versionId ? [versionId] : [])] as const,
   // ['access-keys'] is the prefix — invalidateQueries on this key also invalidates
   // all bucket-scoped access key queries (prefix match).
   accessKeys: ['access-keys'] as const,
