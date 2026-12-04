@@ -28,12 +28,14 @@ export class BucketNotEmptyError extends Error {
 // key can be granted the S3 configuration actions, so it cannot point at the S3 API.
 // Every role that can create a bucket must be able to follow it, and a Member can
 // create a bucket but not delete one, so it also offers asking an Owner or Admin.
+// Aurora keeps a deleted bucket's name reserved, so it asks for a new name rather
+// than recreating the same bucket.
 export class BucketConfigurationError extends Error {
   readonly bucketName: string;
   constructor(bucketName: string, options?: ErrorOptions) {
     super(
       `Bucket "${bucketName}" was created, but its versioning or object lock settings could not be applied. ` +
-        `Delete it on the Buckets page, or ask an Owner or Admin to delete it, then create it again. ` +
+        `Delete it on the Buckets page, or ask the organization Owner or Admin to delete it, then create a new bucket with a different name. ` +
         `If this keeps happening, contact support@filone.com.`,
       options,
     );
