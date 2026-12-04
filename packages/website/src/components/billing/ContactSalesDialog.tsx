@@ -111,7 +111,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
                 invalid={nameError}
                 placeholder=""
               />
-              {nameError && <p className="text-xs text-red-500">Name is required</p>}
+              {nameError && <p className="text-xs text-red-600">Name is required</p>}
             </div>
             <div className="flex flex-1 flex-col gap-1.5">
               <label

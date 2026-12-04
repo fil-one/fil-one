@@ -213,7 +213,7 @@ export function PaymentForm({
           <PromotionCodeField value={promotionCode} onChange={setPromotionCode} />
 
           {/* Error */}
-          {error && <p className="text-sm text-red-500">{error}</p>}
+          {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
 
         {/* Buttons */}
