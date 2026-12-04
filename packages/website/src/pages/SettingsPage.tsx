@@ -397,12 +397,14 @@ function SecuritySection({ me }: { me: MeResponse }) {
             description="Change your account password"
             action={
               <Button
+                loading={changePasswordMutation.isPending}
+                loadingLabel="Sending password reset email"
                 variant="tertiary"
                 size="sm"
                 onClick={() => changePasswordMutation.mutate()}
                 disabled={changePasswordMutation.isPending}
               >
-                {changePasswordMutation.isPending ? 'Sending...' : 'Change'}
+                Change
               </Button>
             }
           />

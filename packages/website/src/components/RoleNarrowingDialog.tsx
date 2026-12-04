@@ -239,13 +239,15 @@ function ConfirmButton({
 }) {
   return (
     <Button
+      loading={pending}
+      loadingLabel="Changing role"
       id="role-narrowing-confirm-button"
       variant={destructive ? 'destructive' : 'primary'}
       size="md"
       onClick={onClick}
       disabled={pending || loading}
     >
-      {pending ? 'Changing...' : destructive ? 'Change role and revoke' : 'Change role'}
+      {destructive ? 'Change role and revoke' : 'Change role'}
     </Button>
   );
 }

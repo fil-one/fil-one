@@ -189,12 +189,14 @@ export function ReportBugDialog({ open, onClose }: ReportBugDialogProps) {
           Cancel
         </Button>
         <Button
+          loading={send.isPending}
+          loadingLabel="Sending report"
           variant="primary"
           size="md"
           onClick={() => send.mutate({ message: message.trim(), screenshot })}
           disabled={!canSend}
         >
-          {send.isPending ? 'Sending...' : 'Send report'}
+          Send report
         </Button>
       </ModalFooter>
     </Modal>

@@ -125,12 +125,14 @@ export function AddBucketKeyModal({
               Cancel
             </Button>
             <Button
+              loading={form.creating}
+              loadingLabel="Creating API key"
               id="add-bucket-key-submit-button"
               variant="primary"
               disabled={!form.canSubmit}
               onClick={form.handleSubmit}
             >
-              {form.creating ? 'Creating...' : 'Create API key'}
+              Create API key
             </Button>
           </div>
           <SlowOperationIndicator isLoading={form.creating} operation="Creating access key" />
