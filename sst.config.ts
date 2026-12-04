@@ -422,8 +422,9 @@ export default $config({
 
     // Extra hostnames the production console answers on: the unlisted demo alias for
     // when fil.one is blocklisted, and app.fil.one, the console's previous canonical
-    // host. They are alternate domain names on this same distribution, not another
-    // deployment.
+    // host, whose page loads the website's CloudFront Function redirects to the
+    // canonical host. They are alternate domain names on this same distribution, not
+    // another deployment.
     const aliasHosts = isProduction ? [...PROD_CONSOLE_ALIAS_HOSTS] : [];
 
     // ACM cert must be in us-east-1 for CloudFront. Ephemeral stages share a
@@ -539,11 +540,14 @@ export default $config({
         name: $interpolate`filone-${$app.stage}-security-headers`,
         securityHeadersConfig: {
           contentSecurityPolicy: {
-            // img-src: our own uploads, plus the social providers' picture hosts
-            // (`pictureHost` in connection-providers.ts), the only pictures /me shows.
+            // img-src: our own uploads, the social providers' picture hosts
+            // (`pictureHost` in connection-providers.ts), the only pictures /me shows,
+            // and the S3 endpoints, which an object preview's image loads from.
+            // media-src: the S3 endpoints, for an object preview's video and audio.
+            // Without it they fall back to default-src and never load.
             // connect-src: both status hosts, so the status badge keeps working when the
             // Instatus page moves from status.fil.one to status.filone.com (FIL-1379).
-            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin}; font-src 'self'; connect-src 'self' https://api.stripe.com https://api.hsforms.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
+            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin} ${s3GatewayUrls}; media-src ${s3GatewayUrls}; font-src 'self'; connect-src 'self' https://api.stripe.com https://api.hsforms.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
             override: true,
           },
           frameOptions: {
@@ -602,7 +606,7 @@ export default $config({
       'utf8',
     ) as string;
     const spaRewriteFunction = new aws.cloudfront.Function('WebsiteSpaRewrite', {
-      comment: 'Rewrite website document navigations to /index.html',
+      comment: 'Rewrite website navigations to /index.html; redirect app.fil.one page loads',
       runtime: 'cloudfront-js-2.0',
       code: spaRewriteCode,
       publish: true,
@@ -639,8 +643,10 @@ export default $config({
         ? undefined
         : {
             name: domainName,
-            // Aliases keep visitors on the hostname they came in on (unlike
-            // `redirects`, which would send them to the canonical host). The cert
+            // Aliases serve the API and assets on the hostname they came in on
+            // (unlike `redirects`, which would send every request, API calls
+            // included, to the canonical host); page loads on app.fil.one are
+            // redirected by the website's CloudFront Function instead. The cert
             // above must cover every entry or CloudFront rejects the deploy.
             aliases: aliasHosts,
             // Ephemeral stages: SST creates the Route 53 alias in the delegated
@@ -2073,11 +2079,99 @@ export default $config({
       });
     }
 
+    // ── Trial limit changes (invoke-only) ───────────────────────────
+    // The function has no URL and is not in the route manifest. Tables are
+    // named in the environment and granted only the actions the code uses;
+    // linking them would grant the whole DynamoDB API.
+    //
+    // Actions are preview, apply, and getTrialInfo. getTrialInfo is one
+    // GetItem of the BillingTable subscription row. It adds no permission:
+    // GetItem is already granted, and the write actions below stay for apply.
+    // The read does not use the UserInfo grant or the Stripe secret.
+    const {
+      CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
+      CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM,
+      customerUsageDashboardAssumeRolePolicy,
+      customerUsageDashboardEnvironments,
+      customerUsageDashboardInlinePolicy,
+      customerUsageDashboardRoleName,
+    } = await import('./packages/backend/src/lib/customer-usage-dashboard-access.js');
+    const trialLimitChange = createFn('TrialLimitChange', {
+      handler: 'packages/backend/src/handlers/change-trial-limits.handler',
+      link: [stripeSecretKey],
+      environment: {
+        BILLING_TABLE_NAME: billingTable.name,
+        USER_INFO_TABLE_NAME: userInfoTable.name,
+      },
+      permissions: [
+        {
+          actions: [
+            'dynamodb:GetItem',
+            'dynamodb:UpdateItem',
+            'dynamodb:PutItem',
+            'dynamodb:ConditionCheckItem',
+          ],
+          resources: [billingTable.arn],
+        },
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:ConditionCheckItem'],
+          resources: [userInfoTable.arn],
+        },
+      ],
+      timeout: '30 seconds',
+      memory: '256 MB',
+    });
+
+    // The dashboard role exists only on staging and production. Its trust is
+    // the account's existing Vercel OIDC provider, looked up the same way as
+    // the s3-auditbroker roles, so a personal stage never writes a trust and
+    // a missing provider fails the deploy instead of substituting one.
+    // Production trusts only the production deployment. There is no
+    // lambda.Permission: the role and the function are in the same account,
+    // and the identity policy above is what allows the invoke.
+    let customerUsageDashboardRoleArn: $util.Output<string> | undefined;
+    if (isStaging || isProduction) {
+      const claimPrefix = `oidc.vercel.com/${CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM}`;
+      let providerArn: string;
+      try {
+        const existing = await aws.iam.getOpenIdConnectProvider({
+          url: `https://${claimPrefix}`,
+        });
+        providerArn = existing.arn;
+      } catch {
+        throw new Error(
+          `Vercel OIDC provider https://${claimPrefix} not found in this account. ` +
+            'It is owned outside this stack — create it once per account and re-deploy.',
+        );
+      }
+      const stageName = isProduction ? 'production' : 'staging';
+      const customerUsageDashboardRole = new aws.iam.Role('CustomerUsageDashboardRole', {
+        name: customerUsageDashboardRoleName(stageName),
+        assumeRolePolicy: $jsonStringify(
+          customerUsageDashboardAssumeRolePolicy({
+            teamSlug: CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM,
+            projectName: CUSTOMER_USAGE_DASHBOARD_VERCEL_PROJECT,
+            providerArn,
+            environments: customerUsageDashboardEnvironments(stageName),
+          }),
+        ),
+        inlinePolicies: [
+          {
+            name: 'invoke-trial-limit-change',
+            policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
+          },
+        ],
+      });
+      customerUsageDashboardRoleArn = customerUsageDashboardRole.arn;
+    }
+
     return {
       baseUrl: siteUrl,
       ...(isLocal ? { apiUrl: api.url } : {}),
       ...(s3abBillingReadRoleArn ? { s3abBillingReadRoleArn } : {}),
       ...(s3abRespondRoleArn ? { s3abRespondRoleArn } : {}),
+      ...(customerUsageDashboardRoleArn ? { customerUsageDashboardRoleArn } : {}),
+      trialLimitChangeFunctionName: trialLimitChange.name,
     };
   },
 });

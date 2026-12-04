@@ -244,8 +244,9 @@ export const PROD_CONSOLE_HOST = 'app.filone.com';
 
 /**
  * Alias hostnames the production console is also served on: the unlisted demo alias
- * app.filone.ai, and app.fil.one, the console's previous canonical host, which keeps
- * serving until it redirects to app.filone.com.
+ * app.filone.ai, and app.fil.one, the console's previous canonical host, which still
+ * answers API calls but redirects page loads to app.filone.com (see
+ * packages/cloudfront-functions/src/spa-rewrite.js).
  *
  * These are alternate domain names on the same CloudFront distribution serving the
  * same bundle — not a separate deployment. The CloudFront cert must cover every entry;
@@ -374,10 +375,53 @@ export interface UsageLimits {
   egressLimitBytes: number; // -1 = unlimited
 }
 
-/** Derive storage & egress limits from whether the user has an active paid subscription. */
+/**
+ * Optional trial caps stored on an account's billing row.
+ *
+ * Each field is a raw override in bytes. Leave a field off when the row has no
+ * such attribute: that cap stays at the product default.
+ */
+export interface TrialCapOverrides {
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+}
+
+/**
+ * The trial caps that apply to one account.
+ *
+ * A safe integer of zero or more bytes wins for that cap. Zero is a real cap:
+ * any usage meets it. Anything else is the default (1 TB of storage, 2 TB of
+ * egress), including a missing attribute. A row written before these
+ * attributes existed therefore needs no migration.
+ */
+export function getTrialCapLimits(overrides?: TrialCapOverrides): UsageLimits {
+  return {
+    storageLimitBytes: storedTrialCap(overrides?.trialStorageLimitBytes, TRIAL_STORAGE_LIMIT),
+    egressLimitBytes: storedTrialCap(overrides?.trialEgressLimitBytes, TRIAL_EGRESS_LIMIT),
+  };
+}
+
+/**
+ * A usable byte count, or the product default.
+ *
+ * -1 means "use the default", not {@link UNLIMITED}. That sentinel is how a
+ * paid plan says storage has no ceiling. Read as a trial cap it would lock
+ * every trial, because any usage is at least -1. A fraction or a number past
+ * the safe integer range is not a byte count either.
+ */
+function storedTrialCap(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+/**
+ * Storage and egress limits for the account's current plan.
+ *
+ * An active paid subscription is unlimited. Everyone else gets the product
+ * trial caps. A per-account override is {@link getTrialCapLimits}.
+ */
 export function getUsageLimits(isActivePaid: boolean): UsageLimits {
   if (isActivePaid) {
     return { storageLimitBytes: UNLIMITED, egressLimitBytes: UNLIMITED };
   }
-  return { storageLimitBytes: TRIAL_STORAGE_LIMIT, egressLimitBytes: TRIAL_EGRESS_LIMIT };
+  return getTrialCapLimits();
 }

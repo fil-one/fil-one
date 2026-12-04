@@ -13,6 +13,7 @@ import { AddBucketKeyModal } from '../components/AddBucketKeyModal';
 import { BucketPropertyCards } from '../components/BucketPropertiesCard';
 import { countObjects } from '../components/ObjectBrowser';
 import { ObjectsPanel } from './BucketObjectsPanel';
+import type { OpenObject } from './BucketObjectDrawer';
 import { useBucketTabs } from '../lib/use-bucket-tabs.js';
 import { EmptyBucketAction } from '../components/EmptyBucketAction';
 import { BucketAccessTab } from '../components/BucketAccessTab';
@@ -36,6 +37,8 @@ import { useKeyActionScope } from '../lib/use-key-scope.js';
 import { LIST_GC_TIME, LIST_STALE_TIME, queryKeys } from '../lib/query-client.js';
 import type { ObjectListingPage } from '../lib/object-listing.js';
 import { removeVersionFromPage } from '../lib/object-listing.js';
+import { useFolderDeleteJobs } from '../lib/use-folder-delete-jobs.js';
+import { useFolderSearch } from '../lib/use-folder-search.js';
 import { useObjectListing } from '../lib/use-object-listing.js';
 
 function formatStorage(bytesUsed: number | undefined): string {
@@ -119,11 +122,13 @@ function useBucketQueries({
   bucketName,
   region,
   prefix,
+  search,
   mayListKeys,
 }: {
   bucketName: string;
   region: S3Region;
   prefix: string;
+  search: string;
   mayListKeys: boolean;
 }) {
   // Cached the way the list pages are (FIL-1078): stepping into a bucket, back
@@ -148,6 +153,7 @@ function useBucketQueries({
     region,
     versioning: bucket?.versioning ?? false,
     prefix,
+    search,
     enabled: bucketQuery.data !== undefined,
   });
 
@@ -283,14 +289,25 @@ const EMPTY_PAGE: ObjectListingPage = { versions: [], folders: [] };
 function describeListing(objects: ReturnType<typeof useObjectListing>, currentPrefix: string) {
   const page = objects.page ?? EMPTY_PAGE;
   const { query } = objects;
-  const isRoot = currentPrefix === '';
+  // The search the rows answered, not the one being typed or still loading,
+  // since the rows are what this describes.
+  const isWholeRoot = currentPrefix === '' && objects.listedSearch === '';
   return {
     page,
-    // Inside a folder or past the first page the bucket has objects by definition.
+    // Inside a folder, past the first page, or mid-search, the bucket has
+    // objects by definition: a search box only shows over objects. Rows held
+    // while another listing loads, or a listing that failed, say nothing
+    // about whether it is empty, so the header keeps its actions.
     hasObjects:
-      !isRoot || !objects.isFirstPage || page.versions.length > 0 || page.folders.length > 0,
-    // The root, on one page, with no folders: the listing is the whole bucket.
-    coversBucket: isRoot && objects.isFirstPage && !objects.hasNext && page.folders.length === 0,
+      !isWholeRoot ||
+      !objects.isFirstPage ||
+      objects.isChangingPage ||
+      query.isError ||
+      page.versions.length > 0 ||
+      page.folders.length > 0,
+    // The root, unsearched, on one page, with no folders: the listing is the whole bucket.
+    coversBucket:
+      isWholeRoot && objects.isFirstPage && !objects.hasNext && page.folders.length === 0,
     listingError: query.isError
       ? { message: query.error.message, onRetry: () => void query.refetch() }
       : undefined,
@@ -306,17 +323,83 @@ function describeListing(objects: ReturnType<typeof useObjectListing>, currentPr
   };
 }
 
+/**
+ * Lists the bucket again after a server-side deletion (emptying it, or deleting
+ * folders), along with its objects' version histories and the analytics that
+ * count its objects.
+ */
+function useRefreshAfterBulkDelete(bucketName: string, region: S3Region) {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.objectVersions(bucketName, region) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.bucketAnalytics(bucketName, region) });
+  }, [queryClient, bucketName, region]);
+}
+
+/**
+ * What follows a server-side deletion on this page: the refresh, and the
+ * folder deletions it watches. The watching lives here rather than in the
+ * object browser, which is replaced while another folder loads, so a deletion
+ * still refreshes the listing when it finishes.
+ */
+function useBulkDeleteFollowUp(bucketName: string, region: S3Region) {
+  const refreshAfterBulkDelete = useRefreshAfterBulkDelete(bucketName, region);
+  const folderDeleteJobs = useFolderDeleteJobs({
+    bucketName,
+    region,
+    onFinished: refreshAfterBulkDelete,
+  });
+  return { refreshAfterBulkDelete, folderDeleteJobs };
+}
+
+/**
+ * Brings the listing, histories and usage up to date after one object or
+ * version is deleted, from the table or the details panel alike. A deleted
+ * version leaves the cached page at once, so its row does not linger until the
+ * listing answers again.
+ */
+function useObjectDeletedRefresh(bucketName: string, region: S3Region) {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (key: string, versionId?: string) => {
+      if (versionId) {
+        queryClient.setQueriesData<ObjectListingPage>(
+          { queryKey: queryKeys.objects(bucketName, region) },
+          (old) => removeVersionFromPage(old, key, versionId),
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.objectVersions(bucketName, region),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.bucketAnalytics(bucketName, region),
+      });
+    },
+    [queryClient, bucketName, region],
+  );
+}
+
 export type BucketDetailPageProps = {
   bucketName: string;
   prefix?: string;
   region: S3Region;
+  /** The object open in the details panel, from the URL. */
+  openObject?: OpenObject;
 };
 
-export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPageProps) {
+export function BucketDetailPage({
+  bucketName,
+  prefix,
+  region,
+  openObject,
+}: BucketDetailPageProps) {
   const s3Endpoint = getS3Endpoint(region, FILONE_STAGE);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentPrefix = prefix ?? '';
+  const folderSearch = useFolderSearch(currentPrefix);
   const mayUpload = useHasPermission('objects.write');
   const mayDelete = useHasPermission('objects.delete');
   const { mayList: mayListKeys } = useKeyActionScope();
@@ -352,6 +435,7 @@ export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPag
     bucketName,
     region,
     prefix: currentPrefix,
+    search: folderSearch.settledText,
     mayListKeys,
   });
   const objectsQuery = objects.query;
@@ -363,32 +447,16 @@ export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPag
   const [addKeyOpen, setAddKeyOpen] = usePermittedDialog(false, mayCreateKeys);
   // Controlled so the empty bucket's View API keys button can switch tabs.
   const tabs = useBucketTabs({ hasKeysTab: mayListKeys, hasPolicyTab: isPolicyTabVisible });
-  // Each tab's count, undefined until its list has answered
-  const objectCount = objectsQuery.isPending
-    ? undefined
-    : displayObjectCount(analyticsData, page, listing.coversBucket);
+  // Each tab's count, undefined until its list has answered with rows: still
+  // loading, or failed before any arrived.
+  const objectCount =
+    objectsQuery.data === undefined
+      ? undefined
+      : displayObjectCount(analyticsData, page, listing.coversBucket);
   const keyCount = accessKeysLoading ? undefined : accessKeys.length;
 
-  const refreshAfterBulkDelete = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.bucketAnalytics(bucketName, region) });
-  }, [queryClient, bucketName, region]);
-
-  const invalidateObjectsCache = useCallback(
-    (key: string, versionId?: string) => {
-      if (versionId) {
-        queryClient.setQueriesData<ObjectListingPage>(
-          { queryKey: queryKeys.objects(bucketName, region) },
-          (old) => removeVersionFromPage(old, key, versionId),
-        );
-      }
-      void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.bucketAnalytics(bucketName, region),
-      });
-    },
-    [queryClient, bucketName, region],
-  );
+  const { refreshAfterBulkDelete, folderDeleteJobs } = useBulkDeleteFollowUp(bucketName, region);
+  const invalidateObjectsCache = useObjectDeletedRefresh(bucketName, region);
 
   const objectActions = useObjectActions({
     bucketName,
@@ -409,18 +477,6 @@ export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPag
         bucketName={bucketName}
         error={bucketQuery.error}
         fallback="Failed to load bucket"
-      />
-    );
-  }
-
-  // A later page that fails keeps the page around it, so the reader can step
-  // back or retry; only a folder that cannot be listed at all replaces the page.
-  if (objectsQuery.isError && objects.isFirstPage) {
-    return (
-      <BucketErrorState
-        bucketName={bucketName}
-        error={objectsQuery.error}
-        fallback="Failed to load objects"
       />
     );
   }
@@ -502,6 +558,14 @@ export function BucketDetailPage({ bucketName, prefix, region }: BucketDetailPag
               onAddKeyOpenChange={setAddKeyOpen}
               onShowKeys={tabs.showKeysTab}
               paging={listing.paging}
+              openObject={openObject}
+              objectLockEnabled={bucket?.objectLockEnabled ?? false}
+              onObjectDeleted={invalidateObjectsCache}
+              search={folderSearch.text}
+              listedSearch={objects.listedSearch}
+              onSearchChange={folderSearch.setText}
+              folderDeleteJobs={folderDeleteJobs}
+              onFoldersDeleted={refreshAfterBulkDelete}
             />
           </TabPanel>
 

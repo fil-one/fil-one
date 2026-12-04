@@ -11,8 +11,12 @@ export type StatusBannersProps = {
   trialEndsLabel: string | undefined;
   storageUsed: number;
   storagePct: number;
+  /** Trial storage cap in bytes. The sidebar shows this next to usage. */
+  storageLimitBytes: number;
   egressUsed: number;
   egressPct: number;
+  /** Trial egress cap in bytes. The sidebar shows this next to usage. */
+  egressLimitBytes: number;
   /**
    * Whether the plan's allowances are known. A meter needs a denominator, and
    * the console only has one when it could read billing — the free tier's is
@@ -33,8 +37,10 @@ export function StatusBanners({
   trialEndsLabel,
   storageUsed,
   storagePct,
+  storageLimitBytes,
   egressUsed,
   egressPct,
+  egressLimitBytes,
   limitsKnown,
   graceDays,
   graceEndsLabel,
@@ -54,14 +60,18 @@ export function StatusBanners({
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="text-zinc-500">Storage</span>
-                  <span className="text-zinc-700">{formatBytes(storageUsed)} / 1 TB</span>
+                  <span className="text-zinc-700">
+                    {formatBytes(storageUsed)} / {formatBytes(storageLimitBytes)}
+                  </span>
                 </div>
                 <ProgressBar value={storagePct} size="sm" label="Storage usage" />
               </div>
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="text-zinc-500">Egress</span>
-                  <span className="text-zinc-700">{formatBytes(egressUsed)} / 2 TB</span>
+                  <span className="text-zinc-700">
+                    {formatBytes(egressUsed)} / {formatBytes(egressLimitBytes)}
+                  </span>
                 </div>
                 <ProgressBar value={egressPct} size="sm" label="Egress usage" />
               </div>

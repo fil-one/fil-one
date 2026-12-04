@@ -14,6 +14,22 @@ interface SubscriptionRecord {
   stripeCustomerId: string;
   currentPeriodStart: string;
   subscriptionStatus: string;
+  /**
+   * Copied when the billing row stores a finite number. The worker decides
+   * whether that number is a usable cap.
+   */
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+}
+
+/**
+ * A finite number from the billing row, or nothing.
+ *
+ * A string, a missing attribute, or a non-finite number stays off the payload.
+ * A negative number is still copied: the worker's fallback is what rejects it.
+ */
+function storedTrialCap(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 export async function handler(): Promise<void> {
@@ -45,6 +61,12 @@ export async function handler(): Promise<void> {
       currentPeriodStart: record.currentPeriodStart,
       subscriptionStatus: record.subscriptionStatus,
       reportDate,
+      ...(record.trialStorageLimitBytes !== undefined
+        ? { trialStorageLimitBytes: record.trialStorageLimitBytes }
+        : {}),
+      ...(record.trialEgressLimitBytes !== undefined
+        ? { trialEgressLimitBytes: record.trialEgressLimitBytes }
+        : {}),
     };
 
     if (await invokeUsageWorker(workerFunctionName, payload)) {
@@ -86,12 +108,16 @@ async function scanActiveSubscriptionRecords(): Promise<SubscriptionRecord[]> {
         return undefined;
       }
 
+      const trialStorageLimitBytes = storedTrialCap(record.trialStorageLimitBytes);
+      const trialEgressLimitBytes = storedTrialCap(record.trialEgressLimitBytes);
       return {
         ...owner,
         subscriptionId: record.subscriptionId as string,
         stripeCustomerId: record.stripeCustomerId as string,
         currentPeriodStart: record.currentPeriodStart as string,
         subscriptionStatus: record.subscriptionStatus as string,
+        ...(trialStorageLimitBytes !== undefined ? { trialStorageLimitBytes } : {}),
+        ...(trialEgressLimitBytes !== undefined ? { trialEgressLimitBytes } : {}),
       };
     },
   });
