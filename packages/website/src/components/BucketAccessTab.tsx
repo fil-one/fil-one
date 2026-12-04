@@ -135,7 +135,7 @@ export function BucketAccessTab({
   return (
     <div className="mt-4">
       {/* API keys section */}
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex items-center justify-between gap-3">
         {/* `md` with a tight description gap: the shape every tab panel labels
             itself with. One step above body copy, so the title leads its
             description without competing with the page title above the tabs. */}

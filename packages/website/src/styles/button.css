@@ -208,7 +208,7 @@
 
 @layer components {
   .split-button {
-    @apply inline-flex items-stretch rounded-md font-medium;
+    @apply inline-flex items-stretch rounded-md font-medium whitespace-nowrap;
 
     &.split-button--primary {
       @apply relative bg-brand-600 text-white;
