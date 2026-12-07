@@ -93,11 +93,23 @@ describe('getAttentionItems', () => {
     expect(items.find((item) => item.id === 'trial-egress-cap')?.severity ?? null).toBe(severity);
   });
 
-  it('says reaching the egress cap disables the account', () => {
+  it('says reaching the egress cap disables the account, and how to avoid it', () => {
     const [item] = getAttentionItems(
       input({ billing: trialEndingIn(20), egressUsedBytes: 1.7 * TB }),
     );
-    expect(item.detail).toBe('Your account will be disabled when egress reaches 2 TB.');
+    expect(item.detail).toBe(
+      'Your account will be disabled at 2 TB. Add a payment method to keep going.',
+    );
+  });
+
+  it('sends a role without billing rights to an owner when a cap nears', () => {
+    const [item] = getAttentionItems(
+      input({ billing: trialEndingIn(20), storageUsedBytes: 0.9 * TB, mayManageBilling: false }),
+    );
+    expect(item).toMatchObject({
+      detail: 'Uploads stop at 1 TB. Ask an organization owner to add a payment method.',
+      action: undefined,
+    });
   });
 
   it('ignores trial caps on a paid plan', () => {

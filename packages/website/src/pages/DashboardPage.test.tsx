@@ -258,7 +258,9 @@ describe('DashboardPage — trial caps', () => {
     renderPage(OrgRole.Owner);
 
     const row = await screen.findByTestId('attention-trial-egress-cap');
-    expect(row).toHaveTextContent('Your account will be disabled when egress reaches 2 TB.');
+    expect(row).toHaveTextContent(
+      'Your account will be disabled at 2 TB. Add a payment method to keep going.',
+    );
     expect(within(row).getByRole('link', { name: 'Add payment method' })).toHaveAttribute(
       'href',
       '/billing',
