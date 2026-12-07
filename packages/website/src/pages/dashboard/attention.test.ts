@@ -97,7 +97,7 @@ describe('getAttentionItems', () => {
     const [item] = getAttentionItems(
       input({ billing: trialEndingIn(20), egressUsedBytes: 1.7 * TB }),
     );
-    expect(item.detail).toBe('At 2 TB, the account is disabled.');
+    expect(item.detail).toBe('Your account will be disabled when egress reaches 2 TB.');
   });
 
   it('ignores trial caps on a paid plan', () => {

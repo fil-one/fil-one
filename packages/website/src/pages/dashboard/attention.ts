@@ -143,14 +143,14 @@ function getTrialCapItems(input: AttentionInput): AttentionItem[] {
       used: input.egressUsedBytes,
       limit: input.trialEgressLimitBytes,
       noun: 'Egress',
-      consequence: 'the account is disabled.',
+      detail: (limit: string) => `Your account will be disabled when egress reaches ${limit}.`,
     },
     {
       id: 'trial-storage-cap',
       used: input.storageUsedBytes,
       limit: input.trialStorageLimitBytes,
       noun: 'Storage',
-      consequence: 'uploads stop until you upgrade.',
+      detail: (limit: string) => `At ${limit}, uploads stop until you upgrade.`,
     },
   ];
 
@@ -162,7 +162,7 @@ function getTrialCapItems(input: AttentionInput): AttentionItem[] {
       id: cap.id,
       severity,
       title: `${cap.noun} is at ${formatBytes(cap.used)} of ${formatBytes(cap.limit)}.`,
-      detail: `At ${formatBytes(cap.limit)}, ${cap.consequence}`,
+      detail: cap.detail(formatBytes(cap.limit)),
       action: billingAction(input.mayManageBilling, 'Add payment method'),
     });
   }
