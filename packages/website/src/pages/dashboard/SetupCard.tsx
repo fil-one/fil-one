@@ -140,7 +140,7 @@ export function SetupCard({
           </li>
         ))}
       </ol>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-zinc-200 px-5 py-3 text-ui">
+      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-zinc-200 px-5 py-3 text-ui">
         {/* Inviting is something to do here; the docs are a way out. So the
             action leads, with an icon, and the docs link follows. */}
         {mayInvite && (
