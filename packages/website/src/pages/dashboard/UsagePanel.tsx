@@ -239,9 +239,9 @@ function MetricCell({
       className={clsx(
         'relative flex flex-col gap-2 px-4 py-3.5 text-left transition-colors duration-150 focus-visible:z-10 focus-visible:brand-outline',
         // The other cell recedes onto grey with muted text.
-        // `-mb-px` lets the selected cell paint over the divider below it, so it
-        // opens onto the chart like a tab.
-        selected ? '-mb-px bg-white' : 'bg-zinc-50 hover:bg-zinc-100',
+        // `-mb-px` lets the selected cell paint its own lighter divider over the
+        // row's, so it stays joined to the chart but still has an edge.
+        selected ? '-mb-px border-b border-zinc-100 bg-white' : 'bg-zinc-50 hover:bg-zinc-100',
       )}
     >
       <span className="flex items-baseline justify-between gap-2">
