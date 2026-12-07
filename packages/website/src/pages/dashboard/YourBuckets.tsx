@@ -146,7 +146,10 @@ function YourBucketsBody({
 function BucketRow({ bucket }: { bucket: Bucket }) {
   const region = bucket.region as S3Region;
   return (
-    <li className="relative flex items-center gap-3 px-4 py-2.5 transition-colors duration-150 hover:bg-zinc-50">
+    // The last row's corners follow the card's, or its square hover fill paints
+    // over the card's rounded border. (Clipping the card instead would also clip
+    // the keyboard focus ring.)
+    <li className="relative flex items-center gap-3 px-4 py-2.5 transition-colors duration-150 last:rounded-b-xl hover:bg-zinc-50">
       <RegionFlag region={region} className="shrink-0" />
       <div className="min-w-0 flex-1">
         {/* The link's box covers the row, so the whole row opens the bucket
