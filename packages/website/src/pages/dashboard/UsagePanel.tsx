@@ -94,20 +94,29 @@ export function UsagePanel({
           </h2>
           {subscription && <PlanStatus billing={billing} />}
         </div>
-        {regionsReporting === false && (
-          <span className="text-meta text-amber-700">
-            A region is not reporting, so figures may be low
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {regionsReporting === false && (
+            <span className="text-meta text-amber-700">
+              A region is not reporting, so figures may be low
+            </span>
+          )}
+          {cost?.kind === 'estimate' && (
+            <CostSummary
+              label="Estimated this month"
+              value={formatCents(cost.cents)}
+              note={cost.minimumApplied ? 'monthly minimum' : 'at today’s storage'}
+            />
+          )}
+          {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
+        </div>
       </div>
 
+      {/* Only the two metrics the chart can plot sit in this row, so every cell
+          in it is a tab. Cost has no series to chart, so it lives in the header. */}
       <div
         role="group"
         aria-label="Metric"
-        className={clsx(
-          'grid grid-cols-1 divide-y divide-zinc-200 border-b border-zinc-200 sm:divide-x sm:divide-y-0',
-          cost && cost.kind !== 'none' ? 'sm:grid-cols-3' : 'sm:grid-cols-2',
-        )}
+        className="grid grid-cols-1 divide-y divide-zinc-200 border-b border-zinc-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0"
       >
         <MetricCell
           label="Storage"
@@ -132,13 +141,6 @@ export function UsagePanel({
             caps ? { usedBytes: usage.egress.usedBytes, capBytes: caps.egressLimitBytes } : null
           }
         />
-        {cost?.kind === 'estimate' && (
-          <CostCell
-            value={formatCents(cost.cents)}
-            note={cost.minimumApplied ? 'Monthly minimum applies' : 'At today’s storage'}
-          />
-        )}
-        {cost?.kind === 'agreement' && <CostCell value="Per your agreement" note="See invoices" />}
       </div>
 
       <div className="flex flex-col gap-3 p-4">
@@ -267,18 +269,20 @@ function MetricCell({
   );
 }
 
-/** Not a tab: there is no cost series to chart yet, so it links to Billing instead. */
-function CostCell({ value, note }: { value: string; note: string }) {
+/**
+ * The month's cost, as a line of text in the panel's header rather than a
+ * cell beside the metric tabs, where it would read as a third tab.
+ */
+function CostSummary({ label, value, note }: { label: string; value?: string; note?: string }) {
   return (
-    <div className="flex flex-col gap-2 px-4 py-3.5">
-      <span className="flex items-baseline justify-between gap-2">
-        <span className="text-ui font-medium text-zinc-900">Estimated this month</span>
-        <AppLink href="/billing" className="text-meta">
-          Billing
-        </AppLink>
-      </span>
-      <span className="text-xl font-medium text-zinc-900 tabular-nums">{value}</span>
-      <span className="text-meta text-zinc-500">{note}</span>
-    </div>
+    <span className="flex flex-wrap items-baseline gap-x-1.5 text-meta text-zinc-500">
+      <span>{label}</span>
+      {value && <span className="text-ui font-medium text-zinc-900 tabular-nums">{value}</span>}
+      {note && <span>({note})</span>}
+      <span aria-hidden="true">·</span>
+      <AppLink href="/billing" className="text-meta">
+        Billing
+      </AppLink>
+    </span>
   );
 }

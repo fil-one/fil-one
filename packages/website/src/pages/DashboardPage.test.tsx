@@ -176,13 +176,17 @@ describe('DashboardPage — plan and cost', () => {
     // 2 TB at $4.99 a TB, from the price the API reported.
     expect(await screen.findByText('Estimated this month')).toBeInTheDocument();
     expect(screen.getByText('$9.98')).toBeInTheDocument();
+    // Beside the tabs, not among them: every cell in the metric row switches the chart.
+    const metrics = screen.getByRole('group', { name: 'Metric' });
+    expect(within(metrics).queryByText('$9.98')).not.toBeInTheDocument();
+    expect(within(metrics).getAllByRole('button')).toHaveLength(2);
   });
 
   it('withholds an estimate from an org whose price states no rate', async () => {
     mockGetBilling.mockResolvedValue(contractedBilling());
     renderPage(OrgRole.Owner);
 
-    expect(await screen.findByText('Per your agreement')).toBeInTheDocument();
+    expect(await screen.findByText('Billed per your agreement')).toBeInTheDocument();
     expect(screen.queryByText(/^\$/)).not.toBeInTheDocument();
   });
 
