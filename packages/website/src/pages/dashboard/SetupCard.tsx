@@ -1,4 +1,4 @@
-import { CheckIcon, UserPlusIcon } from '@phosphor-icons/react/dist/ssr';
+import { BookOpenIcon, CheckIcon, UserPlusIcon } from '@phosphor-icons/react/dist/ssr';
 import { clsx } from 'clsx';
 
 import { DOCS_URL } from '@filone/shared';
@@ -144,12 +144,13 @@ export function SetupCard({
         {/* Inviting is something to do here; the docs are a way out. So the
             action leads, with an icon, and the docs link follows. */}
         {mayInvite && (
-          <Link href="/members?tab=invitations">
-            <UserPlusIcon size={14} aria-hidden="true" />
+          <Link href="/members?tab=invitations" leadingIcon={UserPlusIcon}>
             Invite your team
           </Link>
         )}
-        <Link href={DOCS_URL}>Read the docs</Link>
+        <Link href={DOCS_URL} leadingIcon={BookOpenIcon}>
+          Read the docs
+        </Link>
       </div>
     </Card>
   );
