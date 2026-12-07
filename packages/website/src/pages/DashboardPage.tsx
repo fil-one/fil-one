@@ -79,6 +79,13 @@ export function DashboardPage() {
 
   const usage = usageQuery.data;
   const setupProgress = usage ? getSetupProgress(usage) : null;
+  // The setup card leads the page until the first upload. While it does, the
+  // empty cards below it stay quiet, so "Create bucket" is asked for once.
+  const pendingSetup =
+    setupProgress && !isSetupComplete(setupProgress) && (mayCreateBuckets || mayCreateKeys)
+      ? setupProgress
+      : null;
+  const showSetup = pendingSetup !== null;
 
   return (
     <PageLayout
@@ -131,11 +138,9 @@ export function DashboardPage() {
           />
 
           {/* A ReadOnly user cannot act on any step, so they get usage instead. */}
-          {setupProgress &&
-          !isSetupComplete(setupProgress) &&
-          (mayCreateBuckets || mayCreateKeys) ? (
+          {pendingSetup ? (
             <SetupCard
-              progress={setupProgress}
+              progress={pendingSetup}
               name={me?.name}
               mayCreateBuckets={mayCreateBuckets}
               mayCreateKeys={mayCreateKeys}
@@ -146,7 +151,7 @@ export function DashboardPage() {
           )}
 
           <div className={mayViewAuditLog ? 'grid grid-cols-1 gap-4 lg:grid-cols-2' : ''}>
-            <YourBuckets totalCount={usage.buckets.count} />
+            <YourBuckets totalCount={usage.buckets.count} quiet={showSetup} />
             {mayViewAuditLog && (
               <Card padding="none" className="flex flex-col">
                 <SectionHeader
@@ -157,6 +162,7 @@ export function DashboardPage() {
                   <RecentActivityFeed
                     activityQuery={activityQuery}
                     hasResources={usage.buckets.count > 0 || usage.accessKeys.count > 0}
+                    quiet={showSetup}
                   />
                 </div>
               </Card>

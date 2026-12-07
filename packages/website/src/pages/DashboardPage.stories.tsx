@@ -323,6 +323,18 @@ export const NewOrg: Story = {
   },
 };
 
+/** Day zero: the org exists and nothing has been made in it yet. */
+export const NewOrgEmpty: Story = {
+  args: {
+    scenario: {
+      ...NewOrg.args!.scenario!,
+      usage: { ...NewOrg.args!.scenario!.usage, buckets: { count: 0 } },
+      buckets: [],
+      activity: [],
+    },
+  },
+};
+
 export const Mobile: Story = {
   ...OwnerOnTrialNearEgressCap,
   parameters: { viewport: { defaultViewport: 'mobile1' } },

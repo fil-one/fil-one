@@ -23,9 +23,15 @@ export const ACTIVITY_LIMIT = 5;
 export function RecentActivityFeed({
   activityQuery,
   hasResources,
+  quiet = false,
 }: {
   activityQuery: UseQueryResult<RecentActivityResponse>;
   hasResources: boolean;
+  /**
+   * One plain line instead of the empty-state card, for when something else on
+   * the page (the dashboard's setup card) already says what to do first.
+   */
+  quiet?: boolean;
 }) {
   if (activityQuery.isPending) {
     return (
@@ -54,6 +60,13 @@ export function RecentActivityFeed({
   }
 
   const { activities } = activityQuery.data;
+  if (activities.length === 0 && quiet) {
+    return (
+      <p className="px-2 py-6 text-center text-ui text-zinc-500">
+        Bucket and key changes will appear here.
+      </p>
+    );
+  }
   return (
     <>
       {activities.length === 0 && hasResources ? (

@@ -325,6 +325,25 @@ describe('DashboardPage — setup', () => {
     expect(screen.queryByTestId('dashboard-setup')).not.toBeInTheDocument();
   });
 
+  it('asks for the first bucket once, leaving the empty cards below it quiet', async () => {
+    mockGetUsage.mockResolvedValue(EMPTY_USAGE);
+    renderPage();
+
+    expect(await screen.findByText('Your buckets will appear here.')).toBeInTheDocument();
+    expect(await screen.findByText('Bucket and key changes will appear here.')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: 'Create bucket' })).toHaveLength(1);
+    expect(screen.queryByText('No buckets yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('No activity yet')).not.toBeInTheDocument();
+  });
+
+  it('keeps the full empty state for a ReadOnly user, who has no setup card', async () => {
+    mockGetUsage.mockResolvedValue(EMPTY_USAGE);
+    renderPage(OrgRole.ReadOnly);
+
+    expect(await screen.findByText('No buckets yet')).toBeInTheDocument();
+    expect(screen.queryByText('Your buckets will appear here.')).not.toBeInTheDocument();
+  });
+
   it('shows usage instead of steps to a ReadOnly user, who cannot take them', async () => {
     mockGetUsage.mockResolvedValue(EMPTY_USAGE);
     renderPage(OrgRole.ReadOnly);

@@ -41,7 +41,14 @@ export function getRecentBuckets(buckets: readonly Bucket[]): Bucket[] {
  * rather than as a count. Shares its query with the Buckets page, so moving
  * between the two is warm in both directions.
  */
-export function YourBuckets({ totalCount }: { totalCount: number }) {
+export function YourBuckets({
+  totalCount,
+  quiet = false,
+}: {
+  totalCount: number;
+  /** One plain line for an empty list, while the setup card leads the page. */
+  quiet?: boolean;
+}) {
   const query = useQuery({
     queryKey: queryKeys.buckets,
     queryFn: () => apiRequest<ListBucketsResponse>('/buckets'),
@@ -56,12 +63,18 @@ export function YourBuckets({ totalCount }: { totalCount: number }) {
         meta={totalCount > 0 ? totalCount.toLocaleString() : undefined}
         action={<AppLink href="/buckets">View all</AppLink>}
       />
-      <YourBucketsBody query={query} />
+      <YourBucketsBody query={query} quiet={quiet} />
     </Card>
   );
 }
 
-function YourBucketsBody({ query }: { query: ReturnType<typeof useQuery<ListBucketsResponse>> }) {
+function YourBucketsBody({
+  query,
+  quiet,
+}: {
+  query: ReturnType<typeof useQuery<ListBucketsResponse>>;
+  quiet: boolean;
+}) {
   if (query.isPending) {
     return (
       <div role="status" aria-label="Loading buckets" className="flex flex-col gap-2 p-4">
@@ -105,15 +118,20 @@ function YourBucketsBody({ query }: { query: ReturnType<typeof useQuery<ListBuck
       {recent.length === 0 ? (
         // Withheld while a region is down: "none shared with you" is a claim
         // about the account, and a failed region may be holding them.
-        unavailableRegions.length === 0 && (
+        unavailableRegions.length === 0 &&
+        (quiet ? (
+          <p className="px-4 py-6 text-center text-ui text-zinc-500">
+            Your buckets will appear here.
+          </p>
+        ) : (
           <EmptyStateCard
             icon={ArchiveIcon}
             iconColor="grey"
             title="No buckets yet"
-            description="Buckets you can open appear here."
+            description="Buckets in this organization appear here."
             bordered={false}
           />
-        )
+        ))
       ) : (
         <ul className="divide-y divide-zinc-100">
           {recent.map((bucket) => (
