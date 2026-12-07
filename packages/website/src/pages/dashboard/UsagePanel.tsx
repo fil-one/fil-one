@@ -115,7 +115,7 @@ export function UsagePanel({
             the link should not wrap with it onto a line of its own. */}
         {subscription && (
           <span className="shrink-0 text-ui">
-            <AppLink href="/billing">Billing</AppLink>
+            <AppLink href="/billing">View billing</AppLink>
           </span>
         )}
       </div>
