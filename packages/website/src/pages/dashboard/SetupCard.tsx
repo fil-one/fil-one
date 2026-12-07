@@ -88,7 +88,9 @@ export function SetupCard({
     <Card padding="none" data-testid="dashboard-setup">
       <div className="flex flex-col gap-1 border-b border-zinc-200 p-5">
         <h2 className="text-base font-medium text-zinc-900">
-          {firstName ? `Welcome to Fil One, ${firstName}` : 'Welcome to Fil One'}
+          <span>{firstName ? `Welcome, ${firstName}` : 'Welcome to Fil One'}</span>{' '}
+          {/* Decoration: screen readers get the greeting without "waving hand". */}
+          <span aria-hidden="true">👋</span>
         </h2>
         <p className="text-sm text-zinc-500">
           Three steps to your first upload. {doneCount} of {steps.length} done.

@@ -306,7 +306,7 @@ describe('DashboardPage — setup', () => {
     mockGetUsage.mockResolvedValue(EMPTY_USAGE);
     renderPage(OrgRole.Owner, { name: 'Any Person' });
 
-    expect(await screen.findByText('Welcome to Fil One, Any')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Welcome, Any' })).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Usage' })).not.toBeInTheDocument();
   });
 
@@ -314,7 +314,7 @@ describe('DashboardPage — setup', () => {
     mockGetUsage.mockResolvedValue(EMPTY_USAGE);
     renderPage(OrgRole.Owner, { name: 'any@example.com' });
 
-    expect(await screen.findByText('Welcome to Fil One')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Welcome to Fil One' })).toBeInTheDocument();
   });
 
   it('marks the steps already done', async () => {
