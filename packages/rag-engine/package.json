@@ -15,7 +15,7 @@
     "@aws-sdk/client-s3": "^3.1184.0",
     "@filone/rag-shared": "workspace:*",
     "@filone/shared": "workspace:*",
-    "@lancedb/lancedb": "0.41.0",
+    "@lancedb/lancedb": "0.42.1",
     "apache-arrow": "^21.2.0",
     "zod": "^4.6.7"
   },
