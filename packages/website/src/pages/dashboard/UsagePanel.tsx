@@ -275,14 +275,15 @@ function MetricCell({
  */
 function CostSummary({ label, value, note }: { label: string; value?: string; note?: string }) {
   return (
-    <span className="flex flex-wrap items-baseline gap-x-1.5 text-meta text-zinc-500">
-      <span>{label}</span>
-      {value && <span className="text-ui font-medium text-zinc-900 tabular-nums">{value}</span>}
-      {note && <span>({note})</span>}
-      <span aria-hidden="true">·</span>
-      <AppLink href="/billing" className="text-meta">
-        Billing
-      </AppLink>
+    // One size with the panel header, and Billing styled as the other cards'
+    // header links ("View all"), so the right side reads as text plus an action.
+    <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-ui">
+      <span className="flex flex-wrap items-baseline gap-x-1.5 text-zinc-500">
+        <span>{label}</span>
+        {value && <span className="font-medium text-zinc-900 tabular-nums">{value}</span>}
+        {note && <span>({note})</span>}
+      </span>
+      <AppLink href="/billing">Billing</AppLink>
     </span>
   );
 }
