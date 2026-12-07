@@ -62,7 +62,7 @@ export function RecentActivityFeed({
   const { activities } = activityQuery.data;
   if (activities.length === 0 && quiet) {
     return (
-      <p className="px-2 py-6 text-center text-ui text-zinc-500">
+      <p className="px-2 py-4 text-center text-ui text-zinc-500">
         Bucket and key changes will appear here.
       </p>
     );

@@ -44,6 +44,16 @@ export function useVisibleAccessKeys({ enabled }: { enabled: boolean }) {
  * copyable, and a way to get a key. Hidden for a role that holds no key
  * permission, since every action here would be refused.
  */
+/**
+ * The place in a region's label ("Europe (France)" gives "France"), for the
+ * region picker on a phone, where three full labels do not fit beside their
+ * flags. Falls back to the full label when there is no place to take.
+ */
+export function getRegionShortLabel(region: S3Region): string {
+  const label = getRegionLabel(region);
+  return /\(([^)]+)\)/.exec(label)?.[1] ?? label;
+}
+
 export function ConnectCard() {
   const regions = useAvailableRegions();
   const [region, setRegion] = useState<S3Region>(regions[0]);
@@ -55,9 +65,11 @@ export function ConnectCard() {
   const keysLabel =
     activeKeys === undefined
       ? undefined
-      : mayListAllKeys
-        ? `${activeKeys.toLocaleString()} active ${activeKeys === 1 ? 'key' : 'keys'}`
-        : `Your active keys: ${activeKeys.toLocaleString()}`;
+      : activeKeys === 0
+        ? 'No active keys'
+        : mayListAllKeys
+          ? `${activeKeys.toLocaleString()} active ${activeKeys === 1 ? 'key' : 'keys'}`
+          : `Your active keys: ${activeKeys.toLocaleString()}`;
 
   return (
     <Card padding="none">
@@ -85,6 +97,7 @@ export function ConnectCard() {
               options={regions.map((option) => ({
                 value: option,
                 label: getRegionLabel(option),
+                shortLabel: getRegionShortLabel(option),
                 leading: <RegionFlag region={option} />,
               }))}
             />

@@ -404,6 +404,12 @@ describe('DashboardPage — buckets and connect', () => {
     expect(mockApiRequest).not.toHaveBeenCalledWith('/access-keys');
   });
 
+  it('says there are no active keys rather than counting zero', async () => {
+    renderPage();
+
+    expect(await screen.findByText('No active keys')).toBeInTheDocument();
+  });
+
   it('counts a Member’s own keys rather than the org total', async () => {
     mockApiRequest.mockImplementation((path: string) => {
       if (path === '/buckets') return Promise.resolve({ buckets: [] });

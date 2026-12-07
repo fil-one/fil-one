@@ -3,6 +3,8 @@ import { clsx } from 'clsx';
 export type SegmentedOption<T extends string> = {
   value: T;
   label: string;
+  /** Shown instead of `label` below the `sm` breakpoint, where three full labels do not fit. */
+  shortLabel?: string;
   /** Leading content, such as a region flag. */
   leading?: React.ReactNode;
 };
@@ -32,7 +34,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className="flex items-center gap-0.5 rounded-lg bg-zinc-100 p-0.5"
+      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-zinc-100 p-0.5"
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -43,12 +45,19 @@ export function SegmentedControl<T extends string>({
             aria-pressed={selected}
             onClick={() => onChange(option.value)}
             className={clsx(
-              'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-meta font-medium transition-colors duration-150 focus-visible:brand-outline',
+              'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-meta font-medium whitespace-nowrap transition-colors duration-150 focus-visible:brand-outline',
               selected ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-500 hover:text-zinc-900',
             )}
           >
             {option.leading}
-            {option.label}
+            {option.shortLabel ? (
+              <>
+                <span className="sm:hidden">{option.shortLabel}</span>
+                <span className="hidden sm:inline">{option.label}</span>
+              </>
+            ) : (
+              option.label
+            )}
           </button>
         );
       })}

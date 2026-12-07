@@ -21,6 +21,7 @@ import { costDisclosure, formatCents, planTitle, statusBadge } from '../../lib/b
 import { queryKeys, USAGE_STALE_TIME } from '../../lib/query-client.js';
 import { daysUntil, formatDateTime, formatDaysLeft } from '../../lib/time.js';
 import { CHART_HEIGHT, normalizeSeries, type UsageMetric } from '../UsageTrends.js';
+import { CAP_CRITICAL_RATIO, CAP_WARNING_RATIO } from './attention.js';
 import { SegmentedControl } from './SegmentedControl.js';
 
 const UsageChart = lazy(() => import('../UsageTrends.js'));
@@ -43,6 +44,17 @@ const PERIODS = [
 export function getMeterPercent(usedBytes: number, capBytes: number): number {
   if (capBytes === 0) return 100;
   return Math.round((usedBytes / capBytes) * 100);
+}
+
+/**
+ * The meter's colour, on the same thresholds as the Needs attention items, so
+ * a warning above and the meter it refers to never disagree.
+ */
+export function getMeterTone(usedBytes: number, capBytes: number): 'brand' | 'amber' | 'red' {
+  const ratio = capBytes === 0 ? 1 : usedBytes / capBytes;
+  if (ratio >= CAP_CRITICAL_RATIO) return 'red';
+  if (ratio >= CAP_WARNING_RATIO) return 'amber';
+  return 'brand';
 }
 
 /**
@@ -131,7 +143,7 @@ export function UsagePanel({
 
       <div className="flex flex-col gap-3 p-4">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-meta text-zinc-500">
+          <p className="min-w-0 text-meta text-zinc-500">
             {metric === 'storage'
               ? 'Storage held at the end of each day'
               : 'Egress served each day'}
@@ -238,6 +250,7 @@ function MetricCell({
         <ProgressBar
           value={getMeterPercent(meter.usedBytes, meter.capBytes)}
           size="sm"
+          tone={getMeterTone(meter.usedBytes, meter.capBytes)}
           label={`${label} used of trial allowance`}
         />
       )}
