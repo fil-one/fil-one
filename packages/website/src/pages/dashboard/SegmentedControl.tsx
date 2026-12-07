@@ -3,17 +3,12 @@ import { clsx } from 'clsx';
 export type SegmentedOption<T extends string> = {
   value: T;
   label: string;
-  /** Shown instead of `label` below the `sm` breakpoint, where three full labels do not fit. */
-  shortLabel?: string;
-  /** Leading content, such as a region flag. */
-  leading?: React.ReactNode;
 };
 
 /**
- * A row of mutually exclusive toggle buttons: the period on the usage chart,
- * the region on the connect card. Promoted from the usage chart's private
- * `PeriodToggle` so both read the same and both get a visible keyboard ring,
- * which the old toggle lacked.
+ * A row of mutually exclusive toggle buttons, such as the usage chart's
+ * period. Promoted from the chart's private `PeriodToggle`, which lacked a
+ * visible keyboard ring.
  *
  * Plain buttons with `aria-pressed`, each its own tab stop, rather than a radio
  * group: a radio group promises arrow-key movement, and two or three options do
@@ -49,15 +44,7 @@ export function SegmentedControl<T extends string>({
               selected ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-500 hover:text-zinc-900',
             )}
           >
-            {option.leading}
-            {option.shortLabel ? (
-              <>
-                <span className="sm:hidden">{option.shortLabel}</span>
-                <span className="hidden sm:inline">{option.label}</span>
-              </>
-            ) : (
-              option.label
-            )}
+            {option.label}
           </button>
         );
       })}

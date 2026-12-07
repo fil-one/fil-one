@@ -405,6 +405,18 @@ describe('DashboardPage — buckets and connect', () => {
     expect(mockApiRequest).not.toHaveBeenCalledWith('/access-keys');
   });
 
+  it('links the connect card to the API keys page and the setup guides', async () => {
+    renderPage();
+
+    const card = await screen.findByRole('region', { name: 'Connect' });
+    expect(within(card).getByRole('link', { name: 'View all' })).toHaveAttribute(
+      'href',
+      '/api-keys',
+    );
+    expect(within(card).getByRole('link', { name: /Setup guides/ })).toBeInTheDocument();
+    expect(within(card).queryByRole('link', { name: /Create API key/ })).not.toBeInTheDocument();
+  });
+
   it('says there are no active keys rather than counting zero', async () => {
     renderPage();
 
