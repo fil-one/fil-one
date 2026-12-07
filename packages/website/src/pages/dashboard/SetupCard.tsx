@@ -130,7 +130,7 @@ export function SetupCard({
             {!step.done && step.action && (
               <Button
                 variant={step.id === nextStepId ? 'primary' : 'ghost'}
-                size="sm"
+                size="xs"
                 href={step.action.href}
                 className="shrink-0 self-start sm:self-auto"
               >

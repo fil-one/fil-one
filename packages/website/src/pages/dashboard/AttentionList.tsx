@@ -68,7 +68,7 @@ function AttentionRow({ item, lead }: { item: AttentionItem; lead: boolean }) {
       {item.action && (
         <Button
           variant={lead && item.severity !== 'housekeeping' ? 'primary' : 'ghost'}
-          size="sm"
+          size="xs"
           href={item.action.href}
           className="shrink-0 self-start sm:self-auto"
         >

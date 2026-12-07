@@ -173,6 +173,7 @@ height from a shared token, and horizontal padding is set independently of it:
 
 ```css
 @theme {
+  --control-height-xs: 28px;
   --control-height-sm: 32px;
   --control-height-md: 36px;
   --control-height-lg: 44px;
@@ -186,7 +187,12 @@ resolved to 42px from `py-2.5`, so every search-plus-button row was 4px out. Ali
 controls are one of the clearest signals of a system that somebody owns.
 
 Horizontal padding matches across controls of the same size so their contents share an
-inset: `px-2.5` at `sm`, `px-3` at `md`, `px-4` at `lg`. A call site that needs a taller
+inset: `px-2` at `xs`, `px-2.5` at `sm`, `px-3` at `md`, `px-4` at `lg`.
+
+`xs` exists for `Button` only, for an action inside a card row (the dashboard's Needs
+attention rows and setup steps), where a 32px button outweighs the 13px text beside it.
+It never sits beside an `Input` or `Select` (they have no `xs`), and page header actions,
+forms, and toolbars stay at `sm` or larger. A call site that needs a taller
 control than `lg` (the auth pages' full-width CTA, which matches Auth0's 48px button) sets
 `h-*`, never `py-*`.
 

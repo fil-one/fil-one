@@ -72,7 +72,7 @@ export const AllVariants: Story = {
 
             {/* Sizes — no icon */}
             <div className="flex items-center gap-3">
-              {(['sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
                 <Button key={size} variant={variant} size={size}>
                   {labels[variant]}
                 </Button>
@@ -81,7 +81,7 @@ export const AllVariants: Story = {
 
             {/* Icon left */}
             <div className="flex items-center gap-3">
-              {(['sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
                 <Button
                   key={size}
                   variant={variant}
@@ -96,7 +96,7 @@ export const AllVariants: Story = {
 
             {/* Icon right */}
             <div className="flex items-center gap-3">
-              {(['sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
                 <Button
                   key={size}
                   variant={variant}
@@ -111,7 +111,7 @@ export const AllVariants: Story = {
 
             {/* Disabled */}
             <div className="flex items-center gap-3">
-              {(['sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
                 <Button key={size} variant={variant} size={size} disabled>
                   {labels[variant]}
                 </Button>
@@ -120,7 +120,7 @@ export const AllVariants: Story = {
 
             {/* Loading: the variant's colour stays, a spinner takes the icon's place */}
             <div className="flex items-center gap-3">
-              {(['sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
+              {(['xs', 'sm', 'md', 'lg'] as ButtonSize[]).map((size) => (
                 <Button key={size} variant={variant} size={size} loading>
                   {labels[variant]}
                 </Button>
