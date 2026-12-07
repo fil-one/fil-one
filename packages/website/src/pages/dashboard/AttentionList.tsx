@@ -22,8 +22,9 @@ const ICON_COLORS: Record<AttentionSeverity, string> = {
  * the list is empty: a permanent "all good" line is noise people learn to skip,
  * and it would claim health the console cannot always vouch for.
  *
- * The first row leads at full weight; the rest are compact single lines, so a
- * billing problem reads first even when housekeeping sits under it. The icon
+ * Every row has the same size, so an item looks the same wherever it lands in
+ * the list. Order does the ranking: the most severe item comes first, and only
+ * that row's action is a primary button, unless it is housekeeping. The icon
  * carries the severity in colour and shape, and the row says it in words, so
  * nothing depends on colour alone.
  */
@@ -50,27 +51,18 @@ function AttentionRow({ item, lead }: { item: AttentionItem; lead: boolean }) {
     <div
       data-testid={`attention-${item.id}`}
       data-severity={item.severity}
-      className={clsx(
-        'flex flex-col gap-3 px-4 sm:flex-row sm:items-center sm:justify-between',
-        lead ? 'py-4' : 'py-2.5',
-      )}
+      className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
     >
       <div className="flex min-w-0 gap-3">
         <Icon
-          size={lead ? 18 : 16}
+          size={16}
           weight={item.severity === 'housekeeping' ? 'regular' : 'fill'}
           aria-hidden="true"
           className={clsx('mt-0.5 shrink-0', ICON_COLORS[item.severity])}
         />
         <div className="min-w-0">
-          <p className={clsx('text-zinc-900', lead ? 'text-sm font-medium' : 'text-ui')}>
-            {item.title}
-          </p>
-          {item.detail && (
-            <p className={clsx('text-zinc-500', lead ? 'mt-0.5 text-ui' : 'text-meta')}>
-              {item.detail}
-            </p>
-          )}
+          <p className="text-ui font-medium text-zinc-900">{item.title}</p>
+          {item.detail && <p className="mt-0.5 text-meta text-zinc-500">{item.detail}</p>}
         </div>
       </div>
       {item.action && (
