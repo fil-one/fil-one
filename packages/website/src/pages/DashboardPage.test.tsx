@@ -285,6 +285,8 @@ describe('DashboardPage — needs attention', () => {
       'href',
       '/billing',
     );
+    // Said once, in Needs attention, not again as a pill beside the plan.
+    expect(within(await findUsagePanel()).queryByText(/payment failed/i)).not.toBeInTheDocument();
   });
 
   it('tells an Admin who cannot manage billing to ask an owner', async () => {

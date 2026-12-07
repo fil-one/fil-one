@@ -17,7 +17,7 @@ import { Link as AppLink } from '../../components/Link';
 import { ProgressBar } from '../../components/ProgressBar';
 import { Skeleton } from '../../components/Skeleton';
 import { getUsageTrends } from '../../lib/api.js';
-import { costDisclosure, formatCents, planTitle, statusBadge } from '../../lib/billing-view.js';
+import { costDisclosure, formatCents, planTitle } from '../../lib/billing-view.js';
 import { queryKeys, USAGE_STALE_TIME } from '../../lib/query-client.js';
 import { daysUntil, formatDateTime, formatDaysLeft } from '../../lib/time.js';
 import { CHART_HEIGHT, normalizeSeries, type UsageMetric } from '../UsageTrends.js';
@@ -172,14 +172,14 @@ export function UsagePanel({
 }
 
 /**
- * The plan's name and, only where it needs attention, its state. A plan in good
- * standing gets no pill (see `statusBadge`), and a trial gets its countdown.
- * Kept as the `subscription-status` hook the e2e suite reads.
+ * The plan's name and, during a trial, its countdown. No status pill: a failed
+ * payment leads Needs attention and a locked account gets the app-wide banner,
+ * so a pill here would say it a third time. Keeps the `subscription-status`
+ * hook and its `data-status`, which the e2e suite reads.
  */
 function PlanStatus({ billing }: { billing?: BillingInfo }) {
   if (!billing) return null;
   const { subscription } = billing;
-  const badge = statusBadge(subscription.status);
   const isTrialing = subscription.status === SubscriptionStatus.Trialing;
   const trialDays =
     isTrialing && subscription.trialEndsAt ? daysUntil(subscription.trialEndsAt) : null;
@@ -205,11 +205,6 @@ function PlanStatus({ billing }: { billing?: BillingInfo }) {
           }
         >
           {formatDaysLeft(trialDays)}
-        </Badge>
-      )}
-      {badge && (
-        <Badge color={badge.tone} size="sm">
-          {badge.label}
         </Badge>
       )}
     </span>
