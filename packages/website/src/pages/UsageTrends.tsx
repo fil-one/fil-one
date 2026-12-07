@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   AreaChart,
   Area,
@@ -10,28 +9,32 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from 'recharts';
-import { useQuery } from '@tanstack/react-query';
+import type { UseQueryResult } from '@tanstack/react-query';
 import { ChartLineIcon } from '@phosphor-icons/react/dist/ssr';
 
-import type { UsageDataPoint, UsageTrendsPeriod, UsageTrendsResponse } from '@filone/shared';
-
-import { Heading } from '../components/Heading/Heading';
+import type { UsageDataPoint, UsageTrendsResponse } from '@filone/shared';
 import { formatBytes, bytesAxisFormatter } from '@filone/shared';
-import { getUsageTrends } from '../lib/api.js';
-import { formatDate, formatDateShort, formatDateTime, formatTimeShort } from '../lib/time.js';
-import { niceScale } from '../lib/chart-scale.js';
-import { queryKeys, USAGE_STALE_TIME } from '../lib/query-client.js';
-import { Card } from '../components/Card';
-import { IconBox } from '../components/IconBox.js';
 
-const CHART_HEIGHT = 160;
+import { Alert } from '../components/Alert';
+import { Button } from '../components/Button';
+import { IconBox } from '../components/IconBox.js';
+import { Skeleton } from '../components/Skeleton';
+import { formatDate, formatDateShort } from '../lib/time.js';
+import { niceScale } from '../lib/chart-scale.js';
 
 /**
- * The chart cards carry a header row the empty state does not: a 19.5px line
- * plus its 12px margin. Adding it back keeps both cards the same height, so the
- * section does not jump when the first object lands.
+ * The one chart in the dashboard's usage panel. The panel's metric cells are
+ * its tabs: this draws whichever one is selected, so storage and egress share
+ * an axis style, a height and a tooltip by construction, and the page no longer
+ * shows the same figure twice (once on a stat card, once on a chart card).
+ *
+ * Lazy-loaded by the dashboard: Recharts is the heaviest thing on the page, and
+ * nothing above the chart waits for it.
  */
-const EMPTY_STATE_HEADER_OFFSET = 32;
+
+export type UsageMetric = 'storage' | 'egress';
+
+export const CHART_HEIGHT = 180;
 
 /**
  * Recharts grows a series in from zero over 1500ms by default, well outside the
@@ -42,168 +45,29 @@ const EMPTY_STATE_HEADER_OFFSET = 32;
  */
 const ANIMATE_SERIES = false;
 
+/** Shared axis and gridline styling, so the two metrics cannot drift apart. */
+const AXIS_TICK = { fontSize: 11, fill: 'var(--color-zinc-500)' };
 /**
- * Object counts, for the fallback chart. A full count matches the rest of the
- * console (`ObjectBrowser` says "17,300 objects"); axis ticks go compact
- * because a spelled-out 20,000 overruns the gutter and clips off the left edge.
+ * Room for the widest tick label, `1000 TB`, plus the gap between label and
+ * plot. Labels never wrap (the formatter joins number and unit with a
+ * non-breaking space), so a narrower gutter clips them at the card's edge.
  */
-const countFormatter = new Intl.NumberFormat(undefined, { notation: 'compact' });
-
-function formatCount(value: number): string {
-  return value.toLocaleString();
-}
-
-function formatCountTick(value: number): string {
-  return countFormatter.format(value);
-}
-
-/** Shared axis and gridline styling, so the two charts cannot drift apart. */
-const AXIS_TICK = { fontSize: 10, fill: 'var(--color-zinc-500)' };
-/**
- * Room for the widest tick label, `1000 TB` (about 39px at the 10px tick size),
- * plus the 8px gap between label and plot. Labels never wrap (the formatter
- * joins number and unit with a non-breaking space), so a narrower gutter clips
- * them at the card's left edge.
- */
-const Y_AXIS_WIDTH = 48;
+const Y_AXIS_WIDTH = 52;
 const GRID_STROKE = 'var(--color-zinc-200)';
 const SERIES_COLOR = 'var(--color-brand-600)';
-
-// ---------------------------------------------------------------------------
-// Custom tooltip
-// ---------------------------------------------------------------------------
-
-type ChartTooltipProps = {
-  active?: boolean;
-  payload?: Array<{ value?: number }>;
-  label?: string;
-  valueLabel: string;
-  formatValue: (v: number) => string;
-  formatLabel: (iso: string) => string;
-};
-
-function ChartTooltip({
-  active,
-  payload,
-  label,
-  valueLabel,
-  formatValue,
-  formatLabel,
-}: ChartTooltipProps) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 shadow-md">
-      <p className="mb-0.5 text-xs font-medium uppercase tracking-wider text-zinc-500">
-        {formatLabel(label as string)}
-      </p>
-      <p className="text-xs text-zinc-700">
-        {valueLabel}: {formatValue(payload[0].value ?? 0)}
-      </p>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Chart card
-// ---------------------------------------------------------------------------
-
-type ChartCardProps = {
-  label: string;
-  value: string;
-  children: React.ReactElement;
-};
-
-function ChartCard({ label, value, children }: ChartCardProps) {
-  return (
-    <Card>
-      <div className="mb-3 flex items-center justify-between">
-        <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">{label}</span>
-        <span className="text-ui font-medium text-zinc-900">{value}</span>
-      </div>
-      <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
-        {children}
-      </ResponsiveContainer>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Empty state
-// ---------------------------------------------------------------------------
-
-/**
- * Held at the chart height so the section does not resize when the first
- * object lands and the charts take over.
- */
-function TrendsEmptyState({ title, description }: { title: string; description: string }) {
-  return (
-    <Card>
-      <div
-        className="flex flex-col items-center justify-center gap-2 text-center"
-        style={{ height: CHART_HEIGHT + EMPTY_STATE_HEADER_OFFSET }}
-      >
-        <IconBox icon={ChartLineIcon} color="grey" size="md" />
-        <p className="text-sm font-medium text-zinc-900">{title}</p>
-        <p className="max-w-xs text-xs text-zinc-500">{description}</p>
-      </div>
-    </Card>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Series helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Storage is a stock: what the account holds right now, not what it
- * accumulated over the window. The latest sample is the figure, and summing the
- * series would count the same bytes once per bucket.
- */
-function latestValue(series: UsageDataPoint[]): number {
-  return series.length > 0 ? series[series.length - 1].value : 0;
-}
-
-/**
- * Egress is a flow: each point is bytes served during that bucket, so the
- * window's figure is the sum. This is the mirror image of `latestValue`, and
- * using the wrong one either way is the bug FIL-995 was filed for.
- */
-function windowTotal(series: UsageDataPoint[]): number {
-  return series.reduce((sum, p) => sum + p.value, 0);
-}
-
 function seriesMax(series: UsageDataPoint[]): number {
   return series.reduce((max, p) => Math.max(max, p.value), 0);
 }
 
-/**
- * Which of the two empty states a response earns, if either.
- *
- * The distinction matters, and the console already draws it elsewhere: on
- * BucketsPage, "No buckets yet" is deliberately withheld while a region is
- * down, because it is a claim about the account rather than about the request.
- * Same here. A complete response reporting all zeros means the account is
- * genuinely empty and the next step is worth naming; a response with no days
- * at all, or one the handler marked incomplete, means the metrics pipeline
- * didn't answer, and saying "no usage yet" would be inventing a fact — the
- * series are gap-filled to zero on a partial outage, so an all-zero shape
- * alone can't tell the two apart without the `complete` flag.
- */
-type TrendsState = 'no-data' | 'no-usage' | 'ready';
-
-function trendsState(series: NormalizedSeries): TrendsState {
-  if (!series.received) return 'no-data';
-  if (series.storage.length + series.egress.length === 0) return 'no-data';
-  if (!series.complete) return 'no-data';
-  if (seriesMax(series.storage) === 0 && seriesMax(series.egress) === 0) return 'no-usage';
-  return 'ready';
-}
-
-type NormalizedSeries = {
+export type NormalizedSeries = {
   /** Whether a response arrived at all, as opposed to one that arrived empty. */
   received: boolean;
   storage: UsageDataPoint[];
-  objects: UsageDataPoint[];
   egress: UsageDataPoint[];
   /** Whether the response carried an egress series, as opposed to an empty one. */
   hasEgress: boolean;
@@ -219,64 +83,76 @@ type NormalizedSeries = {
  * Reads the response defensively, because the type is not a runtime guarantee.
  *
  * `egress` is required on `UsageTrendsResponse`, but a deployed handler that
- * predates it does not send one, and this component can be live before that
- * handler is. Reading `.length` off the absent field threw and the error
- * boundary took the whole dashboard down with it.
- *
- * A missing series is also not an empty one. Charting an absent `egress` as
- * "0 B" would report no traffic on an account that may be serving plenty, on
- * the metric that disables accounts over the trial cap. So the second slot
- * falls back to object count, which every deployed handler does send.
+ * predates it does not send one. A missing series is also not an empty one:
+ * charting an absent `egress` as "0 B" would report no traffic on an account
+ * that may be serving plenty, on the metric that disables accounts over the
+ * trial cap. So an absent series is "no data", never "no usage".
  */
-function normalizeSeries(trends: UsageTrendsResponse | undefined): NormalizedSeries {
+export function normalizeSeries(trends: UsageTrendsResponse | undefined): NormalizedSeries {
   const egress = Array.isArray(trends?.egress) ? trends.egress : undefined;
   return {
     received: trends !== undefined,
     storage: Array.isArray(trends?.storage) ? trends.storage : [],
-    objects: Array.isArray(trends?.objects) ? trends.objects : [],
     egress: egress ?? [],
     hasEgress: egress !== undefined,
     complete: trends?.complete ?? true,
   };
 }
 
+/**
+ * Which of the two empty states a metric earns, if either.
+ *
+ * A complete response reporting all zeros means the account is genuinely
+ * empty, and the next step is worth naming. A response with no days at all,
+ * one missing the series, or one the handler marked incomplete means the
+ * metrics pipeline didn't answer: the series are gap-filled to zero on a
+ * partial outage, so "no usage yet" there would be inventing a fact.
+ */
+export type TrendsState = 'no-data' | 'no-usage' | 'ready';
+
+export function getTrendsState(series: NormalizedSeries, metric: UsageMetric): TrendsState {
+  const points = metric === 'storage' ? series.storage : series.egress;
+  if (!series.received || points.length === 0) return 'no-data';
+  if (metric === 'egress' && !series.hasEgress) return 'no-data';
+  if (!series.complete) return 'no-data';
+  if (seriesMax(points) === 0) return 'no-usage';
+  return 'ready';
+}
+
 // ---------------------------------------------------------------------------
-// Section chrome
+// Pieces
 // ---------------------------------------------------------------------------
 
-function PeriodToggle({
-  period,
-  onChange,
-}: {
-  period: UsageTrendsPeriod;
-  onChange: (p: UsageTrendsPeriod) => void;
-}) {
+type ChartTooltipProps = {
+  active?: boolean;
+  payload?: Array<{ value?: number }>;
+  label?: string;
+  valueLabel: string;
+};
+
+function ChartTooltip({ active, payload, label, valueLabel }: ChartTooltipProps) {
+  if (!active || !payload?.length) return null;
   return (
-    <div className="flex items-center gap-1 rounded-lg bg-zinc-100/60 p-0.5">
-      {PERIODS.map(({ value, label }) => (
-        <button
-          key={value}
-          type="button"
-          onClick={() => onChange(value)}
-          aria-pressed={period === value}
-          className={`rounded-md px-2.5 py-1 text-meta font-medium transition-colors ${
-            period === value
-              ? 'bg-white text-zinc-900 shadow-xs'
-              : 'text-zinc-500 hover:text-zinc-900'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
+    <div className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 shadow-md">
+      <p className="text-meta text-zinc-500">{formatDate(label as string)}</p>
+      <p className="text-ui font-medium text-zinc-900">
+        {formatBytes(payload[0].value ?? 0)}{' '}
+        <span className="font-normal text-zinc-500">{valueLabel}</span>
+      </p>
     </div>
   );
 }
 
-function TrendsSkeleton() {
+/** Held at the chart height so the panel does not resize when data lands. */
+function ChartMessage({ title, description }: { title: string; description: string }) {
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <div className="h-[180px] animate-pulse rounded-xl bg-zinc-100" />
-      <div className="h-[180px] animate-pulse rounded-xl bg-zinc-100" />
+    <div
+      className="flex flex-col items-center justify-center gap-2 text-center"
+      style={{ height: CHART_HEIGHT }}
+    >
+      <IconBox icon={ChartLineIcon} color="grey" size="md" />
+      <p className="text-sm font-medium text-zinc-900">{title}</p>
+      <p className="max-w-xs text-ui text-zinc-500">{description}</p>
     </div>
   );
 }
@@ -285,216 +161,167 @@ function TrendsSkeleton() {
 // Component
 // ---------------------------------------------------------------------------
 
-/**
- * The dashboard offers the two day-resolution windows.
- *
- * The API and handler also answer '24h' (hourly), and the front end still
- * formats an hourly axis, but the dashboard does not offer it: whether the
- * upstream metrics stores hourly readings at all is unverified, and storage is
- * near-flat inside a day regardless. Hourly belongs on the usage page
- * (FIL-1099) alongside 90d, where egress makes it worth reading.
- */
-const PERIODS: Array<{ value: UsageTrendsPeriod; label: string }> = [
-  { value: '7d', label: '7 days' },
-  { value: '30d', label: '30 days' },
-];
+const EMPTY_COPY: Record<UsageMetric, { title: string; description: string }> = {
+  storage: { title: 'No storage yet', description: 'Upload your first object to start the trend.' },
+  egress: { title: 'No egress yet', description: 'Downloads from your buckets appear here.' },
+};
 
-export function UsageTrends() {
-  const [period, setPeriod] = useState<UsageTrendsPeriod>('7d');
+export function UsageChart({
+  metric,
+  query,
+}: {
+  metric: UsageMetric;
+  query: UseQueryResult<UsageTrendsResponse>;
+}) {
+  if (query.isPending) {
+    return (
+      <div role="status" aria-label="Loading usage chart">
+        <Skeleton className="w-full rounded-lg" style={{ height: CHART_HEIGHT }} />
+      </div>
+    );
+  }
 
-  const { data, isPending } = useQuery({
-    queryKey: queryKeys.usageTrends(period),
-    queryFn: () => getUsageTrends(period),
-    staleTime: USAGE_STALE_TIME,
-  });
+  // A failed refetch keeps the series already loaded, so only a chart that
+  // never loaded shows the error.
+  if (!query.data) {
+    return (
+      <div className="flex items-center" style={{ height: CHART_HEIGHT }}>
+        <div className="w-full">
+          <Alert
+            variant="red"
+            description="Usage history could not be loaded."
+            action={
+              <Button variant="ghost" size="sm" onClick={() => void query.refetch()}>
+                Try again
+              </Button>
+            }
+          />
+        </div>
+      </div>
+    );
+  }
 
-  const {
-    storage: storageSeries,
-    objects: objectsSeries,
-    egress: egressSeries,
-    hasEgress,
-    received,
-    complete,
-  } = normalizeSeries(data);
+  const series = normalizeSeries(query.data);
+  const state = getTrendsState(series, metric);
 
-  const storageScale = niceScale(seriesMax(storageSeries), { tickCount: 5 });
-  const egressScale = niceScale(seriesMax(egressSeries), { tickCount: 5 });
-  const objectsScale = niceScale(seriesMax(objectsSeries), { tickCount: 6, integer: true });
-  const formatStorageTick = bytesAxisFormatter(storageScale.domainMax);
-  const formatEgressTick = bytesAxisFormatter(egressScale.domainMax);
-  const state = trendsState({
-    storage: storageSeries,
-    objects: objectsSeries,
-    egress: egressSeries,
-    hasEgress,
-    received,
-    complete,
-  });
+  if (state === 'no-data') {
+    return (
+      <ChartMessage
+        title="No usage data for this period"
+        description="No samples were reported for this window. Check back shortly."
+      />
+    );
+  }
+  if (state === 'no-usage') {
+    return <ChartMessage {...EMPTY_COPY[metric]} />;
+  }
 
-  /**
-   * The second card is egress where the handler provides it, and object count
-   * where it does not. Charting the flow and the stock through one BarChart
-   * keeps their axis, baseline and tooltip identical by construction: Recharts
-   * resolves children by type, so a shared wrapper component is not an option
-   * and the alternative is duplicating the chart.
-   */
-  const secondary = hasEgress
-    ? {
-        label: 'Egress',
-        value: formatBytes(windowTotal(egressSeries)),
-        data: egressSeries,
-        scale: egressScale,
-        tickFormatter: formatEgressTick,
-        formatValue: formatBytes,
-      }
-    : {
-        label: 'Objects',
-        value: `${formatCount(latestValue(objectsSeries))} total`,
-        data: objectsSeries,
-        scale: objectsScale,
-        tickFormatter: formatCountTick,
-        formatValue: formatCount,
-      };
+  const data = metric === 'storage' ? series.storage : series.egress;
+  const scale = niceScale(seriesMax(data), { tickCount: 5 });
+  const formatTick = bytesAxisFormatter(scale.domainMax);
+  const valueLabel = metric === 'storage' ? 'stored' : 'served';
+  const metricName = metric === 'storage' ? 'Storage' : 'Egress';
 
-  // A 24-hour window repeats one date on every tick and varies only by hour;
-  // the 7- and 30-day windows are the other way round.
-  const hourly = period === '24h';
-  const formatAxisLabel = hourly ? formatTimeShort : formatDateShort;
-  const formatTooltipLabel = hourly ? formatDateTime : formatDate;
+  const grid = (
+    <CartesianGrid
+      horizontal={true}
+      vertical={false}
+      strokeDasharray="3 3"
+      stroke={GRID_STROKE}
+      strokeOpacity={0.6}
+    />
+  );
+  const xAxis = (
+    <XAxis
+      dataKey="date"
+      tick={AXIS_TICK}
+      axisLine={false}
+      tickLine={false}
+      tickFormatter={formatDateShort}
+      interval="preserveStartEnd"
+      minTickGap={24}
+    />
+  );
+  const yAxis = (
+    <YAxis
+      tick={AXIS_TICK}
+      axisLine={false}
+      tickLine={false}
+      width={Y_AXIS_WIDTH}
+      domain={[0, scale.domainMax]}
+      ticks={scale.ticks}
+      tickFormatter={formatTick}
+    />
+  );
 
   return (
-    <div className="mb-6">
-      {/* Section header */}
-      <div className="mb-4 flex items-center justify-between">
-        <Heading tag="h2" size="sm">
-          Usage Trends
-        </Heading>
-        <PeriodToggle period={period} onChange={setPeriod} />
-      </div>
-
-      {state === 'no-data' && !isPending ? (
-        <TrendsEmptyState
-          title="No usage data for this period"
-          description="No samples were reported for this window. Check back shortly."
-        />
-      ) : state === 'no-usage' ? (
-        <TrendsEmptyState
-          title="No usage yet"
-          description="Upload your first object to start the trend."
-        />
-      ) : isPending && !received ? (
-        <TrendsSkeleton />
-      ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {/* Storage — how much the account holds, day by day */}
-          <ChartCard label="Storage" value={formatBytes(latestValue(storageSeries))}>
-            <AreaChart data={storageSeries} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
-              <defs>
-                <linearGradient id="storageGradient" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor={SERIES_COLOR} stopOpacity={0.15} />
-                  <stop offset="95%" stopColor={SERIES_COLOR} stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid
-                horizontal={true}
-                vertical={false}
-                strokeDasharray="3 3"
-                stroke={GRID_STROKE}
-                strokeOpacity={0.6}
-              />
-              <XAxis
-                dataKey="date"
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={formatAxisLabel}
-                interval="preserveStartEnd"
-                minTickGap={24}
-              />
-              <YAxis
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                width={Y_AXIS_WIDTH}
-                domain={[0, storageScale.domainMax]}
-                ticks={storageScale.ticks}
-                tickFormatter={formatStorageTick}
-              />
-              <Tooltip
-                content={
-                  <ChartTooltip
-                    valueLabel="Storage"
-                    formatValue={formatBytes}
-                    formatLabel={formatTooltipLabel}
-                  />
-                }
-                cursor={{ stroke: GRID_STROKE, strokeWidth: 1 }}
-              />
-              {/* `linear`, not `monotone`: these are daily samples, and a spline
-                  between them draws a curve nobody measured. */}
-              <Area
-                type="linear"
-                dataKey="value"
-                fill="url(#storageGradient)"
-                stroke={SERIES_COLOR}
-                strokeWidth={2}
-                dot={false}
-                isAnimationActive={ANIMATE_SERIES}
-              />
-            </AreaChart>
-          </ChartCard>
-
-          {/* Egress, or object count where the handler predates it. Bars either
-              way, baselined at zero. */}
-          <ChartCard label={secondary.label} value={secondary.value}>
-            <BarChart data={secondary.data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
-              <CartesianGrid
-                horizontal={true}
-                vertical={false}
-                strokeDasharray="3 3"
-                stroke={GRID_STROKE}
-                strokeOpacity={0.6}
-              />
-              <XAxis
-                dataKey="date"
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={formatAxisLabel}
-                interval="preserveStartEnd"
-                minTickGap={24}
-              />
-              <YAxis
-                tick={AXIS_TICK}
-                axisLine={false}
-                tickLine={false}
-                width={Y_AXIS_WIDTH}
-                domain={[0, secondary.scale.domainMax]}
-                ticks={secondary.scale.ticks}
-                tickFormatter={secondary.tickFormatter}
-              />
-              <Tooltip
-                content={
-                  <ChartTooltip
-                    valueLabel={secondary.label}
-                    formatValue={secondary.formatValue}
-                    formatLabel={formatTooltipLabel}
-                  />
-                }
-                cursor={{ fill: 'var(--color-zinc-100)', opacity: 0.6 }}
-              />
-              <Bar
-                dataKey="value"
-                fill={SERIES_COLOR}
-                radius={[2, 2, 0, 0]}
-                isAnimationActive={ANIMATE_SERIES}
-              />
-            </BarChart>
-          </ChartCard>
-        </div>
-      )}
-    </div>
+    <figure aria-label={`${metricName} by day`} data-testid={`usage-chart-${metric}`}>
+      <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
+        {metric === 'storage' ? (
+          <AreaChart data={data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id="storageGradient" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="5%" stopColor={SERIES_COLOR} stopOpacity={0.15} />
+                <stop offset="95%" stopColor={SERIES_COLOR} stopOpacity={0} />
+              </linearGradient>
+            </defs>
+            {grid}
+            {xAxis}
+            {yAxis}
+            <Tooltip
+              content={<ChartTooltip valueLabel={valueLabel} />}
+              cursor={{ stroke: GRID_STROKE, strokeWidth: 1 }}
+            />
+            {/* `linear`, not `monotone`: these are daily samples, and a spline
+                between them draws a curve nobody measured. */}
+            <Area
+              type="linear"
+              dataKey="value"
+              fill="url(#storageGradient)"
+              stroke={SERIES_COLOR}
+              strokeWidth={2}
+              dot={false}
+              isAnimationActive={ANIMATE_SERIES}
+            />
+          </AreaChart>
+        ) : (
+          <BarChart data={data} margin={{ top: 4, right: 0, left: 0, bottom: 0 }}>
+            {grid}
+            {xAxis}
+            {yAxis}
+            <Tooltip
+              content={<ChartTooltip valueLabel={valueLabel} />}
+              cursor={{ fill: 'var(--color-zinc-100)', opacity: 0.6 }}
+            />
+            <Bar
+              dataKey="value"
+              fill={SERIES_COLOR}
+              radius={[2, 2, 0, 0]}
+              isAnimationActive={ANIMATE_SERIES}
+            />
+          </BarChart>
+        )}
+      </ResponsiveContainer>
+      {/* The same figures as text, for anyone who cannot see the chart. */}
+      <table className="sr-only">
+        <caption>{metricName} by day</caption>
+        <thead>
+          <tr>
+            <th scope="col">Date</th>
+            <th scope="col">{metric === 'storage' ? 'Stored' : 'Served'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((point) => (
+            <tr key={point.date}>
+              <td>{formatDate(point.date)}</td>
+              <td>{formatBytes(point.value)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
   );
 }
 
-export default UsageTrends;
+export default UsageChart;
