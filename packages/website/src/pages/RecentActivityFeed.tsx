@@ -1,10 +1,14 @@
 import type { UseQueryResult } from '@tanstack/react-query';
-import { ClockCounterClockwiseIcon, PlusIcon } from '@phosphor-icons/react/dist/ssr';
+import {
+  ArchiveIcon,
+  ClockCounterClockwiseIcon,
+  KeyIcon,
+  PlusIcon,
+} from '@phosphor-icons/react/dist/ssr';
 import { AUDIT_RETENTION_DAYS, getActivityActionLabel } from '@filone/shared';
 import type { RecentActivity, RecentActivityResponse } from '@filone/shared';
 
 import { Alert } from '../components/Alert';
-import { Badge } from '../components/Badge';
 import { Button } from '../components/Button';
 import { EmptyStateCard } from '../components/EmptyStateCard';
 import { RequirePermission } from '../components/RequirePermission';
@@ -35,7 +39,7 @@ export function RecentActivityFeed({
 }) {
   if (activityQuery.isPending) {
     return (
-      <div role="status" aria-label="Loading recent activity" className="flex flex-col gap-2">
+      <div role="status" aria-label="Loading recent activity" className="flex flex-col gap-2 p-4">
         {Array.from({ length: ACTIVITY_LIMIT }, (_, index) => (
           <Skeleton key={index} className="h-10" />
         ))}
@@ -47,22 +51,24 @@ export function RecentActivityFeed({
   // loaded shows the error.
   if (!activityQuery.data) {
     return (
-      <Alert
-        variant="red"
-        description="Failed to load recent activity"
-        action={
-          <Button variant="ghost" size="sm" onClick={() => void activityQuery.refetch()}>
-            Try again
-          </Button>
-        }
-      />
+      <div className="p-4">
+        <Alert
+          variant="red"
+          description="Failed to load recent activity"
+          action={
+            <Button variant="ghost" size="sm" onClick={() => void activityQuery.refetch()}>
+              Try again
+            </Button>
+          }
+        />
+      </div>
     );
   }
 
   const { activities } = activityQuery.data;
   if (activities.length === 0 && quiet) {
     return (
-      <p className="px-2 py-4 text-center text-ui text-zinc-500">
+      <p className="px-4 py-6 text-center text-ui text-zinc-500">
         Bucket and key changes will appear here.
       </p>
     );
@@ -99,26 +105,32 @@ export function RecentActivityFeed({
           </RequirePermission>
         </EmptyStateCard>
       ) : (
-        <div className="divide-y divide-zinc-100/50">
-          {activities.map((activity) => (
-            <div key={activity.id} className="flex items-center gap-4 rounded-lg px-2 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-ui font-medium text-zinc-900">
+        // Same row geometry as the Buckets card beside it (icon slot, name over
+        // a meta line, time on the right), so the two lists line up row for row.
+        <ul className="divide-y divide-zinc-100">
+          {activities.map((activity) => {
+            const isKey = activity.resourceType === 'key';
+            const Icon = isKey ? KeyIcon : ArchiveIcon;
+            return (
+              <li key={activity.id} className="flex items-center gap-3 px-4 py-2.5">
+                <Icon size={16} aria-hidden="true" className="shrink-0 text-zinc-400" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-ui font-medium text-zinc-900">
                     {activity.resourceName}
-                  </span>
-                  <Badge color={activity.resourceType === 'bucket' ? 'grey' : 'blue'} size="sm">
-                    {activity.resourceType}
-                  </Badge>
+                  </p>
+                  <p className="flex min-w-0 items-center gap-1 truncate text-meta text-zinc-500">
+                    <span>{isKey ? 'API key' : 'Bucket'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{getActivityLabel(activity)}</span>
+                  </p>
                 </div>
-                <p className="mt-0.5 text-meta text-zinc-500">{getActivityLabel(activity)}</p>
-              </div>
-              <span className="w-14 shrink-0 text-right text-meta text-zinc-500">
-                {timeAgo(activity.timestamp)}
-              </span>
-            </div>
-          ))}
-        </div>
+                <span className="shrink-0 text-meta text-zinc-500">
+                  {timeAgo(activity.timestamp)}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </>
   );

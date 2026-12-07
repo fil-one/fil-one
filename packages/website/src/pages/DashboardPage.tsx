@@ -158,13 +158,11 @@ export function DashboardPage() {
                   title="Organization activity"
                   action={<AppLink href="/audit">View audit log</AppLink>}
                 />
-                <div className="p-2">
-                  <RecentActivityFeed
-                    activityQuery={activityQuery}
-                    hasResources={usage.buckets.count > 0 || usage.accessKeys.count > 0}
-                    quiet={showSetup}
-                  />
-                </div>
+                <RecentActivityFeed
+                  activityQuery={activityQuery}
+                  hasResources={usage.buckets.count > 0 || usage.accessKeys.count > 0}
+                  quiet={showSetup}
+                />
               </Card>
             )}
           </div>
