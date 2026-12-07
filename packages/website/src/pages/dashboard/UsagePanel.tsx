@@ -227,23 +227,32 @@ function MetricCell({
       onClick={onSelect}
       className={clsx(
         'relative flex flex-col gap-2 px-4 py-3.5 text-left transition-colors duration-150 focus-visible:z-10 focus-visible:brand-outline',
-        selected ? 'bg-white' : 'bg-zinc-50/60 hover:bg-zinc-50',
+        // The other cell recedes onto grey with muted text.
+        // `-mb-px` lets the selected cell paint over the divider below it, so it
+        // opens onto the chart like a tab.
+        selected ? '-mb-px bg-white' : 'bg-zinc-50 hover:bg-zinc-100',
       )}
     >
-      {/* The selected cell's underline joins it to the chart below. */}
-      <span
-        aria-hidden="true"
-        className={clsx(
-          'absolute inset-x-0 bottom-0 h-0.5 transition-colors duration-150',
-          selected ? 'bg-brand-600' : 'bg-transparent',
-        )}
-      />
       <span className="flex items-baseline justify-between gap-2">
-        <span className="text-ui font-medium text-zinc-900">{label}</span>
+        <span
+          className={clsx(
+            'text-ui font-medium transition-colors duration-150',
+            selected ? 'text-zinc-900' : 'text-zinc-500',
+          )}
+        >
+          {label}
+        </span>
         <span className="text-meta text-zinc-500">{sublabel}</span>
       </span>
       <span className="flex items-baseline gap-1.5">
-        <span className="text-xl font-medium text-zinc-900 tabular-nums">{value}</span>
+        <span
+          className={clsx(
+            'text-xl font-medium tabular-nums transition-colors duration-150',
+            selected ? 'text-zinc-900' : 'text-zinc-500',
+          )}
+        >
+          {value}
+        </span>
         {meter && <span className="text-ui text-zinc-500">of {formatBytes(meter.capBytes)}</span>}
       </span>
       {meter && (

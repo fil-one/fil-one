@@ -240,6 +240,8 @@ export function UsageChart({
       tickFormatter={formatDateShort}
       interval="preserveStartEnd"
       minTickGap={24}
+      // Pushes the dates down, clear of the y-axis "0" that sits on the baseline.
+      tickMargin={12}
     />
   );
   const yAxis = (
