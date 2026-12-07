@@ -166,6 +166,7 @@ describe('DashboardPage — plan and cost', () => {
     const status = await screen.findByTestId('subscription-status');
     expect(status).toHaveAttribute('data-status', SubscriptionStatus.Active);
     expect(within(status).getByText('Pay as you go')).toBeInTheDocument();
+    expect(within(status).queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('estimates the month from the rate the org is billed on', async () => {

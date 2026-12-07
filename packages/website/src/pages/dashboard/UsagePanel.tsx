@@ -180,9 +180,9 @@ function PlanStatus({ billing }: { billing?: BillingInfo }) {
       className="flex items-center gap-1.5 text-meta text-zinc-500"
     >
       <span aria-hidden="true">·</span>
-      <AppLink href="/billing" className="text-meta">
-        {planTitle(subscription)}
-      </AppLink>
+      {/* Plain text: the plan is a label here, not a destination. Billing is
+          one click away from the cost cell and the sidebar. */}
+      <span>{planTitle(subscription)}</span>
       {trialDays !== null && (
         <Badge
           color="blue"
