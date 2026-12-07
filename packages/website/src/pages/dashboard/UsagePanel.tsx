@@ -87,28 +87,37 @@ export function UsagePanel({
 
   return (
     <Card padding="none" role="region" aria-labelledby="usage-heading">
-      <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-200 px-4 py-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="flex min-h-12 items-start justify-between gap-3 border-b border-zinc-200 px-4 py-2.5 sm:items-center">
+        {/* Left: what this is (title, plan, the month's cost) in the small grey
+            meta size. Right: where to go, styled as the other cards' links. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           <h2 id="usage-heading" className="text-ui font-medium text-zinc-900">
             Usage
           </h2>
           {subscription && <PlanStatus billing={billing} />}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {cost?.kind === 'estimate' && (
+            <CostSummary
+              label="Estimated this month"
+              value={formatCents(cost.cents)}
+              // "Estimated" already says the figure can move. The minimum is the
+              // one case worth naming: there the figure will not grow with use.
+              note={cost.minimumApplied ? 'monthly minimum' : undefined}
+            />
+          )}
+          {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
           {regionsReporting === false && (
             <span className="text-meta text-amber-700">
               A region is not reporting, so figures may be low
             </span>
           )}
-          {cost?.kind === 'estimate' && (
-            <CostSummary
-              label="Estimated this month"
-              value={formatCents(cost.cents)}
-              note={cost.minimumApplied ? 'monthly minimum' : 'at today’s storage'}
-            />
-          )}
-          {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
         </div>
+        {/* Pinned top right: the meta line on the left wraps on a phone, and
+            the link should not wrap with it onto a line of its own. */}
+        {subscription && (
+          <span className="shrink-0 text-ui">
+            <AppLink href="/billing">Billing</AppLink>
+          </span>
+        )}
       </div>
 
       {/* Only the two metrics the chart can plot sit in this row, so every cell
@@ -143,9 +152,7 @@ export function UsagePanel({
         />
       </div>
 
-      {/* Little top padding: the selected cell above opens onto this area with
-          no divider, so its own bottom padding already supplies the gap. */}
-      <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+      <div className="flex flex-col gap-3 p-4">
         <div className="flex items-center justify-between gap-3">
           <p className="min-w-0 text-meta text-zinc-500">
             {metric === 'storage'
@@ -272,20 +279,20 @@ function MetricCell({
 }
 
 /**
- * The month's cost, as a line of text in the panel's header rather than a
+ * The month's cost, in the header's meta line after the plan, rather than a
  * cell beside the metric tabs, where it would read as a third tab.
  */
 function CostSummary({ label, value, note }: { label: string; value?: string; note?: string }) {
   return (
-    // One size with the panel header, and Billing styled as the other cards'
-    // header links ("View all"), so the right side reads as text plus an action.
-    <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-ui">
-      <span className="flex flex-wrap items-baseline gap-x-1.5 text-zinc-500">
-        <span>{label}</span>
-        {value && <span className="font-medium text-zinc-900 tabular-nums">{value}</span>}
-        {note && <span>({note})</span>}
+    <span className="flex flex-wrap items-baseline gap-x-1.5 text-meta text-zinc-500">
+      {/* Hidden on a phone, where this wraps to a line of its own and a
+          leading dot would have nothing before it. */}
+      <span aria-hidden="true" className="hidden sm:inline">
+        ·
       </span>
-      <AppLink href="/billing">Billing</AppLink>
+      <span>{label}</span>
+      {value && <span className="font-medium text-zinc-900 tabular-nums">{value}</span>}
+      {note && <span>({note})</span>}
     </span>
   );
 }
