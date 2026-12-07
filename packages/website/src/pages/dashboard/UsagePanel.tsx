@@ -143,7 +143,9 @@ export function UsagePanel({
         />
       </div>
 
-      <div className="flex flex-col gap-3 p-4">
+      {/* Little top padding: the selected cell above opens onto this area with
+          no divider, so its own bottom padding already supplies the gap. */}
+      <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
         <div className="flex items-center justify-between gap-3">
           <p className="min-w-0 text-meta text-zinc-500">
             {metric === 'storage'
