@@ -143,7 +143,7 @@ function getTrialCapItems(input: AttentionInput): AttentionItem[] {
       used: input.egressUsedBytes,
       limit: input.trialEgressLimitBytes,
       noun: 'Egress',
-      consequence: 'the account is disabled, with no grace period.',
+      consequence: 'the account is disabled.',
     },
     {
       id: 'trial-storage-cap',
