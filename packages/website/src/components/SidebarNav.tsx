@@ -181,14 +181,8 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
 const HELP_ROW_CLASS =
   'flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline';
 
+// Documentation, the one row that leaves the console, comes last.
 const helpLinks = [
-  {
-    href: DOCS_URL,
-    icon: BookOpenIcon,
-    label: 'Documentation',
-    testId: 'sidebar-docs-link',
-    external: true,
-  },
   {
     href: '/support',
     icon: ChatCircleIcon,
@@ -196,12 +190,19 @@ const helpLinks = [
     testId: 'sidebar-support-link',
     external: false,
   },
+  {
+    href: DOCS_URL,
+    icon: BookOpenIcon,
+    label: 'Documentation',
+    testId: 'sidebar-docs-link',
+    external: true,
+  },
 ];
 
 type HelpLinksProps = Omit<NavLinksProps, 'matchRoute'>;
 
 /**
- * Documentation and Support, in the footer of both the sidebar and the mobile
+ * Support and Documentation, in the footer of both the sidebar and the mobile
  * drawer, so they are in view without opening a menu. A step quieter than the
  * page links (smaller grey text, no active state): they are places to get
  * help, not pages of the org.
@@ -367,7 +368,7 @@ export function SidebarNav({
           />
         )}
 
-        {/* Footer: Connect an agent, Documentation and Support, then user identity. Bug report
+        {/* Footer: Connect an agent, Support and Documentation, then user identity. Bug report
             and system status sit in the content window's bottom bar on
             desktop; they appear here only in the mobile drawer, which has no
             such bar. */}

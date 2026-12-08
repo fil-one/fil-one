@@ -33,15 +33,13 @@ export function McpConnectSteps() {
         <span className="shrink-0 basis-full text-ui text-(--color-paragraph-text-subtle) sm:w-24 sm:basis-auto">
           Server URL
         </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--color-text-base)">
-          {url}
-        </span>
+        <span className="min-w-0 truncate font-mono text-xs text-(--color-text-base)">{url}</span>
         <span className="shrink-0 transition pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:opacity-100">
           <CopyButton value={url} />
         </span>
       </div>
       <Tabs>
-        <TabList className="overflow-x-auto px-2 [scrollbar-width:none]">
+        <TabList className="overflow-x-auto [scrollbar-width:none]">
           {MCP_CLIENTS.map((client) => (
             <Tab
               key={client.id}
@@ -58,7 +56,7 @@ export function McpConnectSteps() {
               {steps[client.id].map((step, index) => (
                 <Step key={step.title} n={index + 1} title={step.title}>
                   {step.note && <StepNote>{step.note}</StepNote>}
-                  {step.code && <CodeBlock minimal language="shell" code={step.code} />}
+                  {step.code && <CodeBlock minimal wrap language="shell" code={step.code} />}
                 </Step>
               ))}
             </TabPanel>

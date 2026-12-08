@@ -39,6 +39,13 @@ describe('McpConnectSection', () => {
 
     const url = `${window.location.origin}/api/mcp`;
     expect(screen.getByText(url)).toBeVisible();
-    expect(screen.getByText(`claude mcp add --transport http filone ${url}`)).toBeVisible();
+    // The command wraps, so its text spans several elements: match the whole <code>.
+    expect(
+      screen.getByText(
+        (_content, element) =>
+          element?.tagName === 'CODE' &&
+          element.textContent === `claude mcp add --transport http filone ${url}`,
+      ),
+    ).toBeVisible();
   });
 });

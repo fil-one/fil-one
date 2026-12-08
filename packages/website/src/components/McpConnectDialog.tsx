@@ -14,7 +14,7 @@ type McpConnectDialogProps = {
  */
 export function McpConnectDialog({ open, onClose }: McpConnectDialogProps) {
   return (
-    <Modal open={open} onClose={onClose} size="lg" testId="mcp-connect-dialog">
+    <Modal open={open} onClose={onClose} size="md" testId="mcp-connect-dialog">
       <ModalHeader onClose={onClose} description={MCP_CONNECT_INTRO}>
         Connect an AI agent
       </ModalHeader>

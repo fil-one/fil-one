@@ -279,6 +279,19 @@ describe('SidebarNav, the Connect an agent row', () => {
     );
   });
 
+  // Documentation is the one row that leaves the console, so it ends the list.
+  it('lists Documentation after the help rows that stay in the console', () => {
+    const { container } = renderBothSidebars(OrgRole.Owner);
+    const copy = container.querySelectorAll('nav')[0];
+    const helpRows = ['Connect an agent', 'Support', 'Documentation'];
+
+    const order = Array.from(copy.querySelectorAll('a, button'))
+      .map((element) => element.getAttribute('aria-label'))
+      .filter((name) => name !== null && helpRows.includes(name));
+
+    expect(order).toStrictEqual(['Connect an agent', 'Support', 'Documentation']);
+  });
+
   it('is absent while MCP is off', () => {
     mcpFlag.enabled = false;
     const { container } = renderBothSidebars(OrgRole.Owner);

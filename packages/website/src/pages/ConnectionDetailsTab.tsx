@@ -64,7 +64,7 @@ export function ConnectionDetailsTab() {
         <BucketPrerequisite region={region} />
         <Card padding="none" className="overflow-hidden">
           <Tabs>
-            <TabList className="overflow-x-auto px-2 [scrollbar-width:none]">
+            <TabList className="overflow-x-auto [scrollbar-width:none]">
               {CLIENTS.map((client) => (
                 <Tab
                   key={client.id}
