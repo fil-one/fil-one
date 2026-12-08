@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OrgRole } from '@filone/shared';
 import type { MeResponse } from '@filone/shared';
 
-// The AI agents entry follows the stage's MCP flag; tests that care set it.
+// The Connect an agent row follows the stage's MCP flag; tests that care set it.
 const mcpFlag = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../lib/mcp-connect.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/mcp-connect.js')>()),
@@ -142,7 +142,6 @@ const UNIQUE_TESTIDS = [
   'nav-dashboard',
   'nav-buckets',
   'nav-api-keys',
-  'nav-agents',
   'nav-bucket-intelligence',
   'nav-members',
   'nav-billing',
@@ -151,6 +150,7 @@ const UNIQUE_TESTIDS = [
   'user-menu-button',
   'sidebar-docs-link',
   'sidebar-support-link',
+  'sidebar-connect-agent-button',
 ];
 
 describe('SidebarNav e2e selector uniqueness (desktop + drawer mounted)', () => {
@@ -265,23 +265,40 @@ describe('SidebarNav — the API Keys entry', () => {
   });
 });
 
-describe('SidebarNav, the AI agents entry', () => {
+describe('SidebarNav, the Connect an agent row', () => {
   beforeEach(() => {
     mcpFlag.enabled = true;
   });
 
-  // Agents act with the caller's own role, so every member gets the page.
+  // Agents act with the caller's own role, so every member gets the row.
   it.each(Object.values(OrgRole))('renders for %s while MCP is on', (role) => {
     const { container } = renderBothSidebars(role);
 
-    expect(container.querySelectorAll('[data-testid="nav-agents"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-testid="sidebar-connect-agent-button"]')).toHaveLength(
+      1,
+    );
   });
 
   it('is absent while MCP is off', () => {
     mcpFlag.enabled = false;
     const { container } = renderBothSidebars(OrgRole.Owner);
 
-    expect(container.querySelectorAll('[data-testid="nav-agents"]')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-testid="sidebar-connect-agent-button"]')).toHaveLength(
+      0,
+    );
+  });
+
+  it('opens the steps to connect an agent in a dialog', () => {
+    renderOneSidebar();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect an agent' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Connect an AI agent' });
+    expect(
+      within(dialog)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toStrictEqual(['Claude Code', 'Claude', 'Codex', 'VS Code']);
   });
 });
 
@@ -328,7 +345,7 @@ describe('SidebarNav — the billing-blocked gate', () => {
       'nav-dashboard',
       'nav-buckets',
       'nav-api-keys',
-      'nav-agents',
+      'sidebar-connect-agent-button',
       'nav-members',
       'nav-billing',
       'nav-audit',

@@ -14,12 +14,12 @@ function renderSection() {
 }
 
 describe('McpConnectSection', () => {
-  // The AI agents page titles itself with an h1, so the section comes next.
-  it('heads the section at level 2', () => {
+  // Connection details heads each of its sections at level 3.
+  it('heads the section at level 3, like the other Connection details sections', () => {
     renderSection();
 
     expect(
-      screen.getByRole('heading', { level: 2, name: 'Connect an agent with MCP' }),
+      screen.getByRole('heading', { level: 3, name: 'Connect an agent with MCP' }),
     ).toBeVisible();
   });
 
