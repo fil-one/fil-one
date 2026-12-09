@@ -240,7 +240,9 @@ describe('CreateBucketPage — a bucket created without its settings', () => {
     await act(() => vi.advanceTimersByTimeAsync(11_000));
     expect(screen.getByText('any configuration message')).toBeInTheDocument();
 
+    // The last second starts the toast's fade-out, and it leaves once that has played.
     await act(() => vi.advanceTimersByTimeAsync(1_000));
+    await act(() => vi.advanceTimersByTimeAsync(200));
     expect(screen.queryByText('any configuration message')).not.toBeInTheDocument();
   });
 

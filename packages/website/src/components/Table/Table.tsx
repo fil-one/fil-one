@@ -11,7 +11,7 @@ export function Table({ className, containerStyle, ...props }: TableProps) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto rounded-xl border border-zinc-200 bg-white"
+      className="relative w-full overflow-x-auto rounded-lg border border-zinc-200 bg-white"
       style={containerStyle}
       tabIndex={0}
     >
@@ -146,7 +146,7 @@ function TableHead({
       data-slot="table-head"
       aria-sort={onSort ? (sortDirection ? ARIA_SORT[sortDirection] : 'none') : undefined}
       className={clsx(
-        'border-b border-zinc-200 bg-zinc-50 px-4 py-3 text-left text-xs font-normal text-zinc-600 whitespace-nowrap',
+        'border-b border-zinc-200 bg-zinc-50 px-4 py-3 text-left text-xs font-medium text-zinc-600 whitespace-nowrap',
         sticky && 'sticky top-0',
         className,
       )}
@@ -191,7 +191,7 @@ function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
   return (
     <td
       data-slot="table-cell"
-      className={clsx('px-4 py-3 text-sm align-middle whitespace-nowrap', className)}
+      className={clsx('px-4 py-3 text-ui align-middle whitespace-nowrap', className)}
       {...props}
     />
   );
