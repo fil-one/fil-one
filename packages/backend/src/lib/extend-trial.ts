@@ -6,7 +6,8 @@
 // previous script stored the same instant in both places and so dropped the
 // grace period on Stripe's side.
 //
-// A cap-only change does not call Stripe. A change that would move Stripe's
+// The tool writes Stripe's `trial_end` only; the subscription webhook then
+// writes `trialEndsAt` from it. A cap-only change does not call Stripe. A change that would move Stripe's
 // `trial_end` earlier is refused, including when someone has already set that
 // date further out by hand.
 
@@ -150,10 +151,8 @@ interface Plan {
   after: TrialLimitSnapshot;
   differs: boolean;
   subscriptionId: string;
-  currentTrialEndsAt: string;
   currentStorage?: number;
   currentEgress?: number;
-  setTrialEnd: boolean;
   setStorage: boolean;
   setEgress: boolean;
   clearStorage: boolean;
@@ -166,8 +165,8 @@ interface Plan {
  * Preview or apply a trial-length change and optional cap overrides.
  *
  * A dry run is the default. An apply updates Stripe only when its `trial_end`
- * moves forward, then writes the billing row and the audit row in one
- * transaction. A refusal is `{ ok: false, code }`. Anything else still throws.
+ * moves forward, then writes the cap changes and the audit row in one
+ * transaction. The Stripe webhook moves the row's `trialEndsAt`. A refusal is `{ ok: false, code }`. Anything else still throws.
  */
 export async function extendTrial(
   request: ExtendTrialRequest,
@@ -348,20 +347,17 @@ function planChange(request: NormalizedRequest, account: LoadedAccount, now: Dat
   const egress = capIntent(request.egressCapBytes, account.row.trialEgressLimitBytes);
   const setStripe = touchesTrialEnd && targetStripeUnix !== account.stripeTrialEndUnix;
   const after = toAfter({ account, trialEndsAt, storage, egress, touchesTrialEnd });
-  const setTrialEnd = trialEndsAt !== currentTrialEndsAt;
   return {
     before,
     after,
-    differs: setTrialEnd || storage.changes || egress.changes || setStripe,
+    differs: storage.changes || egress.changes || setStripe,
     subscriptionId: account.row.subscriptionId!,
-    currentTrialEndsAt,
     ...(account.row.trialStorageLimitBytes !== undefined
       ? { currentStorage: account.row.trialStorageLimitBytes }
       : {}),
     ...(account.row.trialEgressLimitBytes !== undefined
       ? { currentEgress: account.row.trialEgressLimitBytes }
       : {}),
-    setTrialEnd,
     setStorage: storage.action === 'set',
     setEgress: egress.action === 'set',
     clearStorage: storage.action === 'clear',

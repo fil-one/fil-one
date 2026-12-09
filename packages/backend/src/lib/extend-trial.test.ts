@@ -193,26 +193,24 @@ describe('extendTrial', () => {
     ]);
   });
 
-  it('stores the user-facing trial end on the billing row, not the grace-extended Stripe date', async () => {
+  // The subscription webhook writes trialEndsAt from Stripe's trial_end, and may
+  // land before this transaction commits; a lock on the old date would refuse
+  // an extension Stripe already applied.
+  it('leaves the trial end on the billing row to the Stripe webhook', async () => {
     await extendTrial(request(), deps());
 
-    expect(billingUpdate()).toMatchObject({
+    expect(billingUpdate()).toStrictEqual({
       TableName: 'BillingTable',
       Key: { pk: { S: `ORG#${ACCOUNT_ID}` }, sk: { S: 'SUBSCRIPTION' } },
+      UpdateExpression: 'SET updatedAt = :now',
+      ConditionExpression:
+        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :trialing AND subscriptionId = :subscriptionId',
       ExpressionAttributeValues: {
-        ':trialEndsAt': { S: EXTENDED_TRIAL_END },
         ':trialing': { S: 'trialing' },
         ':subscriptionId': { S: SUBSCRIPTION_ID },
-        ':currentTrialEndsAt': { S: CURRENT_TRIAL_END },
+        ':now': { S: NOW },
       },
     });
-    expect(billingUpdate()?.UpdateExpression).toContain('trialEndsAt = :trialEndsAt');
-    expect(billingUpdate()?.ConditionExpression).toContain('subscriptionStatus = :trialing');
-    expect(billingUpdate()?.ConditionExpression).toContain('subscriptionId = :subscriptionId');
-    expect(billingUpdate()?.ConditionExpression).toContain('attribute_not_exists(deletedAt)');
-    expect(billingUpdate()?.ExpressionAttributeValues?.[':trialEndsAt']?.S).not.toBe(
-      stripeTrialEndIso(EXTENDED_TRIAL_END),
-    );
   });
 
   it('repairs a Stripe trial_end that omitted the 7-day grace without moving the user-facing date', async () => {
