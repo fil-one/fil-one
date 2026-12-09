@@ -13,7 +13,7 @@ import {
 const DAY_S = 24 * 60 * 60;
 
 /** Our trial end for a Stripe trial_end: Stripe's runs on through the 7-day grace. */
-const productTrialEnd = (stripeTrialEnd: number) =>
+const getProductTrialEnd = (stripeTrialEnd: number) =>
   new Date((stripeTrialEnd - 7 * DAY_S) * 1000).toISOString();
 
 async function pollForTrialEndsAt(userId: string, expected: string) {
@@ -43,7 +43,7 @@ describe('Trial extended in Stripe (customer.subscription.updated)', () => {
       metadata: { userId, orgId: testOrgId(userId) },
     });
     subId = sub.id;
-    await pollForTrialEndsAt(userId, productTrialEnd(stripeTrialEnd));
+    await pollForTrialEndsAt(userId, getProductTrialEnd(stripeTrialEnd));
   }, 120_000);
 
   afterEach(async () => {
@@ -58,10 +58,10 @@ describe('Trial extended in Stripe (customer.subscription.updated)', () => {
       proration_behavior: 'none',
     });
 
-    const row = await pollForTrialEndsAt(userId, productTrialEnd(extended));
+    const row = await pollForTrialEndsAt(userId, getProductTrialEnd(extended));
     expect(row).toMatchObject({
       subscriptionStatus: { S: 'trialing' },
-      trialEndsAt: { S: productTrialEnd(extended) },
+      trialEndsAt: { S: getProductTrialEnd(extended) },
     });
   });
 
@@ -79,10 +79,10 @@ describe('Trial extended in Stripe (customer.subscription.updated)', () => {
       proration_behavior: 'none',
     });
 
-    const row = await pollForTrialEndsAt(userId, productTrialEnd(extended));
+    const row = await pollForTrialEndsAt(userId, getProductTrialEnd(extended));
     expect(row).toMatchObject({
       subscriptionStatus: { S: 'trialing' },
-      trialEndsAt: { S: productTrialEnd(extended) },
+      trialEndsAt: { S: getProductTrialEnd(extended) },
     });
     expect(row).not.toHaveProperty('gracePeriodEndsAt');
   });
