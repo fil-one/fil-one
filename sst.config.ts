@@ -105,6 +105,19 @@ export default $config({
     // six-digit space offline.
     const deletionCodeHmacKey = new sst.Secret('DeletionCodeHmacKey');
     const sendGridApiKey = isStaging || isProduction ? new sst.Secret('SendGridApiKey') : undefined;
+    // The website forms write leads to Attio. Like SendGrid, only staging and
+    // production have a key, so a developer's or a PR's stack adds no test
+    // people to the CRM (lib/attio-client.ts).
+    const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // Turnstile proves a website form was filled in by a person. Every stage but
+    // production defaults to Cloudflare's published testing secret, which
+    // passes any token, so preview deploys of filone.com and local stacks need
+    // no widget set up for their hostnames. lib/turnstile.ts refuses that
+    // secret's answers on production.
+    const turnstileSecretKey = new sst.Secret(
+      'TurnstileSecretKey',
+      isProduction ? undefined : '1x0000000000000000000000000000000AA',
+    );
     const AWS_CACHING_DISABLED_POLICY = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 
     // ── Global Function settings ────────────────────────────
@@ -1602,6 +1615,16 @@ export default $config({
         },
         permissions: [
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
+        ],
+      },
+      // Turnstile, up to four Attio calls and SendGrid run one after another,
+      // each limited to five seconds.
+      'join-encryption-beta-waitlist': {
+        timeout: '30 seconds',
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
         ],
       },
       'stripe-webhook': {

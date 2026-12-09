@@ -1,0 +1,170 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sstResourceMock } from '../test/sst-resource-mock.ts';
+
+vi.mock('sst', () => sstResourceMock({ AttioApiKey: { value: 'any-attio-key' } }));
+
+const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
+vi.stubGlobal('fetch', mockFetch);
+
+import {
+  AttioRequestError,
+  addListEntry,
+  assertPerson,
+  hasListEntry,
+  splitName,
+} from './attio-client.ts';
+
+function answer(body: unknown, status = 200): void {
+  mockFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }));
+}
+
+function sentRequest(): { url: string; method: string | undefined; body: unknown } {
+  const [url, init] = mockFetch.mock.calls[0]!;
+  return { url, method: init?.method, body: JSON.parse(init!.body as string) };
+}
+
+describe('splitName', () => {
+  it.each([
+    ['Ada', { firstName: 'Ada', lastName: '' }],
+    ['Ada Lovelace', { firstName: 'Ada', lastName: 'Lovelace' }],
+    ['  Ada   King  Lovelace ', { firstName: 'Ada', lastName: 'King Lovelace' }],
+  ])('splits %j into a first name and the rest', (name, expected) => {
+    expect(splitName(name)).toStrictEqual(expected);
+  });
+});
+
+describe('assertPerson', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('upserts the person by email address and returns their record id', async () => {
+    answer({ data: { id: { record_id: 'any-record' } } });
+
+    const recordId = await assertPerson({
+      email: 'any@example.com',
+      name: 'Ada Lovelace',
+      attributes: {},
+    });
+
+    expect(recordId).toBe('any-record');
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/objects/people/records?matching_attribute=email_addresses',
+      method: 'PUT',
+      body: {
+        data: {
+          values: {
+            email_addresses: [{ email_address: 'any@example.com' }],
+            name: [{ first_name: 'Ada', last_name: 'Lovelace', full_name: 'Ada Lovelace' }],
+          },
+        },
+      },
+    });
+  });
+
+  it('writes each given attribute under its Attio slug and leaves out the absent ones', async () => {
+    answer({ data: { id: { record_id: 'any-record' } } });
+
+    await assertPerson({
+      email: 'any@example.com',
+      name: 'any-name',
+      attributes: { landingPage: 'https://filone.com/any-page', referrer: undefined },
+    });
+
+    const { values } = (sentRequest().body as { data: { values: Record<string, unknown> } }).data;
+    expect(values).toMatchObject({ landing_page: 'https://filone.com/any-page' });
+    expect(values).not.toHaveProperty('referrer');
+  });
+
+  it('sends the key as a bearer token', async () => {
+    answer({ data: { id: { record_id: 'any-record' } } });
+
+    await assertPerson({ email: 'any@example.com', name: 'any-name', attributes: {} });
+
+    expect(mockFetch.mock.calls[0]![1]!.headers).toMatchObject({
+      Authorization: 'Bearer any-attio-key',
+    });
+  });
+
+  it("throws Attio's status and message when Attio refuses the write", async () => {
+    mockFetch.mockResolvedValue(new Response('{"message":"Unknown attribute"}', { status: 400 }));
+
+    await expect(
+      assertPerson({ email: 'any@example.com', name: 'any-name', attributes: {} }),
+    ).rejects.toMatchObject({
+      name: 'AttioRequestError',
+      operation: 'assert person',
+      status: 400,
+      detail: '{"message":"Unknown attribute"}',
+    });
+  });
+
+  it('throws without a status when Attio never answers', async () => {
+    mockFetch.mockRejectedValue(new Error('any network error'));
+
+    const error = await assertPerson({
+      email: 'any@example.com',
+      name: 'any-name',
+      attributes: {},
+    }).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AttioRequestError);
+    expect(error).toMatchObject({ status: undefined });
+  });
+});
+
+describe('hasListEntry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('asks the list for entries whose parent is the person', async () => {
+    answer({ data: [] });
+
+    await hasListEntry('any-list', 'any-record');
+
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/lists/any-list/entries/query',
+      method: 'POST',
+      body: {
+        filter: {
+          path: [
+            ['any-list', 'parent_record'],
+            ['people', 'record_id'],
+          ],
+          constraints: { value: 'any-record' },
+        },
+        limit: 1,
+      },
+    });
+  });
+
+  it.each([
+    [true, 'finds an entry', [{ id: { entry_id: 'any-entry' } }]],
+    [false, 'finds none', []],
+  ])('returns %s when the query %s', async (expected, _case, entries) => {
+    answer({ data: entries });
+
+    await expect(hasListEntry('any-list', 'any-record')).resolves.toBe(expected);
+  });
+});
+
+describe('addListEntry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('asserts an entry on the list with the person as its parent', async () => {
+    answer({ data: {} });
+
+    await addListEntry('any-list', 'any-record');
+
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/lists/any-list/entries',
+      method: 'PUT',
+      body: {
+        data: { parent_record_id: 'any-record', parent_object: 'people', entry_values: {} },
+      },
+    });
+  });
+});

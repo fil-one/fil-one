@@ -167,6 +167,12 @@ const OPEN_ROUTE_ANSWERS: Record<string, (result: APIGatewayProxyStructuredResul
   'mcp-get': (result) => {
     expect(result).toMatchObject({ statusCode: 405, headers: { Allow: 'POST' } });
   },
+  // A website form: no session by design. An empty body is refused before
+  // Turnstile, Attio or SendGrid is reached.
+  'join-encryption-beta-waitlist': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('Invalid JSON body.');
+  },
   // The signature is the webhook's whole authentication, and a body arriving
   // without one is refused before anything is read or written.
   'stripe-webhook': (result) => {

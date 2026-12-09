@@ -699,6 +699,18 @@ const MANIFEST = [
     requires: 'billing.manage',
   },
 
+  // ── Website forms ────────────────────────────────────────────────
+  // Posted by filone.com visitors, who have no console session. filone.com
+  // proxies /api/forms/* here, so the browser sees its own origin and the API's
+  // CORS stays locked to the console. Turnstile, checked in the handler, is
+  // what stands between the route and a bot.
+  {
+    method: 'POST',
+    path: '/api/forms/encryption-beta-waitlist',
+    handler: 'join-encryption-beta-waitlist',
+    category: 'public',
+  },
+
   // ── Webhooks ─────────────────────────────────────────────────────
   { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },
 ] as const satisfies readonly RouteManifestEntry[];
