@@ -84,6 +84,7 @@ export type {
 export {
   EncryptionBetaWaitlistRequestSchema,
   FORM_CONSENT_TEXT,
+  MARKETING_OPT_IN_TEXT,
   FormSourceSchema,
 } from './api/forms.ts';
 

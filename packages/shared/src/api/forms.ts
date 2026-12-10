@@ -33,9 +33,12 @@ export const EncryptionBetaWaitlistRequestSchema = z
     email: z.email().max(254),
     name: z.string().trim().min(1).max(200),
     company: z.string().trim().max(200).optional(),
-    // The page cannot submit without the box ticked; the literal keeps a
-    // request that skipped the page from being stored without consent.
+    // Submitting the page is the consent to store and process the form
+    // (FORM_CONSENT_TEXT); the literal keeps a request that skipped the page
+    // from being stored without it.
     consent: z.literal(true),
+    // The optional "other communications" checkbox (MARKETING_OPT_IN_TEXT).
+    marketingOptIn: z.boolean(),
     turnstileToken: z.string().min(1).max(2048),
     website: z.string().max(2048).optional(),
     source: FormSourceSchema,
@@ -56,9 +59,12 @@ export interface EncryptionBetaWaitlistResponse {
 }
 
 /**
- * The consent text the waitlist page shows beside its checkbox. Stored with
+ * The consent the waitlist page states beside its submit button. Stored with
  * each signup, so the record says what the person agreed to; change it here
  * and on the page together.
  */
 export const FORM_CONSENT_TEXT =
-  'I agree that Fil One may store and process this information to contact me about the client-side encryption beta.';
+  'By clicking submit, you consent to allow Fil One to store and process the information submitted.';
+
+/** The page's optional checkbox; stored with a signup that ticks it. */
+export const MARKETING_OPT_IN_TEXT = 'I agree to receive other communications from Fil One.';

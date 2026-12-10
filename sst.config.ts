@@ -109,6 +109,12 @@ export default $config({
     // production have a key, so a developer's or a PR's stack adds no test
     // people to the CRM (lib/attio-client.ts).
     const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // The SendGrid Marketing list that marketing email goes to. A form adds a
+    // person only when they tick its opt-in box (lib/sendgrid-marketing.ts).
+    // Not a credential, but it differs per stage and exists only where
+    // SendGrid does.
+    const sendGridMarketingListId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId') : undefined;
     // Turnstile proves a website form was filled in by a person. Every stage but
     // production defaults to Cloudflare's published testing secret, which
     // passes any token, so preview deploys of filone.com and local stacks need
@@ -1617,14 +1623,16 @@ export default $config({
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
         ],
       },
-      // Turnstile, up to four Attio calls and SendGrid run one after another,
-      // each limited to five seconds.
+      // Turnstile and up to four Attio calls run one after another, then the
+      // email and the marketing-list add together, each call limited to five
+      // seconds.
       'join-encryption-beta-waitlist': {
         timeout: '30 seconds',
         extraLink: [
           turnstileSecretKey,
           ...(attioApiKey ? [attioApiKey] : []),
           ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
         ],
       },
       'stripe-webhook': {

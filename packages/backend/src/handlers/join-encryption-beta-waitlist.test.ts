@@ -11,6 +11,7 @@ const attio = vi.hoisted(() => ({
 }));
 const verifyTurnstileToken = vi.hoisted(() => vi.fn());
 const sendEncryptionBetaWaitlistEmail = vi.hoisted(() => vi.fn());
+const addMarketingContact = vi.hoisted(() => vi.fn());
 
 vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
   // The real stage check, so the tests below set the stage they describe.
@@ -19,6 +20,7 @@ vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
 }));
 vi.mock('../lib/turnstile.ts', () => ({ verifyTurnstileToken }));
 vi.mock('../lib/encryption-beta-waitlist-email.ts', () => ({ sendEncryptionBetaWaitlistEmail }));
+vi.mock('../lib/sendgrid-marketing.ts', () => ({ addMarketingContact }));
 
 import {
   WAITLIST_ATTIO_LIST,
@@ -36,6 +38,7 @@ function buildSubmission(
     email: 'any@example.com',
     name: 'any-name',
     consent: true,
+    marketingOptIn: false,
     turnstileToken: 'any-token',
     source: { landingPage: 'https://filone.com/any-page' },
     ...overrides,
@@ -61,6 +64,7 @@ describe('join-encryption-beta-waitlist', () => {
     attio.assertPerson.mockResolvedValue('any-record');
     attio.hasListEntry.mockResolvedValue(false);
     sendEncryptionBetaWaitlistEmail.mockResolvedValue({ sent: true });
+    addMarketingContact.mockResolvedValue({ added: true });
   });
 
   afterEach(() => {
@@ -166,6 +170,74 @@ describe('join-encryption-beta-waitlist', () => {
         }),
       }),
     );
+  });
+
+  it('records the opt-in time and text when the visitor ticks the communications box', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-09T12:00:00.000Z'), toFake: ['Date'] });
+    try {
+      await submit(buildSubmission({ marketingOptIn: true }));
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(attio.assertPerson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attributes: expect.objectContaining({ marketingOptInAt: '2026-12-09T12:00:00.000Z' }),
+      }),
+    );
+    expect(attio.addPersonNote).toHaveBeenCalledWith(
+      'any-record',
+      expect.any(String),
+      expect.stringContaining(
+        'Opted in 2026-12-09T12:00:00.000Z: "I agree to receive other communications from Fil One."',
+      ),
+    );
+  });
+
+  it('leaves an earlier opt-in alone when the visitor leaves the communications box unticked', async () => {
+    await submit(buildSubmission({ marketingOptIn: false }));
+
+    expect(attio.assertPerson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attributes: expect.objectContaining({ marketingOptInAt: undefined }),
+      }),
+    );
+    expect(attio.addPersonNote).toHaveBeenCalledWith(
+      'any-record',
+      expect.any(String),
+      expect.not.stringContaining('Opted in'),
+    );
+  });
+
+  it('adds a visitor who ticks the communications box to the marketing list', async () => {
+    await submit(
+      buildSubmission({ email: 'ada@example.com', name: 'Ada Lovelace', marketingOptIn: true }),
+    );
+
+    expect(addMarketingContact).toHaveBeenCalledWith({
+      email: 'ada@example.com',
+      name: 'Ada Lovelace',
+    });
+  });
+
+  it('keeps a visitor who leaves the communications box unticked off the marketing list', async () => {
+    await submit(buildSubmission({ marketingOptIn: false }));
+
+    expect(addMarketingContact).not.toHaveBeenCalled();
+  });
+
+  it('adds a repeat signup that now ticks the communications box to the marketing list', async () => {
+    attio.hasListEntry.mockResolvedValue(true);
+
+    await submit(buildSubmission({ marketingOptIn: true }));
+
+    expect(addMarketingContact).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a filled honeypot off the marketing list', async () => {
+    await submit(buildSubmission({ website: 'https://any.example', marketingOptIn: true }));
+
+    expect(addMarketingContact).not.toHaveBeenCalled();
   });
 
   it('answers a repeat signup the same way, without a second entry or email', async () => {

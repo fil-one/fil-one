@@ -23,6 +23,7 @@ const REQUEST_TIMEOUT_MS = 5_000;
  */
 export const ATTIO_PERSON_ATTRIBUTES = {
   consentAt: 'form_consent_at',
+  marketingOptInAt: 'marketing_opt_in_at',
   landingPage: 'landing_page',
   referrer: 'referrer',
   utmSource: 'utm_source',

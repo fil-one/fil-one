@@ -1,7 +1,11 @@
 import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { EncryptionBetaWaitlistRequestSchema, FORM_CONSENT_TEXT } from '@filone/shared';
+import {
+  EncryptionBetaWaitlistRequestSchema,
+  FORM_CONSENT_TEXT,
+  MARKETING_OPT_IN_TEXT,
+} from '@filone/shared';
 import type {
   EncryptionBetaWaitlistResponse,
   EncryptionBetaWaitlistSubmission,
@@ -16,6 +20,7 @@ import {
 } from '../lib/attio-client.ts';
 import { sendEncryptionBetaWaitlistEmail } from '../lib/encryption-beta-waitlist-email.ts';
 import { ResponseBuilder } from '../lib/response-builder.ts';
+import { addMarketingContact } from '../lib/sendgrid-marketing.ts';
 import { verifyTurnstileToken } from '../lib/turnstile.ts';
 import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
@@ -31,7 +36,9 @@ export const WAITLIST_TURNSTILE_ACTION = 'encryption-beta-waitlist';
 /**
  * Adds a filone.com visitor to the client-side encryption beta waitlist: the
  * person and their entry on the waitlist go to Attio, and a first signup gets a
- * confirmation email.
+ * confirmation email. A visitor who ticks the communications box is also added
+ * to the SendGrid Marketing list; nobody else is, so marketing email reaches
+ * only people who opted in.
  *
  * No session: the caller is a website visitor. Turnstile and the honeypot are
  * checked before anything is written.
@@ -83,11 +90,17 @@ export async function baseHandler(
     return errorResponse(502, "We couldn't save your signup. Try again in a minute.");
   }
 
-  if (isFirstSignup) {
-    // The signup is saved, so a failed send does not fail the request: the
-    // person is on the list either way. The mailer has logged why.
-    await sendEncryptionBetaWaitlistEmail({ to: submission.email, name: submission.name });
-  }
+  // The signup is saved, so neither step below fails the request; each logs
+  // its own failure. They run together to stay inside the route's timeout.
+  // The opt-in is added on a repeat signup too: it may be new this time.
+  await Promise.all([
+    isFirstSignup
+      ? sendEncryptionBetaWaitlistEmail({ to: submission.email, name: submission.name })
+      : undefined,
+    submission.marketingOptIn
+      ? addMarketingContact({ email: submission.email, name: submission.name })
+      : undefined,
+  ]);
   return joinedResponse();
 }
 
@@ -112,6 +125,9 @@ async function recordSignup(
     name: submission.name,
     attributes: {
       consentAt: now.toISOString(),
+      // Only a tick is written: an unticked box on this form must not clear an
+      // opt-in the person gave on another one.
+      marketingOptInAt: submission.marketingOptIn ? now.toISOString() : undefined,
       landingPage: source.landingPage,
       referrer: source.referrer,
       utmSource: source.utmSource,
@@ -133,6 +149,9 @@ async function recordSignup(
       ...(submission.company ? [`Company: ${submission.company}`] : []),
       `Signed up from: ${source.landingPage}`,
       `Consent given ${now.toISOString()}: "${FORM_CONSENT_TEXT}"`,
+      ...(submission.marketingOptIn
+        ? [`Opted in ${now.toISOString()}: "${MARKETING_OPT_IN_TEXT}"`]
+        : []),
     ].join('\n\n'),
   );
   return true;
