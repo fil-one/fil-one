@@ -713,6 +713,13 @@ const MANIFEST = [
 
   // ── Webhooks ─────────────────────────────────────────────────────
   { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },
+  // Marketing unsubscribes and resubscribes made in SendGrid, recorded in Attio.
+  {
+    method: 'POST',
+    path: '/api/sendgrid/webhook',
+    handler: 'sendgrid-webhook',
+    category: 'webhook',
+  },
 ] as const satisfies readonly RouteManifestEntry[];
 
 /**

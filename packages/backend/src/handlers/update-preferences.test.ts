@@ -8,13 +8,17 @@ import { sstResourceMock } from '../test/sst-resource-mock.ts';
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockUpdateSubscriptionStatus = vi.fn();
-vi.mock('../lib/hubspot-client.ts', () => ({
-  HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID: 2233676376,
-  updateSubscriptionStatus: (...args: unknown[]) => mockUpdateSubscriptionStatus(...args),
+const mockSubscribeToMarketing = vi.fn();
+const mockUnsubscribeFromMarketing = vi.fn();
+vi.mock('../lib/sendgrid-marketing.ts', () => ({
+  subscribeToMarketing: (...args: unknown[]) => mockSubscribeToMarketing(...args),
+  unsubscribeFromMarketing: (...args: unknown[]) => mockUnsubscribeFromMarketing(...args),
 }));
 
-const MARKETING_SUBSCRIPTION_ID = 2233676376;
+const mockRecordMarketingConsent = vi.fn();
+vi.mock('../lib/marketing-consent.ts', () => ({
+  recordMarketingConsent: (...args: unknown[]) => mockRecordMarketingConsent(...args),
+}));
 
 vi.mock('sst', () => sstResourceMock());
 
@@ -79,7 +83,10 @@ describe('PATCH /api/me/preferences handler', () => {
       userId: MOCK_USER_ID,
       role: OrgRole.Owner,
     });
-    mockUpdateSubscriptionStatus.mockResolvedValue(undefined);
+    mockSubscribeToMarketing.mockResolvedValue(undefined);
+    mockUnsubscribeFromMarketing.mockResolvedValue(undefined);
+    mockRecordMarketingConsent.mockResolvedValue(undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     mockJwtVerify.mockResolvedValue({
       payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
@@ -114,7 +121,7 @@ describe('PATCH /api/me/preferences handler', () => {
       });
   });
 
-  it('syncs opt-out to HubSpot and returns the new preference', async () => {
+  it('suppresses the address in SendGrid and records the opt-out in Attio', async () => {
     const result = await handler(
       preferencesEvent({ marketingEmailsOptedIn: false }),
       buildContext(),
@@ -124,15 +131,16 @@ describe('PATCH /api/me/preferences handler', () => {
       statusCode: 200,
       body: JSON.stringify({ marketingEmailsOptedIn: false }),
     });
-
-    expect(mockUpdateSubscriptionStatus).toHaveBeenCalledWith(
-      MOCK_EMAIL,
-      MARKETING_SUBSCRIPTION_ID,
-      false,
-    );
+    expect(mockUnsubscribeFromMarketing).toHaveBeenCalledWith([MOCK_EMAIL]);
+    expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
+    expect(mockRecordMarketingConsent).toHaveBeenCalledWith({
+      email: MOCK_EMAIL,
+      optedIn: false,
+      at: expect.any(Date),
+    });
   });
 
-  it('syncs opt-in to HubSpot and returns the new preference', async () => {
+  it('subscribes the address in SendGrid and records the opt-in in Attio', async () => {
     const result = await handler(
       preferencesEvent({ marketingEmailsOptedIn: true }),
       buildContext(),
@@ -142,16 +150,17 @@ describe('PATCH /api/me/preferences handler', () => {
       statusCode: 200,
       body: JSON.stringify({ marketingEmailsOptedIn: true }),
     });
-
-    expect(mockUpdateSubscriptionStatus).toHaveBeenCalledWith(
-      MOCK_EMAIL,
-      MARKETING_SUBSCRIPTION_ID,
-      true,
-    );
+    expect(mockSubscribeToMarketing).toHaveBeenCalledWith({ email: MOCK_EMAIL });
+    expect(mockUnsubscribeFromMarketing).not.toHaveBeenCalled();
+    expect(mockRecordMarketingConsent).toHaveBeenCalledWith({
+      email: MOCK_EMAIL,
+      optedIn: true,
+      at: expect.any(Date),
+    });
   });
 
-  it('returns 5xx when HubSpot sync fails', async () => {
-    mockUpdateSubscriptionStatus.mockRejectedValue(new Error('HubSpot API down'));
+  it('returns 500 and records nothing when SendGrid refuses the change', async () => {
+    mockUnsubscribeFromMarketing.mockRejectedValue(new Error('any SendGrid failure'));
 
     const result = await handler(
       preferencesEvent({ marketingEmailsOptedIn: false }),
@@ -159,6 +168,21 @@ describe('PATCH /api/me/preferences handler', () => {
     );
 
     expect(result).toMatchObject({ statusCode: 500 });
+    expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
+  });
+
+  it('returns the new preference when only the Attio record fails', async () => {
+    mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
+
+    const result = await handler(
+      preferencesEvent({ marketingEmailsOptedIn: true }),
+      buildContext(),
+    );
+
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: JSON.stringify({ marketingEmailsOptedIn: true }),
+    });
   });
 
   it('returns 400 when the authenticated user has no email', async () => {
@@ -183,7 +207,7 @@ describe('PATCH /api/me/preferences handler', () => {
     const result = await handler(event, buildContext());
 
     expect(result).toMatchObject({ statusCode: 400 });
-    expect(mockUpdateSubscriptionStatus).not.toHaveBeenCalled();
+    expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
   });
 
   it('returns 400 for invalid JSON body', async () => {

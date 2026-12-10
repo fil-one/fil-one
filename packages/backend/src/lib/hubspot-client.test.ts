@@ -17,9 +17,9 @@ import {
   HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
   HUBSPOT_WEBHOOK_RETRY,
   getContactSubscriptionStatus,
-  getMarketingPreference,
+  getMarketingSubscriptionStatus,
+  listContactEmails,
   upsertContactSubscriptionStatus,
-  updateSubscriptionStatus,
 } from './hubspot-client.ts';
 import { HubSpotLifecycleStatus } from './hubspot-lifecycle-status.ts';
 
@@ -29,87 +29,12 @@ import { HubSpotLifecycleStatus } from './hubspot-lifecycle-status.ts';
 
 const STATUSES_BASE = 'https://api.hubapi.com/communication-preferences/2026-03/statuses/';
 
-function ok(status = 200) {
-  return new Response('{}', { status, headers: { 'Content-Type': 'application/json' } });
-}
-
 function fail(status: number, body = 'boom') {
   return new Response(body, { status });
 }
 
 // ---------------------------------------------------------------------------
-// updateSubscriptionStatus
-// ---------------------------------------------------------------------------
-
-const MARKETING_ID = HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID;
-
-describe('updateSubscriptionStatus', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('posts SUBSCRIBED on opt-in', async () => {
-    mockFetch.mockResolvedValueOnce(ok(200));
-
-    await updateSubscriptionStatus('user@example.com', MARKETING_ID, true);
-
-    expect(mockFetch.mock.calls).toHaveLength(1);
-    const [statusCall] = mockFetch.mock.calls;
-
-    expect(statusCall[0]).toBe(`${STATUSES_BASE}user%40example.com?channel=EMAIL`);
-    expect(statusCall[1]).toMatchObject({
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer test-service-key',
-        'Content-Type': 'application/json',
-      },
-    });
-    expect(JSON.parse(statusCall[1]!.body as string)).toEqual({
-      subscriptionId: MARKETING_ID,
-      statusState: 'SUBSCRIBED',
-      channel: 'EMAIL',
-      legalBasis: 'CONSENT_WITH_NOTICE',
-      legalBasisExplanation: 'User toggled marketing email preference in account settings',
-    });
-  });
-
-  it('sends UNSUBSCRIBED on opt-out', async () => {
-    mockFetch.mockResolvedValueOnce(ok(200));
-
-    await updateSubscriptionStatus('user@example.com', MARKETING_ID, false);
-
-    const [statusCall] = mockFetch.mock.calls;
-    expect(JSON.parse(statusCall[1]!.body as string).statusState).toBe('UNSUBSCRIBED');
-  });
-
-  it('throws with "subscribe" wording when status update fails on opt-in', async () => {
-    mockFetch.mockResolvedValueOnce(fail(403, 'scope missing'));
-
-    await expect(updateSubscriptionStatus('user@example.com', MARKETING_ID, true)).rejects.toThrow(
-      /HubSpot subscribe failed \(403\): scope missing/,
-    );
-  });
-
-  it('throws with "unsubscribe" wording when status update fails on opt-out', async () => {
-    mockFetch.mockResolvedValueOnce(fail(400, 'bad'));
-
-    await expect(updateSubscriptionStatus('user@example.com', MARKETING_ID, false)).rejects.toThrow(
-      /HubSpot unsubscribe failed \(400\): bad/,
-    );
-  });
-
-  it('URL-encodes special characters in the email path segment', async () => {
-    mockFetch.mockResolvedValueOnce(ok(200));
-
-    await updateSubscriptionStatus('user+tag@example.com', MARKETING_ID, true);
-
-    const [statusCall] = mockFetch.mock.calls;
-    expect(statusCall[0]).toBe(`${STATUSES_BASE}user%2Btag%40example.com?channel=EMAIL`);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// getMarketingPreference
+// getMarketingSubscriptionStatus
 // ---------------------------------------------------------------------------
 
 function jsonResponse(body: unknown, status = 200) {
@@ -119,61 +44,91 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-describe('getMarketingPreference', () => {
+describe('getMarketingSubscriptionStatus', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    mockFetch.mockReset();
   });
 
-  it('returns true when the marketing subscription is SUBSCRIBED', async () => {
+  it('returns the marketing subscription status and when it changed', async () => {
     mockFetch.mockResolvedValueOnce(
       jsonResponse({
-        subscriptionStatuses: [
-          { id: 2233676376, status: 'SUBSCRIBED' },
-          { id: 9999, status: 'UNSUBSCRIBED' },
+        results: [
+          { subscriptionId: 9999, status: 'SUBSCRIBED', timestamp: '2026-01-01T00:00:00Z' },
+          {
+            subscriptionId: HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
+            status: 'UNSUBSCRIBED',
+            timestamp: '2026-02-01T00:00:00Z',
+          },
         ],
       }),
     );
 
-    await expect(getMarketingPreference('user@example.com')).resolves.toBe(true);
+    await expect(getMarketingSubscriptionStatus('user+tag@example.com')).resolves.toStrictEqual({
+      status: 'UNSUBSCRIBED',
+      timestamp: '2026-02-01T00:00:00Z',
+    });
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(
+      `${STATUSES_BASE}user%2Btag%40example.com?channel=EMAIL`,
+    );
+  });
 
-    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${STATUSES_BASE}user%40example.com?channel=EMAIL`);
-    expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({
-      headers: { Authorization: 'Bearer test-service-key' },
+  it('returns undefined when only other subscription types have a status', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ results: [{ subscriptionId: 9999, status: 'SUBSCRIBED' }] }),
+    );
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).resolves.toBeUndefined();
+  });
+
+  it('returns undefined when HubSpot has no such contact', async () => {
+    mockFetch.mockResolvedValueOnce(fail(404));
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).resolves.toBeUndefined();
+  });
+
+  it("throws HubSpot's status and message when HubSpot refuses the read", async () => {
+    mockFetch.mockResolvedValueOnce(fail(403, 'scope missing'));
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).rejects.toMatchObject({
+      name: 'HubSpotApiError',
+      status: 403,
+      responseBody: 'scope missing',
     });
   });
+});
 
-  it('returns false when the marketing subscription is UNSUBSCRIBED', async () => {
-    mockFetch.mockResolvedValueOnce(
-      jsonResponse({
-        subscriptionStatuses: [{ id: 2233676376, status: 'UNSUBSCRIBED' }],
-      }),
-    );
+// ---------------------------------------------------------------------------
+// listContactEmails
+// ---------------------------------------------------------------------------
 
-    await expect(getMarketingPreference('user@example.com')).resolves.toBe(false);
+describe('listContactEmails', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
   });
 
-  it('returns false when the marketing subscription record is missing', async () => {
-    mockFetch.mockResolvedValueOnce(
-      jsonResponse({
-        subscriptionStatuses: [{ id: 9999, status: 'SUBSCRIBED' }],
-      }),
-    );
+  it('yields each page of addresses, following the paging cursor, and skips contacts without one', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [
+            { properties: { email: 'first@example.com' } },
+            { properties: { email: null } },
+          ],
+          paging: { next: { after: 'any-cursor' } },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ results: [{ properties: { email: 'last@example.com' } }] }),
+      );
 
-    await expect(getMarketingPreference('user@example.com')).resolves.toBe(false);
-  });
+    const pages: string[][] = [];
+    for await (const page of listContactEmails()) pages.push(page);
 
-  it('returns false on HTTP 404 (no contact / no preference record)', async () => {
-    mockFetch.mockResolvedValueOnce(fail(404, 'not found'));
-
-    await expect(getMarketingPreference('user@example.com')).resolves.toBe(false);
-  });
-
-  it('throws on non-404 non-2xx responses', async () => {
-    mockFetch.mockResolvedValueOnce(fail(500, 'boom'));
-
-    await expect(getMarketingPreference('user@example.com')).rejects.toThrow(
-      /HubSpot get preferences failed \(500\): boom/,
-    );
+    expect(pages).toStrictEqual([['first@example.com'], ['last@example.com']]);
+    expect(mockFetch.mock.calls.map(([url]) => url)).toStrictEqual([
+      'https://api.hubapi.com/crm/v3/objects/contacts?limit=100&properties=email',
+      'https://api.hubapi.com/crm/v3/objects/contacts?limit=100&properties=email&after=any-cursor',
+    ]);
   });
 });
 

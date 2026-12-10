@@ -24,6 +24,8 @@ const REQUEST_TIMEOUT_MS = 5_000;
 export const ATTIO_PERSON_ATTRIBUTES = {
   consentAt: 'form_consent_at',
   marketingOptInAt: 'marketing_opt_in_at',
+  /** When the person last turned marketing email off (sc-1272). */
+  marketingOptOutAt: 'marketing_opt_out_at',
   landingPage: 'landing_page',
   referrer: 'referrer',
   utmSource: 'utm_source',
@@ -62,7 +64,8 @@ export class AttioRequestError extends Error {
 
 export interface PersonFields {
   email: string;
-  name: string;
+  /** Written only when present, so a caller that has no name keeps Attio's. */
+  name?: string;
   /** Written only when present, so a form that lacks one leaves Attio's value alone. */
   attributes: Partial<Record<AttioPersonAttribute, string | undefined>>;
 }
@@ -72,11 +75,13 @@ export interface PersonFields {
  * Returns their record id.
  */
 export async function assertPerson(fields: PersonFields): Promise<string> {
-  const { firstName, lastName } = splitName(fields.name);
   const values: Record<string, unknown> = {
     email_addresses: [{ email_address: fields.email }],
-    name: [{ first_name: firstName, last_name: lastName, full_name: fields.name }],
   };
+  if (fields.name) {
+    const { firstName, lastName } = splitName(fields.name);
+    values.name = [{ first_name: firstName, last_name: lastName, full_name: fields.name }];
+  }
   for (const [key, value] of Object.entries(fields.attributes)) {
     if (value === undefined) continue;
     // `Object.entries` widens the key to string; `PersonFields` admits only
@@ -91,6 +96,31 @@ export async function assertPerson(fields: PersonFields): Promise<string> {
     { data: { values } },
   );
   return body.data.id.record_id;
+}
+
+export interface MarketingConsentTimes {
+  marketingOptInAt: string | undefined;
+  marketingOptOutAt: string | undefined;
+}
+
+/**
+ * When the person with this email address last opted in to and out of
+ * marketing email, as Attio records it. Both undefined when Attio has no such
+ * person.
+ */
+export async function getPersonMarketingConsent(email: string): Promise<MarketingConsentTimes> {
+  const body = await request<{ data: { values: Record<string, Array<{ value?: string }>> }[] }>(
+    'find person',
+    'POST',
+    '/v2/objects/people/records/query',
+    { filter: { email_addresses: email }, limit: 1 },
+  );
+  const values = body.data[0]?.values ?? {};
+  // A timestamp attribute holds its current value as the first of its values.
+  return {
+    marketingOptInAt: values[ATTIO_PERSON_ATTRIBUTES.marketingOptInAt]?.[0]?.value,
+    marketingOptOutAt: values[ATTIO_PERSON_ATTRIBUTES.marketingOptOutAt]?.[0]?.value,
+  };
 }
 
 /** Whether the person already has an entry on `list` (a list slug or id). */
