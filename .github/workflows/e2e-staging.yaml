@@ -2,7 +2,9 @@ name: 'E2E Tests [staging]'
 
 on:
   schedule:
-    - cron: '30 7 * * *'
+    # Done before 07:35 UTC: a daily worker makes Aurora's staging backoffice
+    # answer 403 and 504 from about 07:35 to 07:50 UTC.
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       base_url:
