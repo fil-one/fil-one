@@ -20,6 +20,9 @@ import {
   getConnectionSnippets,
 } from '../lib/connection-snippets.js';
 
+/** The docs guide to setting up a scoped key and a profile for an agent. */
+const AI_AGENTS_GUIDE_URL = `${DOCS_URL}/sdk/ai-agents`;
+
 const CLIENTS: { id: ConnectionClient; label: string }[] = [
   { id: 'cli', label: 'AWS CLI' },
   { id: 'python', label: 'Python' },
@@ -48,15 +51,7 @@ export function ConnectionDetailsTab() {
           <Heading tag="h3" size="sm">
             Connect
           </Heading>
-          <a
-            href={DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 transition-colors hover:text-brand-700 hover:underline"
-          >
-            View docs
-            <ArrowUpRightIcon size={12} weight="bold" />
-          </a>
+          <DocsLink href={DOCS_URL}>View docs</DocsLink>
         </div>
         <BucketPrerequisite region={region} />
         <Card padding="none" className="overflow-hidden">
@@ -86,9 +81,12 @@ export function ConnectionDetailsTab() {
       </section>
 
       <section>
-        <Heading tag="h3" size="sm" className="mb-3">
-          Use with an AI agent
-        </Heading>
+        <div className="mb-3 flex items-center justify-between">
+          <Heading tag="h3" size="sm">
+            Use with an AI agent
+          </Heading>
+          <DocsLink href={AI_AGENTS_GUIDE_URL}>View guide</DocsLink>
+        </div>
         <p className="mb-3 text-sm text-(--color-paragraph-text)">
           Give a coding agent what it needs to work with Fil One, without handing it your keys.
         </p>
@@ -239,6 +237,21 @@ function AgentSteps({ setup, instructions }: { setup: string; instructions: stri
         <CodeBlock minimal wrap language="markdown" code={instructions} />
       </Step>
     </>
+  );
+}
+
+/** A section header's link out to the docs, opened in a new tab. */
+function DocsLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 transition-colors hover:text-brand-700 hover:underline"
+    >
+      {children}
+      <ArrowUpRightIcon size={12} weight="bold" />
+    </a>
   );
 }
 
