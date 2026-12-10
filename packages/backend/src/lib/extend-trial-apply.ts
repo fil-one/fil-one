@@ -22,10 +22,8 @@ export interface TrialApplyPlan {
   before: TrialLimitSnapshot;
   after: TrialLimitSnapshot;
   subscriptionId: string;
-  currentTrialEndsAt: string;
   currentStorage?: number;
   currentEgress?: number;
-  setTrialEnd: boolean;
   setStorage: boolean;
   setEgress: boolean;
   clearStorage: boolean;
@@ -36,8 +34,9 @@ export interface TrialApplyPlan {
 }
 
 /**
- * Update Stripe when the trial end moves forward, then commit the billing row
- * and the audit row in one transaction. The transaction also requires the
+ * Update Stripe when the trial end moves forward, then commit the cap changes
+ * and the audit row in one transaction. The billing row's trialEndsAt is the
+ * Stripe webhook's to write, from the trial_end set here. The transaction also requires the
  * profile to still exist and not be deleting. A failed condition rolls the
  * billing write and the audit back together.
  */
@@ -107,15 +106,10 @@ function billingWrite(
   const values: Record<string, AttributeValue> = {
     ':trialing': { S: SubscriptionStatus.Trialing },
     ':subscriptionId': { S: plan.subscriptionId },
-    ':currentTrialEndsAt': { S: plan.currentTrialEndsAt },
     ':now': { S: (deps.now?.() ?? new Date()).toISOString() },
   };
   const sets = ['updatedAt = :now'];
   const removes: string[] = [];
-  if (plan.setTrialEnd) {
-    sets.push('trialEndsAt = :trialEndsAt');
-    values[':trialEndsAt'] = { S: plan.after.trialEndsAt };
-  }
   writeCap(sets, removes, values, {
     set: plan.setStorage,
     clear: plan.clearStorage,
@@ -137,7 +131,6 @@ function billingWrite(
     'attribute_not_exists(deletedAt)',
     'subscriptionStatus = :trialing',
     'subscriptionId = :subscriptionId',
-    'trialEndsAt = :currentTrialEndsAt',
   ];
   lockCap(conditions, values, {
     changing: plan.setStorage || plan.clearStorage,
