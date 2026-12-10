@@ -11,7 +11,9 @@ import {
   pollForBillingStatusChange,
   pollForPaymentMethod,
   getBillingRecord,
+  getHubspotSyncFields,
   testOrgId,
+  CLOCK_TIMEOUT_MS,
 } from './helpers.js';
 
 describe('Past Due Recovery (customer.subscription.updated to active)', () => {
@@ -35,7 +37,7 @@ describe('Past Due Recovery (customer.subscription.updated to active)', () => {
       paymentMethodId: decliningId,
     });
     await pollForBillingStatusChange({ userId, expectedStatus: 'past_due', fromStatus: 'active' });
-  }, 420_000);
+  }, CLOCK_TIMEOUT_MS);
 
   afterAll(async () => {
     // Deleting the clock deletes its customer and subscriptions with it.
@@ -52,7 +54,8 @@ describe('Past Due Recovery (customer.subscription.updated to active)', () => {
     await stripe.invoices.pay(invoiceId, { payment_method: paymentMethodId });
 
     await pollForBillingStatusChange({ userId, expectedStatus: 'active', fromStatus: 'past_due' });
-    expect(await getBillingRecord(userId)).toStrictEqual({
+    const row = await getBillingRecord(userId);
+    expect(row).toStrictEqual({
       pk: { S: `ORG#${testOrgId(userId)}` },
       sk: { S: 'SUBSCRIPTION' },
       orgId: { S: testOrgId(userId) },
@@ -68,6 +71,7 @@ describe('Past Due Recovery (customer.subscription.updated to active)', () => {
       paymentMethodLast4: { S: '4242' },
       paymentMethodExpYear: { N: expect.any(String) },
       paymentMethodExpMonth: { N: expect.any(String) },
+      ...getHubspotSyncFields(row),
     });
   });
 });

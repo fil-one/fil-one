@@ -1,17 +1,22 @@
 import type { S3ObjectVersion, S3Region } from '@filone/shared';
 
-import { ObjectBrowser, type EmptyBucketKeyAction } from '../components/ObjectBrowser';
+import {
+  ObjectBrowser,
+  type EmptyBucketKeyAction,
+  type ListingError,
+  type ObjectBrowserProps,
+} from '../components/ObjectBrowser';
 import { TableSkeleton, type SkeletonColumn } from '../components/Table/TableSkeleton';
+import type { FolderDeleteJobs } from '../lib/use-folder-delete-jobs.js';
 import type { useObjectActions } from '../lib/use-object-actions.js';
+import { useBucketObjectDrawer, type OpenObject } from './BucketObjectDrawer';
 
 // Mirrors ObjectBrowser's columns so the placeholder holds the same shape as the
-// table it stands in for. The Version and Status pair is versioning-only, and
-// versioning is not known until the bucket metadata lands, so the skeleton shows
-// the columns every bucket has rather than guessing at two that may not appear.
+// table it stands in for.
 const OBJECT_SKELETON_COLUMNS: SkeletonColumn[] = [
   { label: 'Name' },
   { label: 'Size' },
-  { label: 'Last Modified' },
+  { label: 'Last modified' },
   {},
 ];
 
@@ -59,12 +64,17 @@ export function ObjectsPanel({
   mayCreateKeys,
   onAddKeyOpenChange,
   onShowKeys,
+  openObject,
+  objectLockEnabled,
+  onObjectDeleted,
   ...browser
 }: {
   loading: boolean;
+  listingError?: ListingError;
   bucketName: string;
   region: S3Region;
   versions: S3ObjectVersion[];
+  folders: string[];
   versioningEnabled: boolean;
   currentPrefix: string;
   onPrefixChange: (prefix: string) => void;
@@ -78,32 +88,64 @@ export function ObjectsPanel({
   mayCreateKeys: boolean;
   onAddKeyOpenChange: (open: boolean) => void;
   onShowKeys: () => void;
-  listingTruncated: boolean;
-  totalObjectCount: number | undefined;
+  paging: ObjectBrowserProps['paging'];
+  search: string;
+  listedSearch: string;
+  onSearchChange: (search: string) => void;
+  folderDeleteJobs: FolderDeleteJobs;
+  onFoldersDeleted: () => void;
+  /** The object open in the details panel, from the URL. */
+  openObject?: OpenObject;
+  objectLockEnabled: boolean;
+  onObjectDeleted: (key: string, versionId?: string) => void;
 }) {
+  // A reload or a link with an object open shows the panel over the placeholder
+  // and a failed listing too, since the panel loads the object on its own.
+  const objectDrawer = useBucketObjectDrawer({
+    ...browser,
+    openObject,
+    objectLockEnabled,
+    onDownload: objectActions.downloadObject,
+    onDeleted: onObjectDeleted,
+  });
+
   // An empty bucket's next steps depend on its keys and the caller's permissions, so its
   // empty state waits for both and appears once, in its final form; a bucket with objects
-  // does not wait.
+  // does not wait. A failed listing is not empty, so its error does not wait either.
   const isEmptyStateUnsettled = accessKeysLoading || permissionsLoading;
-  if (loading || (browser.versions.length === 0 && isEmptyStateUnsettled)) {
-    return <TableSkeleton columns={OBJECT_SKELETON_COLUMNS} aria-label="Loading objects" />;
+  const looksEmpty =
+    browser.versions.length === 0 &&
+    browser.folders.length === 0 &&
+    browser.listedSearch === '' &&
+    !browser.listingError;
+  if (loading || (looksEmpty && isEmptyStateUnsettled)) {
+    return (
+      <>
+        <TableSkeleton columns={OBJECT_SKELETON_COLUMNS} aria-label="Loading objects" />
+        {objectDrawer.drawer}
+      </>
+    );
   }
 
   return (
-    <ObjectBrowser
-      {...browser}
-      onDownload={objectActions.downloadObject}
-      downloading={objectActions.downloading}
-      canUpload={mayUpload}
-      keyAction={getEmptyBucketKeyAction({
-        activeAccessKeyCount,
-        accessKeysFailed,
-        mayCreateKeys,
-        onAddKeyOpenChange,
-        onShowKeys,
-      })}
-      onDelete={mayDelete ? objectActions.deleteObject : undefined}
-      onBulkDelete={mayDelete ? objectActions.deleteObjects : undefined}
-    />
+    <>
+      <ObjectBrowser
+        {...browser}
+        {...objectDrawer.browserProps}
+        onDownload={objectActions.downloadObject}
+        downloading={objectActions.downloading}
+        canUpload={mayUpload}
+        keyAction={getEmptyBucketKeyAction({
+          activeAccessKeyCount,
+          accessKeysFailed,
+          mayCreateKeys,
+          onAddKeyOpenChange,
+          onShowKeys,
+        })}
+        onDelete={mayDelete ? objectActions.deleteObject : undefined}
+        onBulkDelete={mayDelete ? objectActions.deleteObjects : undefined}
+      />
+      {objectDrawer.drawer}
+    </>
   );
 }

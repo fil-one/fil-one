@@ -12,6 +12,10 @@ export {
   formatRegion,
   getRegionLabel,
   getAvailableRegions,
+  getAvailableNetworks,
+  NETWORK_ID_BY_REGION,
+  getNetworkIdForRegion,
+  getRegionsForNetwork,
   isSupportedRegion,
   supportsBucketManagement,
   getRegionAccessModel,
@@ -34,10 +38,19 @@ export {
   TRIAL_GRACE_DAYS,
   PAID_GRACE_DAYS,
   UNLIMITED,
+  getTrialCapLimits,
   getUsageLimits,
   senderAddress,
 } from './constants.ts';
-export type { AccessModel, UsageLimits, StageLike, S3RegionLike } from './constants.ts';
+export type { StorageNetwork } from './constants.ts';
+export type {
+  AccessModel,
+  TrialCapOverrides,
+  UsageLimits,
+  StageLike,
+  S3RegionLike,
+  NonEmptyArray,
+} from './constants.ts';
 export { formatBytes, formatBytesShort, bytesAxisFormatter } from './formatBytes.ts';
 export { UUID_PATTERN, isUuid } from './uuid.ts';
 export type {

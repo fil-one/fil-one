@@ -82,7 +82,7 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v6
         with:
           node-version: 24
           cache: pnpm
@@ -90,7 +90,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: arn:aws:iam::654654381893:role/filone-infra-staging-github
           aws-region: us-east-2
@@ -108,7 +108,6 @@ jobs:
           pnpm exec sst secret set AuroraBackofficeToken "$AURORA_BACKOFFICE_TOKEN" --stage "$STAGE"
           pnpm exec sst secret set FthManagementApiToken "$FTH_MANAGEMENT_API_TOKEN" --stage "$STAGE"
           pnpm exec sst secret set ForgeManagementApiToken "$FORGE_MANAGEMENT_API_TOKEN" --stage "$STAGE"
-          pnpm exec sst secret set ForgeDevManagementApiToken "$FORGE_DEV_MANAGEMENT_API_TOKEN" --stage "$STAGE"
           pnpm exec sst secret set SendGridApiKey "$SENDGRID_API_KEY" --stage "$STAGE"
           pnpm exec sst secret set GrafanaLokiAuth "$GRAFANA_LOKI_AUTH" --stage "$STAGE"
           pnpm exec sst secret set GrafanaPrometheusAuth "$GRAFANA_PROMETHEUS_AUTH" --stage "$STAGE"
@@ -130,7 +129,6 @@ jobs:
           AURORA_BACKOFFICE_TOKEN: ${{ secrets.CI_AURORA_BACKOFFICE_TOKEN }}
           FTH_MANAGEMENT_API_TOKEN: ${{ secrets.CI_FTH_MANAGEMENT_API_TOKEN }}
           FORGE_MANAGEMENT_API_TOKEN: ${{ secrets.CI_FORGE_MANAGEMENT_API_TOKEN }}
-          FORGE_DEV_MANAGEMENT_API_TOKEN: ${{ secrets.CI_FORGE_DEV_MANAGEMENT_API_TOKEN }}
           SENDGRID_API_KEY: ${{ secrets.CI_SENDGRID_API_KEY }}
           GRAFANA_LOKI_AUTH: ${{ secrets.CI_GRAFANA_LOKI_AUTH }}
           GRAFANA_PROMETHEUS_AUTH: ${{ secrets.CI_GRAFANA_PROMETHEUS_AUTH }}

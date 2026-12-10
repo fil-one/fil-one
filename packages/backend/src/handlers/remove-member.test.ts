@@ -34,10 +34,10 @@ vi.mock('jose', () => ({
 // suite has no reason to stand up.
 const mockDeleteAccessKey = vi.fn();
 vi.mock('../lib/service-orchestrator-registry.ts', () => ({
-  getOrchestratorForRegion: (region: string) => ({
-    id: region === 'us-east-1' ? 'fth' : 'aurora',
-    region,
-    isTenantReady: () => `tenant:${region}`,
+  findOrchestratorById: (id: string) => ({
+    id,
+    regions: [id === 'fth' ? 'us-east-1' : 'eu-west-1'],
+    isTenantReady: () => `tenant:${id}`,
     deleteAccessKey: (...args: unknown[]) => mockDeleteAccessKey(...args),
   }),
 }));
@@ -839,8 +839,8 @@ describe('DELETE /api/org/members/{userId} handler', () => {
 
     expect(result).toMatchObject({ statusCode: 200 });
     expect(mockDeleteAccessKey.mock.calls).toStrictEqual([
-      ['tenant:us-east-1', 'key-0'],
-      ['tenant:us-east-1', 'key-1'],
+      ['tenant:fth', 'key-0'],
+      ['tenant:fth', 'key-1'],
     ]);
     // The admin doing this is not the key holder, so the response is the only
     // place they learn which credentials the removal destroyed.
@@ -1268,21 +1268,21 @@ describe('the principal on iam regions', () => {
     ddbMock.on(GetItemCommand, { TableName: 'UserInfoTable', Key: profileKey }).resolves({});
     ddbMock
       .on(GetItemCommand, { TableName: 'UserInfoTable', Key: profileKey, ConsistentRead: true })
-      .resolves({ Item: { ...profileKey, forgeDevTenantId: { S: 'tenant-fresh' } } });
+      .resolves({ Item: { ...profileKey, forgeTenantId: { S: 'tenant-fresh' } } });
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
     await handler(removeEvent(), buildContext());
 
     expect(mockRemoveMemberPrincipal).toHaveBeenCalledWith(
       expect.objectContaining({
-        orgProfile: expect.objectContaining({ forgeDevTenantId: { S: 'tenant-fresh' } }),
+        orgProfile: expect.objectContaining({ forgeTenantId: { S: 'tenant-fresh' } }),
       }),
     );
   });
 
   it('leaves the member in the org when a region refuses to remove the principal', async () => {
     mockRemoveMemberPrincipal.mockRejectedValue(
-      new IamRegionRefusedError('remove', [S3Region.UsEast9]),
+      new IamRegionRefusedError('remove', [S3Region.EuCentral3]),
     );
     ddbMock.on(TransactWriteItemsCommand).resolves({});
 
