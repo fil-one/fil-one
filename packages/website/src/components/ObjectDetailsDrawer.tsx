@@ -1,12 +1,4 @@
-import { Fragment, useRef, useState } from 'react';
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogPanel,
-  DialogTitle,
-  Transition,
-  TransitionChild,
-} from '@headlessui/react';
+import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   ArrowsOutSimpleIcon,
@@ -15,7 +7,6 @@ import {
   FileDashedIcon,
   LinkIcon,
   TrashIcon,
-  XIcon,
 } from '@phosphor-icons/react/dist/ssr';
 
 import type { S3ObjectVersion, S3Region } from '@filone/shared';
@@ -24,6 +15,7 @@ import { Alert } from './Alert';
 import { Badge } from './Badge';
 import { Button } from './Button';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Drawer, DrawerBody, DrawerFooter, DrawerHeader } from './Drawer';
 import { IconButton } from './IconButton';
 import { EmptyStateCard } from './EmptyStateCard';
 import { ObjectFacts } from './ObjectDetailsCard';
@@ -76,17 +68,10 @@ export type ObjectDetailsDrawerProps = {
  * and the actions people open an object for. Expand opens the object page, which
  * adds what needs room (version history, the API access details).
  *
- * Built like the access key details panel, on Headless UI's `Dialog`, so focus
- * moves in when it opens, Escape and the backdrop close it, and focus goes back
- * to the row that opened it.
+ * On the shared `Drawer`, so focus moves in when it opens, Escape and the
+ * backdrop close it, and focus goes back to the row that opened it.
  */
 export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
-  // Mounted open; closing plays the slide-out, then tells the page to drop it.
-  const [open, setOpen] = useState(true);
-  const close = () => setOpen(false);
-  // Focus starts on the panel itself, not its first button: those buttons show a
-  // tooltip on focus, which would pop up on every open. Tab reaches them next.
-  const panelRef = useRef<HTMLDivElement>(null);
   // The object on screen is announced only once the user has stepped away from
   // another one: opening the panel already reads its title. A step changes the
   // URL, and the new object's props arrive a render or more after it, so the
@@ -97,52 +82,19 @@ export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
     props.siblings && trackSteps(props.siblings, () => setSteppedFromKey(props.objectKey));
   const announceObject = steppedFromKey !== undefined && steppedFromKey !== props.objectKey;
 
+  // Wider than the access key panel, so an image preview has room to read.
+  // Focus starts on the panel itself, not its first button: those buttons show
+  // a tooltip on focus, which would pop up on every open. Tab reaches them next.
   return (
-    <Transition show={open} appear as={Fragment} afterLeave={props.onClose}>
-      <Dialog
-        data-testid="object-details-drawer"
-        className="relative z-40"
-        initialFocus={panelRef}
-        onClose={close}
-        onKeyDown={(e) => handleStepKey(e, panelRef.current, siblings)}
-      >
-        <TransitionChild
-          as={Fragment}
-          enter="transition-opacity duration-200 ease-out"
-          enterFrom="opacity-0"
-          enterTo="opacity-100"
-          leave="transition-opacity duration-200 ease-in"
-          leaveFrom="opacity-100"
-          leaveTo="opacity-0"
-        >
-          <DialogBackdrop className="fixed inset-0 bg-black/40" />
-        </TransitionChild>
-        {/* Wider than the access key panel, so an image preview has room to read */}
-        <div className="fixed inset-y-0 right-0 flex w-full sm:w-120">
-          <TransitionChild
-            as={Fragment}
-            enter="transition-transform duration-200 ease-out"
-            enterFrom="translate-x-full"
-            leave="transition-transform duration-200 ease-in"
-            leaveTo="translate-x-full"
-          >
-            <DialogPanel
-              ref={panelRef}
-              tabIndex={-1}
-              data-testid="object-details-drawer-panel"
-              className="flex w-full flex-col bg-white shadow-xl outline-none"
-            >
-              <DrawerContent
-                {...props}
-                siblings={siblings}
-                announceObject={announceObject}
-                onClose={close}
-              />
-            </DialogPanel>
-          </TransitionChild>
-        </div>
-      </Dialog>
-    </Transition>
+    <Drawer
+      testId="object-details-drawer"
+      width="lg"
+      focusPanel
+      onClose={props.onClose}
+      onKeyDown={(e, panel) => handleStepKey(e, panel, siblings)}
+    >
+      <DrawerContent {...props} siblings={siblings} announceObject={announceObject} />
+    </Drawer>
   );
 }
 
@@ -171,7 +123,6 @@ function DrawerContent({
   onDownload,
   announceObject,
   onDelete,
-  onClose,
 }: ObjectDetailsDrawerProps & {
   /** Read the object out when it changes, for a screen reader user stepping. */
   announceObject: boolean;
@@ -201,84 +152,75 @@ function DrawerContent({
 
   return (
     <>
-      <DrawerHeader
+      <ObjectDrawerHeader
         bucketName={bucketName}
         objectKey={objectKey}
         isOlderVersion={Boolean(versionId)}
         pageSearch={pageSearch}
         siblings={siblings}
         announceObject={announceObject}
-        onClose={onClose}
       />
-      <div className="flex-1 overflow-y-auto">
-        <div className="flex flex-col gap-5 px-5 py-5 text-ui">
-          {isDeleteMarker ? (
-            <DeleteMarkerCard isVersion={Boolean(versionId)} />
-          ) : isGone ? (
-            <EmptyStateCard
-              icon={FileDashedIcon}
-              iconColor="grey"
-              title={versionId ? 'This version no longer exists' : 'This object no longer exists'}
-              description="It may have been deleted since the list loaded."
+      <DrawerBody>
+        {isDeleteMarker ? (
+          <DeleteMarkerCard isVersion={Boolean(versionId)} />
+        ) : isGone ? (
+          <EmptyStateCard
+            icon={FileDashedIcon}
+            iconColor="grey"
+            title={versionId ? 'This version no longer exists' : 'This object no longer exists'}
+            description="It may have been deleted since the list loaded."
+          />
+        ) : (
+          metadataQuery.isError && (
+            <Alert
+              variant="red"
+              description={metadataQuery.error.message || 'Failed to load object details'}
             />
-          ) : (
-            metadataQuery.isError && (
-              <Alert
-                variant="red"
-                description={metadataQuery.error.message || 'Failed to load object details'}
-              />
-            )
-          )}
-          {metadata && (
-            <>
-              {/* The listing has no content type, so the preview waits for the
+          )
+        )}
+        {metadata && (
+          <>
+            {/* The listing has no content type, so the preview waits for the
                   object's own details: guessing from the name alone could show
                   "No preview" for a page that has one, or fetch a binary as text */}
-              {metadataQuery.data ? (
-                <ObjectPreviewCard
-                  bucketName={bucketName}
-                  region={region}
-                  objectKey={objectKey}
-                  versionId={versionId}
-                  etag={metadata.etag}
-                  sizeBytes={metadata.sizeBytes}
-                  contentType={metadata.contentType}
-                  onDownload={onDownload}
-                />
-              ) : (
-                !metadataQuery.isError && (
-                  <ObjectPreview state="loading" kind={getPreviewKind(objectKey) ?? 'image'} />
-                )
-              )}
-              <ObjectFacts
-                metadata={metadata}
-                versionId={getShownVersionId(versionId, versioningEnabled, listed)}
-                objectLockEnabled={objectLockEnabled}
-                s3Uri={`s3://${bucketName}/${objectKey}`}
-                pending={!metadataQuery.data}
+            {metadataQuery.data ? (
+              <ObjectPreviewCard
+                bucketName={bucketName}
+                region={region}
+                objectKey={objectKey}
+                versionId={versionId}
+                etag={metadata.etag}
+                sizeBytes={metadata.sizeBytes}
+                contentType={metadata.contentType}
+                onDownload={onDownload}
               />
-            </>
-          )}
-        </div>
-      </div>
-      {/* Pinned under the scrolling body, so Download stays in reach however far
-          down the facts the user is, and within thumb reach on a phone. Left
-          out when there is no content: nothing is left to download, share or delete. */}
+            ) : (
+              !metadataQuery.isError && (
+                <ObjectPreview state="loading" kind={getPreviewKind(objectKey) ?? 'image'} />
+              )
+            )}
+            <ObjectFacts
+              metadata={metadata}
+              versionId={getShownVersionId(versionId, versioningEnabled, listed)}
+              objectLockEnabled={objectLockEnabled}
+              s3Uri={`s3://${bucketName}/${objectKey}`}
+              pending={!metadataQuery.data}
+            />
+          </>
+        )}
+      </DrawerBody>
+      {/* Left out when there is no content: nothing is left to download, share
+          or delete. */}
       {!hasNoContent && (
-        <div
-          data-testid="object-details-drawer-actions"
-          className="flex flex-shrink-0 items-center border-t border-zinc-100 px-5 py-3"
-        >
-          <ObjectDrawerActions
-            consoleLink={new URL(pageHref, window.location.origin).toString()}
-            isVersion={Boolean(versionId)}
-            canShare={canShare}
-            mayDelete={mayDelete}
-            onDownload={onDownload}
-            onShare={() => setShareOpen(true)}
-            onDelete={() => setConfirmDeleteOpen(true)}
-          />
-        </div>
+        <ObjectDrawerActions
+          consoleLink={new URL(pageHref, window.location.origin).toString()}
+          isVersion={Boolean(versionId)}
+          canShare={canShare}
+          mayDelete={mayDelete}
+          onDownload={onDownload}
+          onShare={() => setShareOpen(true)}
+          onDelete={() => setConfirmDeleteOpen(true)}
+        />
       )}
 
       <ShareObjectModal
@@ -322,14 +264,13 @@ function DeleteMarkerCard({ isVersion }: { isVersion: boolean }) {
   );
 }
 
-function DrawerHeader({
+function ObjectDrawerHeader({
   bucketName,
   objectKey,
   isOlderVersion,
   pageSearch,
   siblings,
   announceObject,
-  onClose,
 }: {
   bucketName: string;
   objectKey: string;
@@ -337,23 +278,15 @@ function DrawerHeader({
   pageSearch: { key: string; region: S3Region; versionId?: string };
   siblings?: ObjectDrawerSiblings;
   announceObject: boolean;
-  onClose: () => void;
 }) {
   const fileName = getObjectFileName(objectKey);
   const folder = objectKey.slice(0, objectKey.length - fileName.length);
   return (
-    <div className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
-      {/* min-w-0 so a long name wraps inside the header rather than pushing the
-          buttons off the panel */}
-      <div className="flex min-w-0 flex-col gap-1">
-        <DialogTitle
-          className="line-clamp-2 text-base font-medium break-words text-zinc-900"
-          title={fileName}
-        >
-          {fileName}
-        </DialogTitle>
-        {(folder || isOlderVersion) && (
-          <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-500">
+    <DrawerHeader
+      title={fileName}
+      subtitle={
+        (folder || isOlderVersion) && (
+          <>
             {isOlderVersion && (
               <Badge color="grey" size="sm">
                 Older version
@@ -364,50 +297,42 @@ function DrawerHeader({
                 {folder}
               </span>
             )}
-          </div>
-        )}
-      </div>
-      {/* The 30px buttons centre on the title's 24px first line, 3px over it
-          each side, so they set neither the header's height nor its top edge */}
-      <div className="-my-0.75 flex shrink-0 items-center gap-1">
-        {siblings && (
-          <SiblingSteps
-            siblings={siblings}
-            announcement={
-              announceObject ? `${fileName}, ${siblings.position} of ${siblings.total}` : ''
-            }
-          />
-        )}
-        <Tooltip content="Open full page" side="bottom">
-          <Link
-            to="/buckets/$bucketName/objects"
-            params={{ bucketName }}
-            search={pageSearch}
-            data-testid="object-details-drawer-expand"
-            aria-label="Open full page"
-            className="block rounded-md p-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline"
-          >
-            <ArrowsOutSimpleIcon size={18} aria-hidden="true" />
-          </Link>
-        </Tooltip>
-        <IconButton
-          icon={XIcon}
-          data-testid="object-details-drawer-close"
-          aria-label="Close"
-          className="focus-visible:brand-outline"
-          onClick={onClose}
-        />
-      </div>
-    </div>
+          </>
+        )
+      }
+      actions={
+        <>
+          {siblings && (
+            <SiblingSteps
+              siblings={siblings}
+              announcement={
+                announceObject ? `${fileName}, ${siblings.position} of ${siblings.total}` : ''
+              }
+            />
+          )}
+          <Tooltip content="Open full page" side="bottom">
+            <Link
+              to="/buckets/$bucketName/objects"
+              params={{ bucketName }}
+              search={pageSearch}
+              data-testid="object-details-drawer-expand"
+              aria-label="Open full page"
+              className="block rounded-md p-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline"
+            >
+              <ArrowsOutSimpleIcon size={18} aria-hidden="true" />
+            </Link>
+          </Tooltip>
+        </>
+      }
+    />
   );
 }
 
 /**
- * Every action on show, with room to spare in the panel. Download, the reason
- * most people open a file, ends the row on the right with Share beside it. The
- * icon-only actions sit at the other end, Delete grey until hovered, so it is
- * never the button next to the one being reached for. The object page keeps its
- * ⋯ menu, where the header has less room.
+ * Every action on show, with room to spare in the panel, laid out as
+ * `DrawerFooter` lays out every drawer's: Download, the reason most people open
+ * a file, ends the row with Share beside it, and the icon-only actions sit at
+ * the other end. The object page keeps its ⋯ menu, where the header has less room.
  */
 function ObjectDrawerActions({
   consoleLink,
@@ -445,35 +370,41 @@ function ObjectDrawerActions({
   );
   const deleteLabel = isVersion ? 'Delete version' : 'Delete object';
   return (
-    <div className="flex w-full items-center gap-2">
-      {mayDelete && (
-        <IconButton
-          icon={TrashIcon}
-          data-testid="object-details-drawer-delete"
-          aria-label={deleteLabel}
-          tooltip={deleteLabel}
-          className="hover:bg-red-50 hover:text-red-600 focus-visible:brand-outline"
-          onClick={onDelete}
-        />
-      )}
-      <IconButton
-        icon={LinkIcon}
-        data-testid="object-details-drawer-copy-link"
-        aria-label="Copy console link"
-        tooltip="Copy console link"
-        className="focus-visible:brand-outline"
-        onClick={() => void copyConsoleLink()}
-      />
-      <div className="ml-auto flex items-center gap-2">
-        {canShare ? (
-          shareButton
-        ) : (
-          <Tooltip content={SHARE_UNAVAILABLE_TOOLTIP}>{shareButton}</Tooltip>
-        )}
-        <Button variant="primary" size="sm" icon={DownloadSimpleIcon} onClick={onDownload}>
-          Download
-        </Button>
-      </div>
-    </div>
+    <DrawerFooter
+      start={
+        <>
+          {mayDelete && (
+            <IconButton
+              icon={TrashIcon}
+              data-testid="object-details-drawer-delete"
+              aria-label={deleteLabel}
+              tooltip={deleteLabel}
+              className="hover:bg-red-50 hover:text-red-600 focus-visible:brand-outline"
+              onClick={onDelete}
+            />
+          )}
+          <IconButton
+            icon={LinkIcon}
+            data-testid="object-details-drawer-copy-link"
+            aria-label="Copy console link"
+            tooltip="Copy console link"
+            className="focus-visible:brand-outline"
+            onClick={() => void copyConsoleLink()}
+          />
+        </>
+      }
+      end={
+        <>
+          {canShare ? (
+            shareButton
+          ) : (
+            <Tooltip content={SHARE_UNAVAILABLE_TOOLTIP}>{shareButton}</Tooltip>
+          )}
+          <Button variant="primary" size="sm" icon={DownloadSimpleIcon} onClick={onDownload}>
+            Download
+          </Button>
+        </>
+      }
+    />
   );
 }

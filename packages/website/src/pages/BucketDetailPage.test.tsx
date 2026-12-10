@@ -8,12 +8,14 @@ import {
   S3Region,
   SubscriptionStatus,
   buildStatement,
+  getS3Endpoint,
   type ListObjectsResponse,
 } from '@filone/shared';
 
 import { seedPermissions } from '../lib/test-permissions.js';
 import { queryKeys } from '../lib/query-client.js';
 import { ToastProvider } from '../components/Toast/ToastProvider.js';
+import { FILONE_STAGE } from '../env.js';
 
 // ---------------------------------------------------------------------------
 // Mocks — the network boundary, the router, and the two modules the object
@@ -309,7 +311,8 @@ describe('BucketDetailPage — loading', () => {
     expect(await screen.findByRole('heading', { name: BUCKET })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Buckets' })).toBeInTheDocument();
     expect(screen.getByRole('status', { name: 'Loading objects' })).toBeInTheDocument();
-    expect(screen.getByRole('status', { name: 'Loading bucket details' })).toBeInTheDocument();
+    // The details state the bucket's metadata, so they wait for it.
+    expect(screen.getByRole('button', { name: 'Bucket details' })).toBeDisabled();
     // A count of zero on a bucket whose listing has not arrived is a guess.
     expect(screen.getByTestId('bucket-objects-tab')).toHaveTextContent(/^Objects$/);
     // The placeholder mirrors the real table: column labels are known before any
@@ -338,8 +341,11 @@ describe('BucketDetailPage — the object controls', () => {
     fireEvent.click(screen.getByRole('button', { name: `Actions for ${OBJECT_KEY}` }));
     expect(await screen.findByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
-    // The server-side job, which empties the whole bucket rather than a selection.
-    expect(screen.getByRole('button', { name: 'Empty bucket' })).toBeInTheDocument();
+    // The server-side job, which empties the whole bucket rather than a
+    // selection. Rare and destructive, so it waits in the header's menu.
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Empty bucket' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
 
     // Selecting a row is the only way to the bulk bar, so it stands in for both.
     fireEvent.click(screen.getByRole('checkbox', { name: `Select ${OBJECT_KEY}` }));
@@ -362,11 +368,105 @@ describe('BucketDetailPage — the object controls', () => {
     renderPage(OrgRole.ReadOnly);
 
     expect(await screen.findByTestId('object-row')).toBeInTheDocument();
+    // Empty bucket is the header menu's only item, so without it there is no
+    // menu. Checked before the row's menu opens, which hides the page behind it.
+    expect(screen.queryByRole('button', { name: 'Bucket actions' })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: `Actions for ${OBJECT_KEY}` }));
     expect(await screen.findByRole('menuitem', { name: 'Share link' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Empty bucket' })).not.toBeInTheDocument();
-    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+  });
+});
+
+describe('BucketDetailPage: the bucket details', () => {
+  /** Opens the details once the bucket's metadata has arrived, and returns them. */
+  async function openDetails() {
+    const button = screen.getByRole('button', { name: 'Bucket details' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    return screen.findByRole('dialog', { name: BUCKET });
+  }
+
+  it('keeps the data protection settings off the page until the details are opened', async () => {
+    renderPage(OrgRole.Owner);
+
+    expect(await screen.findByTestId('object-row')).toBeInTheDocument();
+    expect(screen.queryByText('Versioning')).not.toBeInTheDocument();
+  });
+
+  it('lists the endpoint to connect with, and the object count and storage from analytics', async () => {
+    mockApiRequest.mockImplementation((path: string) =>
+      path.includes('/analytics')
+        ? Promise.resolve({ objectCount: 1204, bytesUsed: 588_390 })
+        : respond(path),
+    );
+    renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    await waitFor(() =>
+      expect(within(details).getByTestId('bucket-details-drawer-facts')).toHaveTextContent(
+        `S3 endpoint${getS3Endpoint(REGION, FILONE_STAGE)}` +
+          'Objects1,204' +
+          'Storage used588.4 KB',
+      ),
+    );
+  });
+
+  it('states each setting as off for a bucket created with none', async () => {
+    renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    expect(
+      within(details).getByTestId('bucket-details-drawer-section-data-protection'),
+    ).toHaveTextContent(
+      'Data protection' +
+        'Versioning' +
+        'Disabled' +
+        'Object Lock' +
+        'Disabled' +
+        'Retention' +
+        'None',
+    );
+  });
+
+  it.each([
+    ['Versioning', 'Keeps multiple versions of each object.'],
+    ['Object Lock', 'Prevents deletion or modification during a retention period.'],
+    ['Retention', 'How long new objects stay protected from deletion or changes.'],
+  ])('explains %s in a help tooltip a keyboard can reach', async (_setting, help) => {
+    renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    expect(within(details).getByLabelText(help)).toHaveAttribute('tabindex', '0');
+  });
+
+  it('states the retention policy of a bucket created with one', async () => {
+    mockApiRequest.mockImplementation((path: string) =>
+      path === `/buckets/${BUCKET}?region=${REGION}`
+        ? Promise.resolve({
+            bucket: {
+              bucketName: BUCKET,
+              region: REGION,
+              isPublic: false,
+              versioning: true,
+              objectLockEnabled: true,
+              defaultRetention: 'compliance',
+              retentionDuration: 30,
+              retentionDurationType: 'd',
+            },
+          })
+        : respond(path),
+    );
+    renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    expect(
+      within(details).getByTestId('bucket-details-drawer-section-data-protection'),
+    ).toHaveTextContent(/VersioningEnabled.*Object LockEnabled.*RetentionCompliance · 30 days/);
   });
 });
 
