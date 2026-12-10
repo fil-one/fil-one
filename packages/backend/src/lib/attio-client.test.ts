@@ -10,6 +10,7 @@ import {
   AttioRequestError,
   addListEntry,
   assertPerson,
+  getPersonMarketingConsent,
   hasListEntry,
   splitName,
 } from './attio-client.ts';
@@ -57,6 +58,24 @@ describe('assertPerson', () => {
             email_addresses: [{ email_address: 'any@example.com' }],
             name: [{ first_name: 'Ada', last_name: 'Lovelace', full_name: 'Ada Lovelace' }],
           },
+        },
+      },
+    });
+  });
+
+  it('leaves the name alone when the caller has none', async () => {
+    answer({ data: { id: { record_id: 'any-record' } } });
+
+    await assertPerson({
+      email: 'any@example.com',
+      attributes: { marketingOptOutAt: '2026-12-10T00:00:00.000Z' },
+    });
+
+    expect(sentRequest().body).toStrictEqual({
+      data: {
+        values: {
+          email_addresses: [{ email_address: 'any@example.com' }],
+          marketing_opt_out_at: '2026-12-10T00:00:00.000Z',
         },
       },
     });
@@ -165,6 +184,44 @@ describe('addListEntry', () => {
       body: {
         data: { parent_record_id: 'any-record', parent_object: 'people', entry_values: {} },
       },
+    });
+  });
+});
+
+describe('getPersonMarketingConsent', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns when the person last opted in and out', async () => {
+    answer({
+      data: [
+        {
+          values: {
+            marketing_opt_in_at: [{ value: '2026-01-01T00:00:00.000Z' }],
+            marketing_opt_out_at: [{ value: '2026-02-01T00:00:00.000Z' }],
+          },
+        },
+      ],
+    });
+
+    await expect(getPersonMarketingConsent('any@example.com')).resolves.toStrictEqual({
+      marketingOptInAt: '2026-01-01T00:00:00.000Z',
+      marketingOptOutAt: '2026-02-01T00:00:00.000Z',
+    });
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/objects/people/records/query',
+      method: 'POST',
+      body: { filter: { email_addresses: 'any@example.com' }, limit: 1 },
+    });
+  });
+
+  it('returns no times when Attio has no such person', async () => {
+    answer({ data: [] });
+
+    await expect(getPersonMarketingConsent('any@example.com')).resolves.toStrictEqual({
+      marketingOptInAt: undefined,
+      marketingOptOutAt: undefined,
     });
   });
 });

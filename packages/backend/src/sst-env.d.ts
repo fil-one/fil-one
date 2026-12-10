@@ -64,7 +64,15 @@ declare module "sst" {
       value: string;
       type: "sst.Secret";
     };
+    SendGridMarketingGroupId: {
+      value: string;
+      type: "sst.Secret";
+    };
     SendGridMarketingListId: {
+      value: string;
+      type: "sst.Secret";
+    };
+    SendGridWebhookPublicKey: {
       value: string;
       type: "sst.Secret";
     };

@@ -3,16 +3,21 @@ import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyResultV2 } from 'aws-lambda';
 import type { PreferencesResponse } from '@filone/shared';
 import { ResponseBuilder } from '../lib/response-builder.ts';
-import { getMarketingPreference } from '../lib/hubspot-client.ts';
+import { isSubscribedToMarketing } from '../lib/sendgrid-marketing.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
 import { authMiddleware } from '../middleware/auth.ts';
 import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
+/**
+ * Whether the signed-in user receives marketing email, as SendGrid decides it:
+ * on the marketing list and not unsubscribed from the marketing group. Always
+ * false on a stage with no marketing list.
+ */
 async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyResultV2> {
   const { email } = getUserInfo(event);
 
-  // Without an email we cannot identify the contact in HubSpot. Treat as opted-out.
+  // Without an email there is no SendGrid contact to look up. Treat as opted out.
   if (!email) {
     return new ResponseBuilder()
       .status(200)
@@ -20,7 +25,7 @@ async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyRe
       .build();
   }
 
-  const marketingEmailsOptedIn = await getMarketingPreference(email);
+  const marketingEmailsOptedIn = await isSubscribedToMarketing(email);
 
   return new ResponseBuilder()
     .status(200)

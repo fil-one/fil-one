@@ -179,6 +179,11 @@ const OPEN_ROUTE_ANSWERS: Record<string, (result: APIGatewayProxyStructuredResul
     expect(result.statusCode).toBe(400);
     expect(bodyMessage(result)).toBe('Missing stripe-signature header');
   },
+  // Likewise SendGrid's: no event is read without its signature.
+  'sendgrid-webhook': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('Missing SendGrid signature headers');
+  },
 };
 
 const openRoutes = ROUTE_MANIFEST.filter(

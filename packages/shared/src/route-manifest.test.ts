@@ -71,7 +71,7 @@ describe('ROUTE_MANIFEST', () => {
       'auth-logout',
       'join-encryption-beta-waitlist',
     ]);
-    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook']);
+    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook', 'sendgrid-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);
     expect(
       entries.filter((route) => route.bearerToken).map((route) => route.handler),

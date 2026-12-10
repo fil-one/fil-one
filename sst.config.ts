@@ -115,6 +115,23 @@ export default $config({
     // SendGrid does.
     const sendGridMarketingListId =
       isStaging || isProduction ? new sst.Secret('SendGridMarketingListId') : undefined;
+    // The SendGrid unsubscribe group every marketing send uses. Turning
+    // marketing email off suppresses the address in this group only, so
+    // transactional mail still reaches it (lib/sendgrid-marketing.ts).
+    const sendGridMarketingGroupId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingGroupId') : undefined;
+    // The public key SendGrid's signed Event Webhook is verified with
+    // (handlers/sendgrid-webhook.ts).
+    const sendGridWebhookPublicKey =
+      isStaging || isProduction ? new sst.Secret('SendGridWebhookPublicKey') : undefined;
+    // What the marketing email toggle and the SendGrid webhook need: the
+    // marketing list and group in SendGrid, and the consent record in Attio.
+    const marketingPreferenceLinks = [
+      ...(sendGridApiKey ? [sendGridApiKey] : []),
+      ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+      ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ...(attioApiKey ? [attioApiKey] : []),
+    ];
     // Turnstile proves a website form was filled in by a person. Every stage but
     // production defaults to Cloudflare's published testing secret, which
     // passes any token, so preview deploys of filone.com and local stacks need
@@ -1481,10 +1498,12 @@ export default $config({
         extraEnv: { AUTH0_MGMT_DOMAIN: auth0MgmtDomain },
       },
       'get-preferences': {
-        extraLink: [hubSpotServiceKey],
+        extraLink: marketingPreferenceLinks,
       },
+      // A SendGrid write, then an Attio write, each limited to five seconds.
       'update-preferences': {
-        extraLink: [hubSpotServiceKey],
+        timeout: '20 seconds',
+        extraLink: marketingPreferenceLinks,
       },
       'resend-verification': {
         extraLink: mgmtRuntimeResources,
@@ -1633,6 +1652,14 @@ export default $config({
           ...(attioApiKey ? [attioApiKey] : []),
           ...(sendGridApiKey ? [sendGridApiKey] : []),
           ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      // One Attio write per marketing unsubscribe or resubscribe in the batch.
+      'sendgrid-webhook': {
+        timeout: '30 seconds',
+        extraLink: [
+          ...marketingPreferenceLinks,
+          ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
         ],
       },
       'stripe-webhook': {
