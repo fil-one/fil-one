@@ -161,10 +161,6 @@ export function SupportPage() {
     <PageLayout
       title="Support"
       headingId="support-heading"
-      // Centered like Create bucket. The side padding drops at xl, where the page is wider
-      // than the column, so the form and help column get the full 860px.
-      maxWidth="max-w-[860px]"
-      className="xl:px-0"
       description="We typically respond within 1 business day"
     >
       {/* Two columns once both fit beside the app sidebar; stacked below that, as on Create bucket */}
