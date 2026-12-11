@@ -2,13 +2,14 @@ import { useState } from 'react';
 
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { UsageDataPoint, UsageTrendsResponse } from '@filone/shared';
+import type { UsageDataPoint, UsageResponse, UsageTrendsResponse } from '@filone/shared';
 
 import { queryKeys } from '../lib/query-client';
-import { UsageTrends } from './UsageTrends';
+import { UsagePanel } from './dashboard/UsagePanel';
 
 /**
- * The dashboard's trend charts, which until now could only be seen by signing
+ * The dashboard's usage panel and its one chart (the metric cells are its
+ * tabs). Formerly two chart cards, which until now could only be seen by signing
  * in against an account that happened to hold the right data (FIL-1039).
  *
  * The stories that matter are the awkward ones: a flat week, a first day, an
@@ -126,8 +127,8 @@ const FIXTURES = {
  *
  * Typed as a full response because that is the lie the type tells at runtime:
  * reading `.length` off the absent field took the dashboard to the error
- * boundary. The second slot falls back to object count rather than reporting
- * absent egress as "0 B".
+ * boundary. The egress tab says it has no data rather than reporting absent
+ * egress as "0 B".
  */
 const LEGACY_BACKEND = {
   storage: series([6.1, 9.4, 13.8, 15.2, 19.6, 24.3, 27.1].map((n) => n * MB)),
@@ -150,10 +151,23 @@ function seed(data: UsageTrendsResponse) {
   return client;
 }
 
+/** The panel's cells read the usage endpoint; these figures stay fixed across fixtures. */
+const USAGE: UsageResponse = {
+  storage: { usedBytes: 27.1 * MB },
+  egress: { usedBytes: 2.13 * GB },
+  buckets: { count: 3 },
+  objects: { count: 22 },
+  accessKeys: { count: 1 },
+};
+
+function Panel() {
+  return <UsagePanel usage={USAGE} />;
+}
+
 type Args = { fixture: keyof typeof FIXTURES };
 
 const meta: Meta<Args> = {
-  title: 'Pages/Dashboard/UsageTrends',
+  title: 'Pages/Dashboard/UsagePanel',
   argTypes: {
     fixture: { control: 'select', options: Object.keys(FIXTURES) },
   },
@@ -169,7 +183,7 @@ const meta: Meta<Args> = {
     return (
       <QueryClientProvider client={client}>
         <div className="max-w-4xl">
-          <UsageTrends />
+          <Panel />
         </div>
       </QueryClientProvider>
     );
@@ -223,7 +237,7 @@ export const Terabytes: Story = { args: { fixture: 'terabytes' } };
 export const NearTrialCap: Story = { args: { fixture: 'nearTrialCap' } };
 
 /**
- * A handler deployed before the egress series. Falls back to object count
+ * A handler deployed before the egress series. The egress tab shows "no data"
  * instead of crashing, and instead of claiming zero traffic.
  */
 export const LegacyBackend: Story = {
@@ -232,7 +246,7 @@ export const LegacyBackend: Story = {
     return (
       <QueryClientProvider client={client}>
         <div className="max-w-4xl">
-          <UsageTrends />
+          <Panel />
         </div>
       </QueryClientProvider>
     );
@@ -248,7 +262,7 @@ export const Loading: Story = {
     return (
       <QueryClientProvider client={client}>
         <div className="max-w-4xl">
-          <UsageTrends />
+          <Panel />
         </div>
       </QueryClientProvider>
     );
@@ -256,12 +270,10 @@ export const Loading: Story = {
 };
 
 /**
- * 375px, where the two-column grid stacks.
+ * 375px, where the metric cells stack.
  *
  * The viewport parameter is doing the work, deliberately without a fixed-width
- * wrapper. `sm:grid-cols-2` keys off the viewport, not the container, so a
- * narrow wrapper inside a wide viewport renders two 180px charts side by side:
- * a layout that cannot ship, presented as if it were the mobile one.
+ * wrapper: `sm:grid-cols-2` keys off the viewport, not the container.
  */
 export const Mobile: Story = {
   parameters: { viewport: { defaultViewport: 'mobile1' } },

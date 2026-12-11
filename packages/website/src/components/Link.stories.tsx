@@ -5,7 +5,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router';
-import { ArrowRightIcon } from '@phosphor-icons/react/dist/ssr';
+import { ArrowRightIcon, BookOpenIcon, UserPlusIcon } from '@phosphor-icons/react/dist/ssr';
 
 import { Link } from './Link';
 
@@ -51,6 +51,20 @@ export const ExternalLink: Story = {
     href: 'https://docs.filecoin.io',
     children: 'Read the docs',
   },
+};
+
+/** A leading icon, in a quieter tone; an external link with one gets a smaller arrow. */
+export const WithLeadingIcon: Story = {
+  render: () => (
+    <div className="flex gap-4 text-ui">
+      <Link href="/members" leadingIcon={UserPlusIcon}>
+        Invite your team
+      </Link>
+      <Link href="https://docs.filecoin.io" leadingIcon={BookOpenIcon}>
+        Read the docs
+      </Link>
+    </div>
+  ),
 };
 
 export const AllVariants: Story = {

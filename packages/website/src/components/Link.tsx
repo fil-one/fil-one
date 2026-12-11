@@ -10,6 +10,13 @@ export type LinkVariant = 'subtle' | 'accent';
 export type LinkProps = {
   variant?: LinkVariant;
   icon?: ComponentType<SVGProps<SVGSVGElement>>;
+  /**
+   * An icon before the text, in a quieter tone than the label, for a row of
+   * links that each say what they lead to ("Invite your team", "Read the docs").
+   * A link that has one gets a smaller external arrow, so the two icons do not
+   * compete.
+   */
+  leadingIcon?: ComponentType<SVGProps<SVGSVGElement>>;
   className?: string;
 } & BaseLinkProps;
 
@@ -25,25 +32,38 @@ function isExternal(href: string): boolean {
 export function Link({
   variant = 'subtle',
   icon: Icon,
+  leadingIcon: LeadingIcon,
   className,
   children,
   href,
   ...rest
 }: LinkProps) {
   const TrailingIcon = Icon ?? (isExternal(href) ? ArrowUpRightIcon : null);
+  const trailingSize = LeadingIcon ? 10 : 12;
 
   return (
     <BaseLink
       href={href}
       className={clsx(
-        'inline-flex items-center gap-1 font-medium',
+        'inline-flex items-center font-medium',
+        LeadingIcon ? 'group gap-1.5' : 'gap-1',
         variantClasses[variant],
         className,
       )}
       {...rest}
     >
+      {LeadingIcon && (
+        <LeadingIcon
+          width={14}
+          height={14}
+          aria-hidden="true"
+          className="text-zinc-400 transition-colors duration-150 group-hover:text-current"
+        />
+      )}
       {children}
-      {TrailingIcon && <TrailingIcon width={12} height={12} aria-hidden="true" />}
+      {TrailingIcon && (
+        <TrailingIcon width={trailingSize} height={trailingSize} aria-hidden="true" />
+      )}
     </BaseLink>
   );
 }
