@@ -6,7 +6,7 @@ import {
   TabPanels as HeadlessTabPanels,
 } from '@headlessui/react';
 import { clsx } from 'clsx';
-import type { Ref } from 'react';
+import type { Ref, SyntheticEvent } from 'react';
 
 export type TabsProps = {
   children: React.ReactNode;
@@ -73,12 +73,26 @@ export function TabList({ children, className }: TabListProps) {
   return <HeadlessTabList className={clsx('tabs-list', className)}>{children}</HeadlessTabList>;
 }
 
+/**
+ * Brings a tab fully into view when it is picked, for a tab list that scrolls
+ * sideways on a narrow screen. Otherwise a tab picked while partly hidden at
+ * the edge stays hidden, and nothing shows which tab is selected. On a list
+ * that fits, "nearest" leaves the scroll where it is. Runs on focus, which
+ * covers clicks too: Headless UI focuses a tab when it is clicked, even in
+ * Safari, which would not on its own. jsdom has no scrollIntoView; the optional
+ * call keeps tests honest without a stub.
+ */
+function scrollTabIntoView(event: SyntheticEvent<HTMLElement>) {
+  event.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
 export function TabItem({ children, ref, count, disabled, className, testId }: TabItemProps) {
   return (
     <HeadlessTab
       ref={ref}
       disabled={disabled}
       data-testid={testId}
+      onFocus={scrollTabIntoView}
       className={clsx('tab-item', className)}
     >
       {children}

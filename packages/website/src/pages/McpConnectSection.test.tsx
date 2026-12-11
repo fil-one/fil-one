@@ -14,12 +14,12 @@ function renderSection() {
 }
 
 describe('McpConnectSection', () => {
-  // The AI agents page titles itself with an h1, so the section comes next.
-  it('heads the section at level 2', () => {
+  // Connection details heads each of its sections at level 3.
+  it('heads the section at level 3, like the other Connection details sections', () => {
     renderSection();
 
     expect(
-      screen.getByRole('heading', { level: 2, name: 'Connect an agent with MCP' }),
+      screen.getByRole('heading', { level: 3, name: 'Connect an agent with MCP' }),
     ).toBeVisible();
   });
 
@@ -39,6 +39,13 @@ describe('McpConnectSection', () => {
 
     const url = `${window.location.origin}/api/mcp`;
     expect(screen.getByText(url)).toBeVisible();
-    expect(screen.getByText(`claude mcp add --transport http filone ${url}`)).toBeVisible();
+    // The command wraps, so its text spans several elements: match the whole <code>.
+    expect(
+      screen.getByText(
+        (_content, element) =>
+          element?.tagName === 'CODE' &&
+          element.textContent === `claude mcp add --transport http filone ${url}`,
+      ),
+    ).toBeVisible();
   });
 });

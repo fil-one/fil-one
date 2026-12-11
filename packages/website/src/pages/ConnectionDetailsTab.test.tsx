@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 
 // The Buckets link is the router's; a plain anchor stands in for it here.
@@ -6,6 +6,15 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
     <a href={to}>{children}</a>
   ),
+}));
+
+// The MCP section follows the stage's MCP flag; tests that care set it.
+const mcpFlag = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../lib/mcp-connect.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mcp-connect.js')>()),
+  get MCP_ENABLED() {
+    return mcpFlag.enabled;
+  },
 }));
 
 import { S3Region, supportsBucketManagement } from '@filone/shared';
@@ -23,7 +32,12 @@ function renderTab() {
 }
 
 describe('ConnectionDetailsTab', () => {
+  beforeEach(() => {
+    mcpFlag.enabled = true;
+  });
+
   it('offers each client as a tab in one Connect section', () => {
+    mcpFlag.enabled = false;
     renderTab();
 
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toStrictEqual([
@@ -32,6 +46,24 @@ describe('ConnectionDetailsTab', () => {
       'Node.js',
       'Go',
     ]);
+  });
+
+  it('offers connecting an agent over MCP beside the key-based instructions while MCP is on', () => {
+    renderTab();
+
+    expect(
+      screen.getByRole('heading', { level: 3, name: 'Connect an agent with MCP' }),
+    ).toBeVisible();
+    expect(screen.getByRole('heading', { level: 3, name: 'Use with an AI agent' })).toBeVisible();
+  });
+
+  it('leaves the MCP section out while MCP is off', () => {
+    mcpFlag.enabled = false;
+    renderTab();
+
+    expect(
+      screen.queryByRole('heading', { name: 'Connect an agent with MCP' }),
+    ).not.toBeInTheDocument();
   });
 
   it('gives AI agent instructions a section of their own, outside the client tabs', () => {

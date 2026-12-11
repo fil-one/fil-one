@@ -20,6 +20,8 @@ import {
   getAgentInstructions,
   getConnectionSnippets,
 } from '../lib/connection-snippets.js';
+import { MCP_ENABLED } from '../lib/mcp-connect.js';
+import { McpConnectSection } from './McpConnectSection.js';
 
 const CLIENTS: { id: ConnectionClient; label: string }[] = [
   { id: 'cli', label: 'AWS CLI' },
@@ -30,10 +32,10 @@ const CLIENTS: { id: ConnectionClient; label: string }[] = [
 
 /**
  * How to reach Fil One over S3: the facts a client needs, then the same two
- * steps for each client, then instructions for an AI agent. The agent gets its
- * own section: it uses one of the clients, and what it needs is text to paste,
- * not code to run. The region drives the endpoint and every snippet, so it
- * leads.
+ * steps for each client, then the two ways to connect an AI agent: signing in
+ * over MCP, where the stage serves it, or the key-based instructions. The agent
+ * gets its own sections: what it needs is a server to add or text to paste, not
+ * code to run. The region drives the endpoint and every snippet, so it leads.
  */
 export function ConnectionDetailsTab() {
   const [region, setRegion] = useState<S3Region>(S3_REGION);
@@ -62,7 +64,7 @@ export function ConnectionDetailsTab() {
         <BucketPrerequisite region={region} />
         <Card padding="none" className="overflow-hidden">
           <Tabs>
-            <TabList className="overflow-x-auto px-2 [scrollbar-width:none]">
+            <TabList className="overflow-x-auto [scrollbar-width:none]">
               {CLIENTS.map((client) => (
                 <Tab
                   key={client.id}
@@ -85,6 +87,8 @@ export function ConnectionDetailsTab() {
           </Tabs>
         </Card>
       </section>
+
+      {MCP_ENABLED && <McpConnectSection />}
 
       <section>
         <Heading tag="h3" size="sm" className="mb-3">

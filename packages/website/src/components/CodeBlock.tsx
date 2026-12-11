@@ -1,5 +1,6 @@
 import { CopySimpleIcon, CheckIcon } from '@phosphor-icons/react/dist/ssr';
 import { clsx } from 'clsx';
+import { Fragment } from 'react';
 import { useCopyToClipboard } from '../lib/use-copy-to-clipboard.js';
 
 export type CodeBlockProps = {
@@ -23,8 +24,42 @@ export type CodeBlockProps = {
   wrap?: boolean;
 };
 
+/**
+ * Where wrapped code may break, beyond the spaces: after a slash or a comma, so
+ * a URL, path or JSON value breaks between its parts rather than mid-word. A
+ * `//` stays whole. <wbr> adds no text, so a copied selection is unchanged.
+ */
+const BREAK_AFTER = /(?<=[/,])(?!\/)/;
+
+function getBreakableWord(word: string) {
+  return word.split(BREAK_AFTER).map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 && <wbr />}
+      {part}
+    </Fragment>
+  ));
+}
+
+/**
+ * The code laid out for wrapping. A flag such as `--transport` is kept on one
+ * line: browsers would otherwise break after its dashes and leave them alone at
+ * the end of a line.
+ */
+function getWrappableCode(code: string) {
+  return code.split(/(\s+)/).map((word, index) =>
+    word.startsWith('-') ? (
+      <span key={index} className="whitespace-nowrap">
+        {word}
+      </span>
+    ) : (
+      <Fragment key={index}>{getBreakableWord(word)}</Fragment>
+    ),
+  );
+}
+
 export function CodeBlock({ code, language, className, minimal, wrap }: CodeBlockProps) {
   const { copied, copy } = useCopyToClipboard();
+  const shown = wrap ? getWrappableCode(code) : code;
 
   const CopyIcon = copied ? CheckIcon : CopySimpleIcon;
   const overflow = wrap ? 'whitespace-pre-wrap break-words' : 'overflow-x-auto';
@@ -48,7 +83,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
           <CopyIcon width={14} height={14} />
         </button>
         <pre className={overflow}>
-          <code>{code}</code>
+          <code>{shown}</code>
         </pre>
       </div>
     );
@@ -77,7 +112,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
 
       {/* Code content */}
       <pre className={clsx(overflow, 'rounded-md focus-visible:brand-outline')} tabIndex={0}>
-        <code>{code}</code>
+        <code>{shown}</code>
       </pre>
     </div>
   );
