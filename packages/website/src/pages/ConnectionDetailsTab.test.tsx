@@ -77,6 +77,18 @@ describe('ConnectionDetailsTab', () => {
     expect(within(section!).getByText("Add to your agent's instructions")).toBeVisible();
   });
 
+  it('links the AI agent section to the docs guide', () => {
+    renderTab();
+
+    const section = screen
+      .getByRole('heading', { name: 'Use with an AI agent' })
+      .closest('section');
+    expect(within(section!).getByRole('link', { name: 'View guide' })).toHaveAttribute(
+      'href',
+      'https://docs.filone.com/sdk/ai-agents',
+    );
+  });
+
   it('shows the same two steps for the client in view', () => {
     renderTab();
 
