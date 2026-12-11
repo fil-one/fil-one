@@ -2,17 +2,20 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Stage } from '@filone/shared';
 import { sstResourceMock } from '../test/sst-resource-mock.ts';
 
+// A shared object, so a test can swap the list ID for the placeholder.
+const marketingListId = vi.hoisted(() => ({ value: 'any-list-id' }));
+
 vi.mock('sst', () =>
   sstResourceMock({
     SendGridApiKey: { value: 'any-sendgrid-key' },
-    SendGridMarketingListId: { value: 'any-list-id' },
+    SendGridMarketingListId: marketingListId,
   }),
 );
 
 const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 vi.stubGlobal('fetch', mockFetch);
 
-import { addMarketingContact } from './sendgrid-marketing.ts';
+import { addMarketingContact, MARKETING_LIST_ID_PLACEHOLDER } from './sendgrid-marketing.ts';
 
 const ORIGINAL_STAGE = process.env.FILONE_STAGE;
 const PERSON = { email: 'any@example.com', name: 'Ada Lovelace' };
@@ -22,6 +25,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
+  marketingListId.value = 'any-list-id';
 });
 
 afterEach(() => {
@@ -50,6 +54,20 @@ describe('addMarketingContact', () => {
     'adds nobody on the %s stage, which has no marketing list',
     async (stage) => {
       process.env.FILONE_STAGE = stage;
+
+      await expect(addMarketingContact(PERSON)).resolves.toStrictEqual({
+        added: false,
+        reason: 'stage_has_no_marketing_list',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Stage.Production, Stage.Staging])(
+    'adds nobody on %s while the list ID is still the placeholder',
+    async (stage) => {
+      process.env.FILONE_STAGE = stage;
+      marketingListId.value = MARKETING_LIST_ID_PLACEHOLDER;
 
       await expect(addMarketingContact(PERSON)).resolves.toStrictEqual({
         added: false,

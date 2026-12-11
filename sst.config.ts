@@ -112,9 +112,11 @@ export default $config({
     // The SendGrid Marketing list that marketing email goes to. A form adds a
     // person only when they tick its opt-in box (lib/sendgrid-marketing.ts).
     // Not a credential, but it differs per stage and exists only where
-    // SendGrid does.
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
     const sendGridMarketingListId =
-      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId') : undefined;
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
     // Turnstile proves a website form was filled in by a person. Every stage but
     // production defaults to Cloudflare's published testing secret, which
     // passes any token, so preview deploys of filone.com and local stacks need
