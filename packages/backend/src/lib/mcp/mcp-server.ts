@@ -4,13 +4,14 @@ import { callConsoleRoute } from './mcp-console-route.ts';
 import { CONSOLE_TOOLS, type ConsoleTool } from './mcp-console-tools.ts';
 import { USAGE_TOOLS } from './mcp-usage-tools.ts';
 import { BUCKET_POLICY_TOOLS } from './mcp-bucket-policy-tools.ts';
+import { MEMBER_TOOLS } from './mcp-member-tools.ts';
 import { checkToolArguments } from './mcp-tool-schema.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
 
 /** Newest first; the first is offered when the client asks for one we do not speak. */
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
-const ALL_TOOLS = [...CONSOLE_TOOLS, ...USAGE_TOOLS, ...BUCKET_POLICY_TOOLS];
+const ALL_TOOLS = [...CONSOLE_TOOLS, ...USAGE_TOOLS, ...BUCKET_POLICY_TOOLS, ...MEMBER_TOOLS];
 const TOOLS = ALL_TOOLS.map((tool) => tool.definition);
 
 /** The MCP request, which carries who is asking and when it must give up. */

@@ -1626,6 +1626,12 @@ export default $config({
       'put-bucket-policy',
       'delete-bucket-policy',
       'get-bucket-analytics',
+      'list-members',
+      'list-invitations',
+      'create-invitation',
+      'revoke-invitation',
+      'update-member-role',
+      'remove-member',
     ] as const satisfies RouteHandler[];
     const mcpToolInfra = mcpToolRoutes.map((handler) => ROUTE_INFRA_CONFIGS[handler] ?? {});
     ROUTE_INFRA_CONFIGS.mcp = {
