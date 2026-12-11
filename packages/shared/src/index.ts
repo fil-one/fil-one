@@ -75,6 +75,18 @@ export {
 
 export type { PreferencesResponse, UpdatePreferencesRequest } from './api/preferences.ts';
 export { UpdatePreferencesSchema } from './api/preferences.ts';
+export type {
+  EncryptionBetaWaitlistRequest,
+  EncryptionBetaWaitlistResponse,
+  EncryptionBetaWaitlistSubmission,
+  FormSource,
+} from './api/forms.ts';
+export {
+  EncryptionBetaWaitlistRequestSchema,
+  FORM_CONSENT_TEXT,
+  MARKETING_OPT_IN_TEXT,
+  FormSourceSchema,
+} from './api/forms.ts';
 
 export { getProvider, isSocialConnection } from './connection-providers.ts';
 export type { ConnectionProvider } from './connection-providers.ts';

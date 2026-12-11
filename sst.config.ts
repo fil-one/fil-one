@@ -105,6 +105,27 @@ export default $config({
     // six-digit space offline.
     const deletionCodeHmacKey = new sst.Secret('DeletionCodeHmacKey');
     const sendGridApiKey = isStaging || isProduction ? new sst.Secret('SendGridApiKey') : undefined;
+    // The website forms write leads to Attio. Like SendGrid, only staging and
+    // production have a key, so a developer's or a PR's stack adds no test
+    // people to the CRM (lib/attio-client.ts).
+    const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // The SendGrid Marketing list that marketing email goes to. A form adds a
+    // person only when they tick its opt-in box (lib/sendgrid-marketing.ts).
+    // Not a credential, but it differs per stage and exists only where
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
+    const sendGridMarketingListId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
+    // Turnstile proves a website form was filled in by a person. Every stage but
+    // production defaults to Cloudflare's published testing secret, which
+    // passes any token, so preview deploys of filone.com and local stacks need
+    // no widget set up for their hostnames. lib/turnstile.ts refuses that
+    // secret's answers on production.
+    const turnstileSecretKey = new sst.Secret(
+      'TurnstileSecretKey',
+      isProduction ? undefined : '1x0000000000000000000000000000000AA',
+    );
     const AWS_CACHING_DISABLED_POLICY = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 
     // ── Global Function settings ────────────────────────────
@@ -1602,6 +1623,18 @@ export default $config({
         },
         permissions: [
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
+        ],
+      },
+      // Turnstile and up to four Attio calls run one after another, then the
+      // email and the marketing-list add together, each call limited to five
+      // seconds.
+      'join-encryption-beta-waitlist': {
+        timeout: '30 seconds',
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
         ],
       },
       'stripe-webhook': {

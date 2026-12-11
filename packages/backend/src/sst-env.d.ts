@@ -60,6 +60,18 @@ declare module "sst" {
       value: string;
       type: "sst.Secret";
     };
+    AttioApiKey: {
+      value: string;
+      type: "sst.Secret";
+    };
+    SendGridMarketingListId: {
+      value: string;
+      type: "sst.Secret";
+    };
+    TurnstileSecretKey: {
+      value: string;
+      type: "sst.Secret";
+    };
     UserInfoTable: {
       name: string;
       type: "sst.aws.Dynamo";
