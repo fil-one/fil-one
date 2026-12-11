@@ -1622,6 +1622,10 @@ export default $config({
       'get-usage-trends',
       'get-activity',
       'list-audit-events',
+      'get-bucket-policy',
+      'put-bucket-policy',
+      'delete-bucket-policy',
+      'get-bucket-analytics',
     ] as const satisfies RouteHandler[];
     const mcpToolInfra = mcpToolRoutes.map((handler) => ROUTE_INFRA_CONFIGS[handler] ?? {});
     ROUTE_INFRA_CONFIGS.mcp = {
