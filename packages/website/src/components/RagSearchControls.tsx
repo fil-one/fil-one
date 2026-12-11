@@ -67,9 +67,9 @@ export function RagSearchControls({
               onClick={() => onModeChange(value)}
               aria-pressed={mode === value}
               className={clsx(
-                'rounded-md px-2.5 py-1 text-meta font-medium transition-colors duration-150 focus-visible:brand-outline disabled:cursor-not-allowed disabled:opacity-50',
+                'rounded-md px-2.5 py-1 text-meta font-medium transition duration-150 focus-visible:brand-outline disabled:cursor-not-allowed disabled:opacity-50',
                 mode === value
-                  ? 'bg-white text-zinc-900 shadow-xs'
+                  ? 'bg-white text-zinc-900 shadow-(--control-shadow-raised)'
                   : 'text-zinc-500 hover:text-zinc-900',
               )}
             >

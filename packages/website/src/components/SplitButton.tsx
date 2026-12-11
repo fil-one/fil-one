@@ -81,7 +81,7 @@ export function SplitButton({
           {items.map((item) => (
             <MenuItem key={item.label}>
               <button type="button" onClick={item.onClick} className="split-button__item">
-                {item.icon && <Icon component={item.icon} size={14} />}
+                {item.icon && <Icon component={item.icon} size={13} />}
                 <span>{item.label}</span>
               </button>
             </MenuItem>

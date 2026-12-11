@@ -150,9 +150,11 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
                   aria-label={label}
                   onClick={onClose}
                   className={[
-                    'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-ui transition-colors',
+                    'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-ui transition-colors duration-150 focus-visible:brand-outline',
                     collapsed ? 'justify-center' : '',
-                    isActive ? 'bg-brand-50 text-brand-700' : 'text-zinc-600 hover:bg-zinc-100',
+                    isActive
+                      ? 'bg-brand-50 text-brand-700'
+                      : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900',
                   ]
                     .filter(Boolean)
                     .join(' ')}

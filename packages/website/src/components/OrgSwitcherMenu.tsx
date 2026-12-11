@@ -81,7 +81,10 @@ export function OrgSwitcherMenu({ collapsed, testId, onNavigate }: OrgSwitcherMe
               <OrgAvatar name={orgName} logoUrl={logoUrl} className="h-6 w-6" />
               {!collapsed && (
                 <>
-                  <span className="min-w-0 flex-1 truncate text-left text-ui font-medium leading-tight text-zinc-900">
+                  <span
+                    className="min-w-0 flex-1 truncate text-left text-ui font-medium leading-tight text-zinc-900"
+                    title={orgName}
+                  >
                     {orgName}
                   </span>
                   <CaretDownIcon size={14} className="flex-shrink-0 text-zinc-400" />

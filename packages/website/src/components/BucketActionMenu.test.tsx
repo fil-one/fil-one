@@ -26,6 +26,22 @@ describe('BucketActionMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
   });
 
+  it('closes on Escape and returns focus to the trigger', () => {
+    render(<BucketActionMenu onDisable={() => {}} />);
+    const trigger = screen.getByRole('button', { name: 'Bucket actions' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('stays open on a key other than Escape', () => {
+    render(<BucketActionMenu onDisable={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(screen.getByRole('menuitem', { name: 'Stop indexing' })).toBeInTheDocument();
+  });
+
   it('calls onDisable and closes when Disable is clicked', () => {
     const onDisable = vi.fn();
     render(<BucketActionMenu onDisable={onDisable} />);

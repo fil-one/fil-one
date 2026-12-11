@@ -17,15 +17,16 @@ export function RecoveryCodeModal({ open, onDone, code }: RecoveryCodeModalProps
         <div className="mb-4">
           <Alert
             variant="amber"
-            description="This code will not be shown again. Save it somewhere safe — you can use it once to sign in if you lose your authenticator. After using it, you'll need to generate a new one."
+            description="This code will not be shown again. Save it somewhere safe: you can use it once to sign in if you lose your authenticator. After using it, you'll need to generate a new one."
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
           <p className="text-sm font-medium text-(--color-text-base)">Recovery code</p>
           <div className="flex items-center gap-2">
-            <div className="flex h-9 flex-1 items-center overflow-hidden rounded-md border border-(--input-border-color) bg-zinc-50 px-3">
-              <span className="truncate font-mono text-xs text-(--color-text-base)">{code}</span>
+            {/* Wraps rather than truncates: this is the only time the code is shown. */}
+            <div className="flex min-h-(--control-height-md) min-w-0 flex-1 items-center rounded-md border border-(--input-border-color) bg-zinc-50 px-3 py-2">
+              <span className="font-mono text-xs break-all text-(--color-text-base)">{code}</span>
             </div>
             <CopyButton size="md" value={code} />
           </div>

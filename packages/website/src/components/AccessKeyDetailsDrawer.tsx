@@ -94,9 +94,9 @@ export function AccessKeyDetailsDrawer({
               transformed ancestor once it is open. */}
           <TransitionChild
             as={Fragment}
-            enter="transition-transform duration-200 ease-out"
+            enter="transition-transform duration-200 ease-out motion-reduce:duration-0"
             enterFrom="translate-x-full"
-            leave="transition-transform duration-200 ease-in"
+            leave="transition-transform duration-200 ease-in motion-reduce:duration-0"
             leaveTo="translate-x-full"
           >
             <DialogPanel

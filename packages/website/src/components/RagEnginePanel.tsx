@@ -105,7 +105,7 @@ function SyncStripLabel({
 }) {
   if (busy) {
     return (
-      <span data-testid="rag-engine-sync-progress-label" className="text-zinc-700">
+      <span data-testid="rag-engine-sync-progress-label" className="tabular-nums text-zinc-700">
         <span className="font-medium text-zinc-900">Indexing</span>
         {' · '}
         {syncProgressLabel(status?.progress)}

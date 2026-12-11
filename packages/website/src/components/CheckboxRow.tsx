@@ -41,7 +41,8 @@ export function CheckboxRow({
         onChange={onChange}
         onClick={(e) => e.stopPropagation()}
       />
-      <div className="flex flex-col gap-0.5">
+      {/* Dimmed with the box, so a disabled row does not read as only half off. */}
+      <div className={'flex flex-col gap-0.5' + (disabled ? ' opacity-50' : '')}>
         <span className="text-xs font-medium text-zinc-900">{label}</span>
         <span className="text-meta text-zinc-500">{description}</span>
       </div>
