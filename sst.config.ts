@@ -1756,6 +1756,26 @@ export default $config({
       function: hubSpotContactSync.arn,
     });
 
+    // ── Trial emails ────────────────────────────────────────────────
+    // Welcome, setup help and the trial reminders the docs promise (days 15,
+    // 25, 31, 36, 38), sent through SendGrid. `SendGridApiKey` exists on
+    // staging and production alone; every other stage sends nothing.
+    // `WEBSITE_URL` is the console origin the emails link to.
+    const trialReminderSender = createFn('TrialReminderSender', {
+      handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
+      link: [billingTable, userInfoTable, ...(sendGridApiKey ? [sendGridApiKey] : [])],
+      environment: { WEBSITE_URL: siteUrl },
+      timeout: '300 seconds',
+      memory: '256 MB',
+    });
+
+    new sst.aws.CronV2('TrialReminderSenderCron', {
+      // Hourly at :45, clear of the other BillingTable scanners (on the hour,
+      // and HubSpot's at :30).
+      schedule: 'cron(45 * * * ? *)',
+      function: trialReminderSender.arn,
+    });
+
     // ── Owner-count drift checker (cron-based, repairs the counter) ──
     // The last-Owner invariant is a counter, and a counter with no
     // reconciliation path eventually lies: this recounts each org's Owners from
