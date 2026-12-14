@@ -25,6 +25,13 @@ export function requireTrialAccountId(accountId: string | undefined): string {
 export const SUBSCRIPTION_SK = 'SUBSCRIPTION';
 export const PROFILE_SK = 'PROFILE';
 
+/**
+ * BillingTable sort-key prefix for one trial or limit change
+ * (`TRIAL_CHANGE#{createdAt}#{requestId}`). Account deletion removes every row
+ * under this prefix, so the writer and the deleter share it.
+ */
+export const TRIAL_CHANGE_SK_PREFIX = 'TRIAL_CHANGE#';
+
 export interface BillingRow {
   subscriptionStatus?: string;
   subscriptionId?: string;
