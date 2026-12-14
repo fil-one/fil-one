@@ -173,6 +173,22 @@ const OPEN_ROUTE_ANSWERS: Record<string, (result: APIGatewayProxyStructuredResul
     expect(result.statusCode).toBe(400);
     expect(bodyMessage(result)).toBe('Invalid JSON body.');
   },
+  // The other website forms answer the same way.
+  ...Object.fromEntries(
+    [
+      'submit-contact-sales',
+      'submit-partner-application',
+      'submit-host-application',
+      'submit-trust-request',
+      'submit-support-request',
+    ].map((handler) => [
+      handler,
+      (result: APIGatewayProxyStructuredResultV2) => {
+        expect(result.statusCode).toBe(400);
+        expect(bodyMessage(result)).toBe('Invalid JSON body.');
+      },
+    ]),
+  ),
   // The signature is the webhook's whole authentication, and a body arriving
   // without one is refused before anything is read or written.
   'stripe-webhook': (result) => {

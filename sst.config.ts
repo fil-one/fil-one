@@ -1637,6 +1637,72 @@ export default $config({
           ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
         ],
       },
+      // The other website forms: Turnstile, three Attio calls, then the
+      // follow-up email and the marketing-list add, as the waitlist does.
+      'submit-contact-sales': {
+        timeout: '30 seconds',
+        // WEBSITE_URL for the logo link in the follow-up email.
+        extraEnv: { WEBSITE_URL: siteUrl },
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      'submit-partner-application': {
+        timeout: '30 seconds',
+        // WEBSITE_URL for the logo link in the follow-up email.
+        extraEnv: { WEBSITE_URL: siteUrl },
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      'submit-host-application': {
+        timeout: '30 seconds',
+        // WEBSITE_URL for the logo link in the follow-up email.
+        extraEnv: { WEBSITE_URL: siteUrl },
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      'submit-trust-request': {
+        timeout: '30 seconds',
+        // WEBSITE_URL for the logo link in the follow-up email.
+        extraEnv: { WEBSITE_URL: siteUrl },
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      'submit-support-request': {
+        timeout: '30 seconds',
+        // WEBSITE_URL for the logo link in the follow-up email.
+        extraEnv: { WEBSITE_URL: siteUrl },
+        extraLink: [
+          turnstileSecretKey,
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+          ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+        ],
+      },
+      // Console forms: a session instead of Turnstile, and Attio only.
+      'submit-console-contact-sales': {
+        timeout: '30 seconds',
+        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
+      },
+      'submit-console-support-request': {
+        timeout: '30 seconds',
+        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
+      },
       'stripe-webhook': {
         extraEnv: {
           STRIPE_WEBHOOK_SECRET_SSM_PATH: $interpolate`/filone/${$app.stage}/stripe-webhook-secret`,

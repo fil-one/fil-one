@@ -70,6 +70,11 @@ describe('ROUTE_MANIFEST', () => {
       'auth-callback',
       'auth-logout',
       'join-encryption-beta-waitlist',
+      'submit-contact-sales',
+      'submit-partner-application',
+      'submit-host-application',
+      'submit-trust-request',
+      'submit-support-request',
     ]);
     expect(byCategory('webhook')).toStrictEqual(['stripe-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);

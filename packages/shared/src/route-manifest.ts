@@ -1,4 +1,5 @@
 import type { Permission } from './permissions.ts';
+import { FORM_ROUTES } from './route-manifest-forms.ts';
 
 /**
  * Every API route, its authentication category, and what it requires of the
@@ -699,17 +700,8 @@ const MANIFEST = [
     requires: 'billing.manage',
   },
 
-  // ── Website forms ────────────────────────────────────────────────
-  // Posted by filone.com visitors, who have no console session. filone.com
-  // proxies /api/forms/* here, so the browser sees its own origin and the API's
-  // CORS stays locked to the console. Turnstile, checked in the handler, is
-  // what stands between the route and a bot.
-  {
-    method: 'POST',
-    path: '/api/forms/encryption-beta-waitlist',
-    handler: 'join-encryption-beta-waitlist',
-    category: 'public',
-  },
+  // Website and console forms: see route-manifest-forms.ts.
+  ...FORM_ROUTES,
 
   // ── Webhooks ─────────────────────────────────────────────────────
   { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },

@@ -31,6 +31,7 @@ export const ATTIO_PERSON_ATTRIBUTES = {
   utmCampaign: 'utm_campaign',
   utmTerm: 'utm_term',
   utmContent: 'utm_content',
+  jobTitle: 'job_title',
 } as const;
 
 export type AttioPersonAttribute = keyof typeof ATTIO_PERSON_ATTRIBUTES;
@@ -75,8 +76,12 @@ export async function assertPerson(fields: PersonFields): Promise<string> {
   const { firstName, lastName } = splitName(fields.name);
   const values: Record<string, unknown> = {
     email_addresses: [{ email_address: fields.email }],
-    name: [{ first_name: firstName, last_name: lastName, full_name: fields.name }],
   };
+  // A form without a name (a console login that never set one) leaves the
+  // person's name in Attio as it is.
+  if (fields.name.trim()) {
+    values.name = [{ first_name: firstName, last_name: lastName, full_name: fields.name }];
+  }
   for (const [key, value] of Object.entries(fields.attributes)) {
     if (value === undefined) continue;
     // `Object.entries` widens the key to string; `PersonFields` admits only
@@ -117,6 +122,31 @@ export async function hasListEntry(list: string, personRecordId: string): Promis
 export async function addListEntry(list: string, personRecordId: string): Promise<void> {
   await request('add list entry', 'PUT', `/v2/lists/${encodeURIComponent(list)}/entries`, {
     data: { parent_record_id: personRecordId, parent_object: 'people', entry_values: {} },
+  });
+}
+
+/**
+ * A value for a list entry attribute: text, a select option's title, or the
+ * titles of a multi-select's options. Attio matches a select by its title.
+ */
+export type ListEntryValue = string | string[];
+
+/**
+ * Add a new entry for the person on `list`, even when they already have one:
+ * the forms that use this (contact sales, support, applications) are one
+ * request each, and each submission keeps its own answers.
+ */
+export async function createListEntry(
+  list: string,
+  personRecordId: string,
+  entryValues: Record<string, ListEntryValue | undefined>,
+): Promise<void> {
+  const values: Record<string, ListEntryValue> = {};
+  for (const [key, value] of Object.entries(entryValues)) {
+    if (value !== undefined && value !== '') values[key] = value;
+  }
+  await request('create list entry', 'POST', `/v2/lists/${encodeURIComponent(list)}/entries`, {
+    data: { parent_record_id: personRecordId, parent_object: 'people', entry_values: values },
   });
 }
 

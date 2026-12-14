@@ -15,7 +15,7 @@ vi.mock('../lib/api.js', async (importOriginal) => {
   return { ...actual, getMe: (...args: unknown[]) => mockGetMe(...args) };
 });
 
-vi.mock('../lib/hubspot.js', () => ({
+vi.mock('../lib/console-forms.js', () => ({
   submitSupportForm: (...args: unknown[]) => mockSubmitSupportForm(...args),
 }));
 
@@ -101,7 +101,7 @@ describe('SupportPage', () => {
     expect(mockSubmitSupportForm).not.toHaveBeenCalled();
   });
 
-  it('sends the account email, name and organization with the message', () => {
+  it('sends the message and leaves the account details to the session', () => {
     renderWithAccount({
       email: 'any@example.com',
       name: 'any name',
@@ -114,9 +114,6 @@ describe('SupportPage', () => {
     send();
 
     expect(mockSubmitSupportForm).toHaveBeenCalledWith({
-      name: 'any name',
-      organization: { name: 'any-org', id: 'any-org-id' },
-      email: 'any@example.com',
       categories: ['PRODUCT_ISSUE'],
       message: 'any message',
     });
@@ -144,8 +141,6 @@ describe('SupportPage', () => {
     send();
 
     expect(mockSubmitSupportForm).toHaveBeenCalledWith({
-      name: undefined,
-      organization: undefined,
       email: 'typed@example.com',
       categories: ['PRODUCT_ISSUE'],
       message: 'any message',

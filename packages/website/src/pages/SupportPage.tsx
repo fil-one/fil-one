@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DOCS_URL } from '@filone/shared';
+import type { SupportCategory } from '@filone/shared';
 import { z } from 'zod';
 
 import { PageLayout } from '../components/PageLayout.js';
@@ -18,7 +19,7 @@ import { Skeleton } from '../components/Skeleton';
 import { Textarea } from '../components/TextArea';
 import { useToast } from '../components/Toast';
 import { getMe } from '../lib/api.js';
-import { submitSupportForm } from '../lib/hubspot.js';
+import { submitSupportForm } from '../lib/console-forms.js';
 import { queryKeys, ME_STALE_TIME } from '../lib/query-client.js';
 
 // ---------------------------------------------------------------------------
@@ -139,11 +140,11 @@ export function SupportPage() {
     if (Object.keys(nextErrors).length > 0) return;
     setSubmitting(true);
     try {
+      // The API takes the name, address and organization from the session;
+      // an account without an address sends the one typed here.
       await submitSupportForm({
-        name: me?.name,
-        organization: me && { name: me.orgName, id: me.orgId },
-        email: me?.email || formEmail.trim(),
-        categories: [formCategory],
+        ...(me?.email ? {} : { email: formEmail.trim() }),
+        categories: [formCategory as SupportCategory],
         message: formMessage.trim(),
       });
       setFormEmail('');

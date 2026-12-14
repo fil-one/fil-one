@@ -9,7 +9,7 @@ import { Textarea } from '../TextArea';
 import { Button } from '../Button';
 import { useToast } from '../Toast';
 import { getMe } from '../../lib/api.js';
-import { submitContactSalesForm } from '../../lib/hubspot.js';
+import { submitContactSalesForm } from '../../lib/console-forms.js';
 import { queryKeys, ME_STALE_TIME } from '../../lib/query-client.js';
 
 type ContactSalesDialogProps = {
