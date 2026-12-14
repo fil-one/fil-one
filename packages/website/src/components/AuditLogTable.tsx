@@ -216,7 +216,7 @@ function AuditRow({ event, expanded, onToggleExpand, onFilterActor }: RowProps) 
           </Table.RowButton>
           {event.phase && <PhaseNote event={event} />}
         </Table.Cell>
-        <Table.Cell className="text-ui">
+        <Table.Cell>
           {event.actor.kind === 'user' ? (
             <button
               type="button"
