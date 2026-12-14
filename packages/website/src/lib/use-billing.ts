@@ -15,6 +15,7 @@ import type { BillingInfo, CreateSetupIntentResponse, UsageResponse } from '@fil
 import { useToast } from '../components/Toast';
 import { activateSubscription, apiRequest, getBilling, getInvoices, getUsage } from './api.js';
 import { queryKeys, USAGE_STALE_TIME } from './query-client.js';
+import { paymentMethodSavedMessage } from './billing-view.js';
 import { usePermittedDialog } from './use-permitted-dialog.js';
 
 /**
@@ -110,6 +111,8 @@ export interface BillingFlows {
   backToPlan: () => void;
   /** Puts a different card on file instead of reusing the saved one. */
   useDifferentCard: () => void;
+  /** Adds a card without opening the plan chooser. A contract uses this. */
+  startCardSetup: () => Promise<void>;
   selectPayAsYouGo: () => Promise<void>;
   /** Closes the card form, naming the promo code the subscription started with. */
   paymentSucceeded: (promotionCode?: string) => void;
@@ -245,11 +248,7 @@ export function useBillingFlows(
   function paymentSucceeded(promotionCode?: string) {
     dialogs.setPaymentOpen(false);
     setClientSecret('');
-    toast.success(
-      promotionCode
-        ? `Subscription activated with promo code ${promotionCode}`
-        : 'Subscription activated!',
-    );
+    toast.success(paymentMethodSavedMessage(billing?.subscription, promotionCode));
     refreshBilling();
   }
 
@@ -265,6 +264,7 @@ export function useBillingFlows(
     canReactivateWithSavedCard,
     useDifferentCard,
     selectPayAsYouGo,
+    startCardSetup: startNewCardFlow,
     paymentSucceeded,
     refreshSetupIntent,
     openStripePortal,

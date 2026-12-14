@@ -20,7 +20,7 @@ import {
   type ReturnValue,
 } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import { Resource } from 'sst';
 import { getDynamoClient } from './ddb-client.ts';
 import type { SubscriptionRecord } from './dynamo-records.ts';
@@ -106,9 +106,55 @@ export async function getSubscription(
 /** The attributes a writer reads to check the row still names the objects its event is about. */
 export const BILLING_IDENTITY_PROJECTION = 'stripeCustomerId, subscriptionId';
 
-/** The attributes a cancellation reads to size the grace period it starts. */
+/**
+ * The attributes a cancellation reads to size the grace period it starts,
+ * plus the contract mark so a contract row alerts instead of entering grace.
+ */
 export const GRACE_STATE_PROJECTION =
-  'subscriptionStatus, canceledAt, gracePeriodEndsAt, trialEndsAt';
+  'subscriptionStatus, billingMode, subscriptionId, canceledAt, gracePeriodEndsAt, trialEndsAt';
+
+/** The attributes that say whether a manual row is a contract. */
+export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode';
+
+/**
+ * The billing row whose `stripeCustomerId` is this customer, if there is one.
+ *
+ * The table is keyed by org and has no index on the customer id. `customer.deleted`
+ * is the reader: it has to find a manual row when the deleted customer names no org.
+ */
+export async function findSubscriptionByStripeCustomerId(customerId: string): Promise<
+  | {
+      orgId: string;
+      subscriptionStatus?: string;
+      billingMode?: string;
+    }
+  | undefined
+> {
+  const rows = await scanSubscriptions<{
+    pk: string;
+    orgId: string;
+    userId?: string;
+    subscriptionId?: string;
+    subscriptionStatus?: string;
+    billingMode?: string;
+  }>({
+    job: 'customer-deleted',
+    filterExpression: 'sk = :sk AND stripeCustomerId = :customerId',
+    expressionAttributeValues: {
+      ':sk': { S: SubscriptionKeys.sk() },
+      ':customerId': { S: customerId },
+    },
+    limit: 1,
+    select: (record, owner) => ({
+      ...owner,
+      ...(typeof record.subscriptionStatus === 'string'
+        ? { subscriptionStatus: record.subscriptionStatus }
+        : {}),
+      ...(typeof record.billingMode === 'string' ? { billingMode: record.billingMode } : {}),
+    }),
+  });
+  return rows[0];
+}
 
 /**
  * A condition clause, and its value, that refuses a write to an org billed by
@@ -125,10 +171,17 @@ export const NOT_BILLED_MANUALLY = {
 } as const;
 
 /**
- * The scan filter for the subscriptions whose storage is metered to Stripe.
+ * The scan filter for subscriptions whose stored billing period the drift
+ * checker compares with Stripe.
+ *
+ * An org billed manually is left out, including one marked as a contract.
+ * A contract's stored period goes stale, because webhook writes skip a manual
+ * row, so the drift checker would compare the wrong window. Usage reporting
+ * uses {@link USAGE_REPORT_SUBSCRIPTIONS} and reads the period from Stripe
+ * for contract rows.
+ *
  * `attribute_not_exists(deletedAt)` is redundant against the status a scrub
- * writes, and deliberately so: either alone keeps a torn-down org out. An org
- * billed manually is invoiced by hand, so Stripe gets none of its usage.
+ * writes, and deliberately so: either alone keeps a torn-down org out.
  */
 export const METERED_SUBSCRIPTIONS = {
   filterExpression:
@@ -138,6 +191,27 @@ export const METERED_SUBSCRIPTIONS = {
     ':sk': { S: 'SUBSCRIPTION' },
     ':canceled': { S: SubscriptionStatus.Canceled },
     ':manual': { S: SubscriptionStatus.Manual },
+  },
+} as const;
+
+/**
+ * The scan filter for the usage report.
+ *
+ * Self-serve rows are the same set as {@link METERED_SUBSCRIPTIONS}, so they
+ * still need a subscription id. A contract row is included even when that id
+ * is missing: the worker then alerts instead of metering nothing in silence.
+ * An unmarked manual row stays out. The worker reads a contract's period from
+ * Stripe rather than the dates stored on the row.
+ */
+export const USAGE_REPORT_SUBSCRIPTIONS = {
+  filterExpression:
+    'sk = :sk AND subscriptionStatus <> :canceled AND attribute_not_exists(deletedAt) ' +
+    'AND ((subscriptionStatus <> :manual AND attribute_exists(subscriptionId)) OR billingMode = :contract)',
+  expressionAttributeValues: {
+    ':sk': { S: 'SUBSCRIPTION' },
+    ':canceled': { S: SubscriptionStatus.Canceled },
+    ':manual': { S: SubscriptionStatus.Manual },
+    ':contract': { S: BillingMode.Contract },
   },
 } as const;
 

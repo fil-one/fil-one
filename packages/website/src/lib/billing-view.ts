@@ -8,7 +8,13 @@
 // from the price the subscription is billed on, and where they are absent this
 // module says "see your agreement" rather than filling the gap in.
 
-import { PlanId, SubscriptionStatus, TB_BYTES, getTrialCapLimits } from '@filone/shared';
+import {
+  BillingMode,
+  PlanId,
+  SubscriptionStatus,
+  TB_BYTES,
+  getTrialCapLimits,
+} from '@filone/shared';
 import type {
   BillingInfo,
   Subscription,
@@ -427,6 +433,35 @@ export function showsSalesPitch(status: SubscriptionStatus): boolean {
  * card genuinely does need adding before the trial runs out.
  */
 export type PaymentPosture = 'card' | 'invoiced' | 'needs-card';
+
+/**
+ * Whether this account may add or change a card in the console.
+ *
+ * A self-serve account may. A manual account may only when the API says it is
+ * a contract, which it does only while contract card setup is enabled.
+ */
+export function allowsPaymentMethodChange(subscription: {
+  status: SubscriptionStatus;
+  billingMode?: BillingMode;
+}): boolean {
+  if (subscription.status !== SubscriptionStatus.Manual) return true;
+  return subscription.billingMode === BillingMode.Contract;
+}
+
+/**
+ * What the card form says once Stripe has saved the card.
+ *
+ * A contract stays a contract: the card is on file and the subscription is
+ * not activated. A self-serve account just started or changed its plan.
+ */
+export function paymentMethodSavedMessage(
+  subscription: { billingMode?: BillingMode } | undefined,
+  promotionCode?: string,
+): string {
+  if (subscription?.billingMode === BillingMode.Contract) return 'Card saved.';
+  if (promotionCode) return `Subscription activated with promo code ${promotionCode}`;
+  return 'Subscription activated!';
+}
 
 export function paymentPosture(billing: BillingInfo): PaymentPosture {
   if (billing.paymentMethod) return 'card';

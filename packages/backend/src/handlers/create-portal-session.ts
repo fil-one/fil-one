@@ -6,6 +6,7 @@ import type { CreatePortalSessionResponse } from '@filone/shared';
 import { getStripeClient } from '../lib/stripe-client.ts';
 import { resolveOrigin } from '../lib/resolve-origin.ts';
 import { getSubscription } from '../lib/subscription-store.ts';
+import { canSetupContractCard } from '../lib/contract-card-setup-flag.ts';
 import { billedManuallyResponse, ResponseBuilder } from '../lib/response-builder.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
@@ -30,7 +31,9 @@ export async function baseHandler(event: AuthenticatedEvent): Promise<APIGateway
     return new ResponseBuilder().status(400).body({ message: 'No billing record found.' }).build();
   }
 
-  if (record.subscriptionStatus === SubscriptionStatus.Manual) return billedManuallyResponse();
+  if (record.subscriptionStatus === SubscriptionStatus.Manual && !canSetupContractCard(record)) {
+    return billedManuallyResponse();
+  }
 
   const { stripeCustomerId } = record;
 

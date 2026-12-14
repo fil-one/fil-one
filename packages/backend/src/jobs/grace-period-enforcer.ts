@@ -7,6 +7,7 @@ import {
   syncTenantStatusInProvisionedNetworks,
 } from '../lib/region-helpers.ts';
 import { getStripeClient, isStripeResourceMissing } from '../lib/stripe-client.ts';
+import { contractSubscriptionMustNotBeCanceled } from './contract-stripe-events.ts';
 import {
   getSubscription,
   isConditionalCheckFailure,
@@ -127,6 +128,9 @@ async function scanGracePeriodCandidates(nowMs: number): Promise<Candidate[]> {
     },
     select: (record, owner) => {
       const subscriptionStatus = record.subscriptionStatus as string;
+      // A manual row, including a contract, is never auto-canceled and never
+      // write-locked. The scan filter already leaves these statuses out.
+      if (subscriptionStatus === SubscriptionStatus.Manual) return undefined;
       if (subscriptionStatus === SubscriptionStatus.Trialing) {
         const trialEndsAt = record.trialEndsAt as string | undefined;
         if (!trialEndsAt || new Date(trialEndsAt).getTime() >= nowMs) return undefined;
@@ -168,6 +172,16 @@ async function cancelSubscriptionAndDisableTenant(
   const subscription = candidate.subscriptionId
     ? await retrieveIfExists(candidate.subscriptionId)
     : undefined;
+
+  // A contract, an invoiced subscription, or a manual row stays,
+  // even when this row is still grace_period. Canceling it here would end the
+  // subscription the emailed invoice is paying.
+  if (
+    subscription &&
+    (await contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId))
+  ) {
+    return 'skipped';
+  }
 
   // The row is behind Stripe: a subscription that still bills means the
   // customer is paying, and disabling them is not this job's call.
@@ -237,6 +251,13 @@ function skipLiveSubscription(
   return 'skipped';
 }
 
+async function expiredTrialNamesContract(candidate: Candidate): Promise<boolean> {
+  if (!candidate.subscriptionId) return false;
+  const subscription = await retrieveIfExists(candidate.subscriptionId);
+  if (!subscription) return false;
+  return contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId);
+}
+
 async function retrieveIfExists(subscriptionId: string): Promise<Stripe.Subscription | undefined> {
   try {
     return await getStripeClient().subscriptions.retrieve(subscriptionId);
@@ -250,6 +271,9 @@ async function retrieveIfExists(subscriptionId: string): Promise<Stripe.Subscrip
 // started, with the same deadline, then write-lock the tenant. Only while the
 // row is still trialing: a card added since the scan has ended the trial.
 async function startTrialGrace(candidate: Candidate, now: Date): Promise<CandidateOutcome> {
+  // An expired trial row can still name a contract subscription. Moving it
+  // into grace would let a later run cancel that subscription.
+  if (await expiredTrialNamesContract(candidate)) return 'skipped';
   try {
     await updateSubscriptionByUser(candidate, {
       UpdateExpression:
