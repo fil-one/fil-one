@@ -21,7 +21,10 @@ import {
   mapStripeStatus,
 } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
-import { isStripeContractBillingMode } from '../lib/contract-billing.ts';
+import {
+  isStripeContractBillingMode,
+  subscriptionUpdateWouldReduceAccess,
+} from '../lib/contract-billing.ts';
 import {
   alertIfContractCancellation,
   alertIfManualPastDueWriteRefused,
@@ -323,9 +326,9 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const eventUserId = subscription.metadata?.userId || undefined;
   const eventOrgId = resolveOrgId(subscription.metadata);
 
-  // The subscription already names the org the row is keyed by. The billing
-  // row says whether this could be a contract. A self-serve row is written
-  // with no further Stripe call. A manual row still checks a customer-only tag.
+  // The subscription already names the org the row is keyed by. A manual row,
+  // and a self-serve row whose update would reduce access, read the customer
+  // before writing. An active or trialing update with no cancel date does not.
   if (eventUserId && eventOrgId) {
     if (await holdUpdateWhenBillingRowCouldBeContract(subscription, eventOrgId)) return;
     await updateBillingRecord({
@@ -338,10 +341,13 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   }
 
   // The subscription does not name the org, so the customer has to be read
-  // for the write. That same read applies a customer-only contract tag.
+  // for the write. An update that would reduce access applies a customer-only
+  // contract tag first, and a failed read retries instead of writing.
   // Writing with no org resolves nothing and throws MissingOrgIdError, which
   // no retry can fix.
-  const held = await holdCustomerTaggedSubscriptionUpdate(subscription);
+  const held = subscriptionUpdateWouldReduceAccess(subscription)
+    ? await holdCustomerTaggedSubscriptionUpdate(subscription)
+    : { held: false as const, customer: undefined };
   if (held.held) return;
   const customer = held.customer ?? (await stripe.customers.retrieve(customerId));
   if ('deleted' in customer && customer.deleted) {

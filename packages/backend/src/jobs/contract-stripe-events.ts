@@ -11,6 +11,8 @@ import {
   isSelfServeCardFailure,
   isStripeContractBillingMode,
   isTaggedContractSibling,
+  subscriptionStatusWouldReduceAccess,
+  subscriptionUpdateWouldReduceAccess,
 } from '../lib/contract-billing.ts';
 import {
   alertContractBillingIssue,
@@ -305,13 +307,14 @@ function customerIdOf(
  */
 export async function noteUnchangedContractSubscription(
   subscription: Stripe.Subscription,
+  orgId = resolveOrgId(subscription.metadata),
 ): Promise<void> {
-  if (isPastDueOrUnpaid(subscription.status)) {
-    await alertPastDueSubscription(subscription, resolveOrgId(subscription.metadata));
+  if (subscriptionStatusWouldReduceAccess(subscription.status)) {
+    await alertPastDueSubscription(subscription, orgId);
     return;
   }
   if (isCancellationScheduled(subscription)) {
-    await alertScheduledCancellation(subscription);
+    await alertScheduledCancellation(subscription, orgId);
     return;
   }
   console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
@@ -368,12 +371,13 @@ async function scheduledCancelShouldAlert(
 }
 
 /**
- * Stop a subscription update when the billing row may be a contract and the
- * tag is only on the customer.
+ * Stop a subscription update that must not change a contract's access.
  *
- * A self-serve row returns false without calling Stripe. A manual row reads
- * the customer, and then the same rule as {@link holdCustomerTaggedSubscriptionUpdate}
- * applies.
+ * A manual row always reads the customer. A self-serve row reads the customer
+ * only when this update would reduce access or schedule a cancel. A customer
+ * tagged `billing_mode=contract` is then left unwritten, and the contract
+ * alert carries the org. A failed customer read throws, so the event retries
+ * instead of writing.
  */
 export async function holdUpdateWhenBillingRowCouldBeContract(
   subscription: Stripe.Subscription,
@@ -383,7 +387,9 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
-  if (!billingRowCouldBeContract(stored)) return false;
+  if (!billingRowCouldBeContract(stored) && !subscriptionUpdateWouldReduceAccess(subscription)) {
+    return false;
+  }
   return (await holdCustomerTaggedSubscriptionUpdate(subscription)).held;
 }
 
@@ -395,10 +401,11 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
  * contract, unless another open subscription carries the tag, in which case
  * the update is a leftover and is left unwritten and unalerted.
  *
- * The caller uses this when the billing row is manual, or when the
- * subscription does not name its org and the customer has to be read anyway.
- * When the update is not held, `customer` is the one this call already
- * retrieved, so the caller does not retrieve it again.
+ * The caller uses this when the billing row is manual, when a self-serve
+ * update would reduce access, or when the subscription does not name its org
+ * and this update would reduce access. When the update is not held,
+ * `customer` is the one this call already retrieved, so the caller does not
+ * retrieve it again. A failed retrieve throws.
  */
 export async function holdCustomerTaggedSubscriptionUpdate(
   subscription: Stripe.Subscription,
@@ -412,7 +419,10 @@ export async function holdCustomerTaggedSubscriptionUpdate(
   if (await customerKeepsAnotherContractSubscription(customerId, subscription.id)) {
     return { held: true };
   }
-  await noteUnchangedContractSubscription(subscription);
+  await noteUnchangedContractSubscription(
+    subscription,
+    resolveOrgId(subscription.metadata, metadataOf(customer)),
+  );
   return { held: true };
 }
 

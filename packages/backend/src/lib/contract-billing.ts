@@ -1,4 +1,4 @@
-import { BillingMode, SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus, mapStripeStatus } from '@filone/shared';
 import type Stripe from 'stripe';
 import { resolveOrgId } from './billing-org-lookup.ts';
 
@@ -26,15 +26,44 @@ export function isContractBillingRow(
 }
 
 /**
- * Whether a subscription update has to read the Stripe customer before it writes.
+ * A manual row may be a contract whose tag is only on the customer.
  *
- * A manual row may be a contract whose tag is only on the customer. Any other
- * status is a self-serve update, and that update does not call Stripe again.
+ * A self-serve row is not this. An update that would reduce access still
+ * reads that row's customer before it writes.
  */
 export function billingRowCouldBeContract(
   record: { subscriptionStatus?: string } | undefined,
 ): boolean {
   return record?.subscriptionStatus === SubscriptionStatus.Manual;
+}
+
+/**
+ * A Stripe status the access guard would turn into read-only or no access.
+ *
+ * `past_due`, `unpaid`, and `paused` become read-only. `incomplete_expired`
+ * becomes canceled. A literal `canceled` does not: the deletion event owns it.
+ */
+export function subscriptionStatusWouldReduceAccess(status: string): boolean {
+  if (status === 'canceled') return false;
+  const mapped = mapStripeStatus(status);
+  return mapped === SubscriptionStatus.PastDue || mapped === SubscriptionStatus.Canceled;
+}
+
+/**
+ * An untagged subscription update that must not be written onto a contract.
+ *
+ * A cancel date reduces access even while the status is still `active` or
+ * `trialing`. Those two statuses with no cancel date do not, so the update
+ * can be written without reading the customer.
+ */
+export function subscriptionUpdateWouldReduceAccess(subscription: {
+  status: string;
+  cancel_at_period_end?: boolean | null;
+  cancel_at?: number | null;
+}): boolean {
+  if (subscription.cancel_at_period_end === true) return true;
+  if (typeof subscription.cancel_at === 'number' && subscription.cancel_at > 0) return true;
+  return subscriptionStatusWouldReduceAccess(subscription.status);
 }
 
 export function isStripeContractBillingMode(metadata: Stripe.Metadata | null | undefined): boolean {

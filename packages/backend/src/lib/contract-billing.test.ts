@@ -8,6 +8,7 @@ import {
   decideContractMeter,
   billingRowCouldBeContract,
   isContractBillingRow,
+  subscriptionUpdateWouldReduceAccess,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
   readContractPeriodStart,
@@ -84,6 +85,28 @@ describe('billingRowCouldBeContract', () => {
 
   it('is not a possible contract when the org has no billing row', () => {
     expect(billingRowCouldBeContract(undefined)).toBe(false);
+  });
+});
+
+describe('subscriptionUpdateWouldReduceAccess', () => {
+  it.each(['active', 'trialing'])(
+    'does not reduce access for a %s subscription with no cancel date',
+    (status) => {
+      expect(subscriptionUpdateWouldReduceAccess({ status })).toBe(false);
+    },
+  );
+
+  it.each(['past_due', 'unpaid', 'paused', 'incomplete_expired'])(
+    'reduces access when the status is %s',
+    (status) => {
+      expect(subscriptionUpdateWouldReduceAccess({ status })).toBe(true);
+    },
+  );
+
+  it('reduces access when an active subscription is set to cancel', () => {
+    expect(
+      subscriptionUpdateWouldReduceAccess({ status: 'active', cancel_at_period_end: true }),
+    ).toBe(true);
   });
 });
 
