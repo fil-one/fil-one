@@ -30,6 +30,7 @@ import {
   handlePaymentFailed,
   isDeletedStripeCustomer,
   keepAccountOnCustomerDeleted,
+  holdCustomerTaggedSubscriptionUpdate,
   noteUnchangedContractSubscription,
 } from './contract-stripe-events.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
@@ -315,6 +316,12 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
     return;
   }
 
+  // A customer-only contract tag is the same as a tag on the subscription:
+  // the row is not written. A leftover beside a tagged contract subscription
+  // is not written either, and does not raise the contract's alerts.
+  const held = await holdCustomerTaggedSubscriptionUpdate(subscription);
+  if (held.held) return;
+
   // Find billing record by Stripe customer ID — we need to scan or use a GSI.
   // For MVP, use metadata.userId set during customer creation.
   // Empty-string metadata reads the same as absent, here and in resolveOrgId.
@@ -322,7 +329,7 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const eventOrgId = resolveOrgId(subscription.metadata);
 
   // The subscription already names the org the row is keyed by, so it
-  // addresses the write on its own and the customer lookup is skipped.
+  // addresses the write on its own.
   if (eventUserId && eventOrgId) {
     await updateBillingRecord({
       userId: eventUserId,
@@ -335,10 +342,10 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
 
   // Whatever the subscription is missing, the customer may still carry: a
   // subscription created before the metadata stamped an orgId names none, and
-  // the org is the key the row is written under. Fetch the customer and resolve
-  // against both — writing with no org resolves nothing and throws
+  // the org is the key the row is written under. The customer was retrieved
+  // for the contract-tag check. Writing with no org resolves nothing and throws
   // MissingOrgIdError, which no retry can fix.
-  const customer = await stripe.customers.retrieve(customerId);
+  const customer = held.customer ?? (await stripe.customers.retrieve(customerId));
   if ('deleted' in customer && customer.deleted) {
     console.warn('[stripe-webhook] Customer deleted, skipping subscription update', {
       customerId,

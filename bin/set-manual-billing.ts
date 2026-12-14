@@ -7,19 +7,22 @@
 // gives it full access whatever its Stripe customer or leftover trial
 // subscription does next. Nothing in Stripe is changed.
 //
-// --contract marks that manual row as a contract (`billingMode = contract`).
+// --contract marks that manual row as a contract (`billingMode = contract`) and
+// writes `--subscription-id`, the contract subscription usage reporting meters.
 // The status stays manual, so the account is still never auto-locked and never
-// auto-canceled. Usage reporting then sends the contract's storage to Stripe.
-// On a row that is not manual yet, --contract moves it to manual as well.
+// auto-canceled. Grace and cancellation markers are cleared. On `--execute` the
+// org's tenants are set active, so a lock left from a trial or a grace period
+// does not keep the customer out. On a row that is not manual yet, --contract
+// moves it to manual as well.
 //
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
 // tenants and disables them when it ends, and the customer can pay by card in
 // the meantime. A row with billingMode=contract is refused and left as it is.
 //
-// The write only touches the billing row. An org that was in a grace period or
-// canceled may still have write-locked or disabled tenants, and the run warns
-// when it was; unlock those by hand.
+// Without --contract, the write only touches the billing row. An org that was
+// in a grace period or canceled may still have write-locked or disabled
+// tenants, and the run warns when it was; unlock those by hand.
 //
 // DRY RUN BY DEFAULT; --execute writes. The write is conditioned on the status
 // the run read and, for a revert, on the contract mark still being absent or
@@ -36,11 +39,12 @@ import { parseCli } from './lib/args.ts';
 const cli = parseCli({
   script: './bin/set-manual-billing.ts',
   flags: ['--revert', '--contract'],
-  options: ['--org-id'],
+  options: ['--org-id', '--subscription-id'],
   help: [
-    '--org-id <orgId>  Required. The org to move onto manual billing.',
-    '--revert          Move the org off manual billing into the paid grace period.',
-    '--contract        Mark the manual row as a contract. Status stays manual.',
+    '--org-id <orgId>              Required. The org to move onto manual billing.',
+    '--revert                      Move the org off manual billing into the paid grace period.',
+    '--contract                    Mark the manual row as a contract. Status stays manual.',
+    '--subscription-id <sub_...>   Required with --contract. The contract subscription to meter.',
   ],
   runbook: 'bin/README.md',
 });
@@ -54,7 +58,8 @@ import {
 import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 import { SubscriptionKeys } from '@filone/backend/src/lib/subscription-store.ts';
 import { decodeRow, text } from './lib/dynamo.ts';
-import { planManualBilling } from './lib/manual-billing.ts';
+import { planManualBilling, runManualBillingUpdate } from './lib/manual-billing.ts';
+import { ContractTenantUnlockError, setOrgTenantsActive } from './lib/stage-tenant-unlock.ts';
 import { assertStageResources, awsRegionForStage, resolveStageTables } from './lib/stage.ts';
 
 const orgId = cli.option('--org-id');
@@ -64,6 +69,7 @@ if (!orgId) {
 }
 const mode = cli.flag('--revert') ? 'revert' : 'set';
 const contract = cli.flag('--contract');
+const subscriptionId = cli.option('--subscription-id');
 if (contract && mode === 'revert') {
   console.error('Refused: --contract cannot be combined with --revert. Nothing was written.');
   process.exit(1);
@@ -92,6 +98,7 @@ console.log('');
 const plan = planManualBilling({
   mode,
   contract,
+  subscriptionId,
   row: row && { subscriptionStatus: row.subscriptionStatus, billingMode: row.billingMode },
   now: new Date(),
 });
@@ -104,6 +111,9 @@ const { update, warnings } = plan.value;
 console.log(`  ${update.UpdateExpression}`);
 console.log(`  if ${update.ConditionExpression}`);
 for (const warning of warnings) console.log(`\nWARNING: ${warning}`);
+if (plan.value.unlockTenants) {
+  console.log('  tenants: set active after the billing row is written');
+}
 console.log('');
 
 if (!cli.execute) {
@@ -112,7 +122,16 @@ if (!cli.execute) {
 }
 
 try {
-  await dynamo.send(new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }));
+  await runManualBillingUpdate({
+    execute: true,
+    plan: plan.value,
+    write: async () => {
+      await dynamo.send(
+        new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }),
+      );
+    },
+    unlockTenants: () => setOrgTenantsActive(cli.stage, orgId),
+  });
 } catch (err) {
   if (err instanceof ConditionalCheckFailedException) {
     const changed =
@@ -120,6 +139,13 @@ try {
         ? 'Refused: the billing row changed since it was read. A contract mark may have been added, or account teardown may have scrubbed it. Nothing was written.'
         : 'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.';
     console.error(changed);
+    process.exit(1);
+  }
+  if (err instanceof ContractTenantUnlockError) {
+    console.error(err.message);
+    console.error(
+      'The billing row was updated. Re-run ./bin/unlock-tenants.ts --stage <stage> --org-id <orgId> --execute.',
+    );
     process.exit(1);
   }
   throw err;

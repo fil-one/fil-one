@@ -1655,11 +1655,23 @@ export default $config({
     // ── Usage reporting (cron-based) ────────────────────────────────
     const usageWorker = createFn('UsageReportingWorker', {
       handler: 'packages/backend/src/jobs/usage-reporting-worker.handler',
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
+      // Slack secrets are the contract-alert DM only. They are created with
+      // the placeholder `unset`, so a stage deploys before anyone sets them
+      // and a missing value only logs.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
       environment: {
         ...orchestratorEnv,
         STRIPE_METER_EVENT_NAME: stripeMeterEventName,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        ...contractAlertEnv,
       },
       timeout: '60 seconds',
       memory: '256 MB',

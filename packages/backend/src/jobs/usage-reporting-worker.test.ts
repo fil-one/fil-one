@@ -154,6 +154,8 @@ describe('usage-reporting-worker', () => {
     mockCustomersRetrieve.mockResolvedValue({ id: 'cus_123', metadata: {} });
     mockSubscriptionsList.mockResolvedValue({ data: [] });
     Resource.StripePriceId.value = '';
+    delete process.env.SLACK_BOT_TOKEN;
+    delete process.env.SLACK_ALERTS_DM_USER_ID;
     mockGetTenantUsageMetrics.mockResolvedValue({ storage: [], egress: [] });
     // Default: org provisioned in Aurora only (mirrors the previous Aurora-only basePayload).
     mockAuroraIsTenantReady.mockReturnValue('aurora-tenant-123');
@@ -167,6 +169,7 @@ describe('usage-reporting-worker', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   // The payload was built by a scan that predates the deletion, so it must not
@@ -295,6 +298,64 @@ describe('usage-reporting-worker', () => {
         subscriptionId: 'sub_123',
         orgId: 'org-1',
       }),
+    );
+    warn.mockRestore();
+  });
+
+  it('posts a usage skip to Slack when the alert env is set', async () => {
+    const token = 'xoxb-000000000000-YOUR_BOT_TOKEN_HERE';
+    const userId = 'U0123456789';
+    process.env.SLACK_BOT_TOKEN = token;
+    process.env.SLACK_ALERTS_DM_USER_ID = userId;
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchImpl);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ metadata: {}, status: 'active' }),
+    );
+    mockCustomersRetrieve.mockResolvedValue({
+      id: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+    });
+    mockSubscriptionsList.mockResolvedValue({
+      data: [{ id: 'sub_contract', status: 'active', metadata: { billing_mode: 'contract' } }],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [url, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(url).toBe('https://slack.com/api/chat.postMessage');
+    if (typeof init?.body !== 'string') throw new Error('Slack request body was not text.');
+    expect(JSON.parse(init.body)).toMatchObject({
+      channel: userId,
+      text: expect.stringContaining('tagged_contract_sibling'),
+    });
+    expect(init?.headers).toMatchObject({ authorization: `Bearer ${token}` });
+    warn.mockRestore();
+  });
+
+  it('logs a usage skip when the Slack env is still the deploy placeholder', async () => {
+    process.env.SLACK_BOT_TOKEN = 'unset';
+    process.env.SLACK_ALERTS_DM_USER_ID = 'unset';
+    const fetchImpl = vi.fn();
+    vi.stubGlobal('fetch', fetchImpl);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await handler({
+      ...basePayload,
+      subscriptionId: undefined,
+      subscriptionStatus: 'manual',
+      billingMode: 'contract',
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'missing_subscription' }),
     );
     warn.mockRestore();
   });

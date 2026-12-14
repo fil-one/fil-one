@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
-import { planManualBilling } from './manual-billing.ts';
+import { planManualBilling, runManualBillingUpdate } from './manual-billing.ts';
 
 const NOW = new Date('2026-11-04T12:00:00.000Z');
 
@@ -29,6 +29,7 @@ describe('planManualBilling, setting manual billing', () => {
           },
         },
         warnings: [],
+        unlockTenants: false,
       },
     });
   });
@@ -109,11 +110,12 @@ describe('planManualBilling, setting manual billing', () => {
 });
 
 describe('planManualBilling, marking a contract', () => {
-  it('sets only the billing mode on a row that is already billed manually', () => {
+  it('writes the contract subscription id on a manual row and clears grace markers', () => {
     expect(
       planManualBilling({
         mode: 'set',
         contract: true,
+        subscriptionId: 'sub_contract',
         row: { subscriptionStatus: SubscriptionStatus.Manual },
         now: NOW,
       }),
@@ -121,21 +123,57 @@ describe('planManualBilling, marking a contract', () => {
       ok: true,
       value: {
         update: {
-          UpdateExpression: 'SET billingMode = :billingMode, updatedAt = :now',
+          UpdateExpression:
+            'SET billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ' +
+            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
           ConditionExpression:
             'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
           ExpressionAttributeValues: {
             ':billingMode': { S: 'contract' },
+            ':subscriptionId': { S: 'sub_contract' },
             ':from': { S: SubscriptionStatus.Manual },
             ':now': { S: NOW.toISOString() },
           },
         },
         warnings: [],
+        unlockTenants: true,
       },
     });
   });
 
-  it('sets manual and the contract mark together, and keeps the lock warning', () => {
+  it('sets manual, the contract mark, and the subscription id, and unlocks tenants', () => {
+    expect(
+      planManualBilling({
+        mode: 'set',
+        contract: true,
+        subscriptionId: 'sub_contract',
+        row: { subscriptionStatus: SubscriptionStatus.GracePeriod },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: true,
+      value: {
+        update: {
+          UpdateExpression:
+            'SET subscriptionStatus = :to, billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ' +
+            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+          ConditionExpression:
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
+          ExpressionAttributeValues: {
+            ':to': { S: SubscriptionStatus.Manual },
+            ':billingMode': { S: 'contract' },
+            ':subscriptionId': { S: 'sub_contract' },
+            ':from': { S: SubscriptionStatus.GracePeriod },
+            ':now': { S: NOW.toISOString() },
+          },
+        },
+        warnings: [],
+        unlockTenants: true,
+      },
+    });
+  });
+
+  it('refuses a contract conversion that has no subscription id', () => {
     expect(
       planManualBilling({
         mode: 'set',
@@ -143,20 +181,23 @@ describe('planManualBilling, marking a contract', () => {
         row: { subscriptionStatus: SubscriptionStatus.Trialing },
         now: NOW,
       }),
-    ).toMatchObject({
-      ok: true,
-      value: {
-        update: {
-          UpdateExpression:
-            'SET subscriptionStatus = :to, billingMode = :billingMode, updatedAt = :now ' +
-            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
-          ExpressionAttributeValues: {
-            ':to': { S: SubscriptionStatus.Manual },
-            ':billingMode': { S: 'contract' },
-          },
-        },
-        warnings: [],
-      },
+    ).toStrictEqual({
+      ok: false,
+      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
+    });
+  });
+
+  it('refuses a subscription id when the row is not being marked as a contract', () => {
+    expect(
+      planManualBilling({
+        mode: 'set',
+        subscriptionId: 'sub_contract',
+        row: { subscriptionStatus: SubscriptionStatus.Trialing },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: false,
+      refusal: '--subscription-id is only used with --contract.',
     });
   });
 
@@ -199,6 +240,7 @@ describe('planManualBilling, reverting manual billing', () => {
           },
         },
         warnings: [],
+        unlockTenants: false,
       },
     });
   });
@@ -247,5 +289,50 @@ describe('planManualBilling, reverting manual billing', () => {
       refusal:
         'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
     });
+  });
+});
+
+describe('runManualBillingUpdate', () => {
+  it('writes the row and then unlocks tenants when the plan is a contract conversion', async () => {
+    const order: string[] = [];
+    const plan = planManualBilling({
+      mode: 'set',
+      contract: true,
+      subscriptionId: 'sub_contract',
+      row: { subscriptionStatus: SubscriptionStatus.GracePeriod },
+      now: NOW,
+    });
+    if (!plan.ok) throw new Error(plan.refusal);
+
+    await runManualBillingUpdate({
+      execute: true,
+      plan: plan.value,
+      write: async () => {
+        order.push('write');
+      },
+      unlockTenants: async () => {
+        order.push('unlock');
+      },
+    });
+
+    expect(order).toStrictEqual(['write', 'unlock']);
+  });
+
+  it('does not write or unlock on a dry run', async () => {
+    const write = vi.fn(async () => undefined);
+    const unlockTenants = vi.fn(async () => undefined);
+    const plan = planManualBilling({
+      mode: 'set',
+      contract: true,
+      subscriptionId: 'sub_contract',
+      row: { subscriptionStatus: SubscriptionStatus.Trialing },
+      now: NOW,
+    });
+    if (!plan.ok) throw new Error(plan.refusal);
+
+    await runManualBillingUpdate({ execute: false, plan: plan.value, write, unlockTenants });
+
+    expect(write).not.toHaveBeenCalled();
+    expect(unlockTenants).not.toHaveBeenCalled();
   });
 });

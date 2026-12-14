@@ -344,22 +344,53 @@ export async function alertIfManualPastDueWriteRefused(input: {
 }
 
 /**
- * Alert a scheduled cancel for the contract subscription, for a row marked
- * contract, and for a customer tag when this subscription is not active.
- * An active untagged sibling of a tagged contract subscription does not alert.
+ * Alert a scheduled cancel for the contract subscription.
+ *
+ * A leftover beside a tagged contract subscription does not alert, including
+ * when the billing row is marked contract or the customer is tagged and this
+ * subscription is not active. The subscription's own contract tag still alerts.
  */
 async function scheduledCancelShouldAlert(
   subscription: Stripe.Subscription,
   stored: { subscriptionStatus?: string; billingMode?: string } | undefined,
 ): Promise<boolean> {
   if (isStripeContractBillingMode(subscription.metadata)) return true;
-  if (isContractBillingRow(stored)) return true;
   const customerId = customerIdOf(subscription.customer);
+  if (customerId && (await customerKeepsAnotherContractSubscription(customerId, subscription.id))) {
+    return false;
+  }
+  if (isContractBillingRow(stored)) return true;
   if (!customerId) return false;
   const customer = await getStripeClient().customers.retrieve(customerId);
   if (!isStripeContractBillingMode(metadataOf(customer))) return false;
-  if (subscription.status !== 'active') return true;
-  return !(await customerKeepsAnotherContractSubscription(customerId, subscription.id));
+  return true;
+}
+
+/**
+ * Whether this update is a contract's and must not write the billing row.
+ *
+ * A tag on the subscription is handled by the caller. A tag only on the
+ * customer is the same as on the deletion path: this subscription is the
+ * contract, unless another open subscription carries the tag, in which case
+ * the update is a leftover and is left unwritten and unalerted.
+ *
+ * When the update is not held, `customer` is the one this call already
+ * retrieved, so the caller does not retrieve it again.
+ */
+export async function holdCustomerTaggedSubscriptionUpdate(
+  subscription: Stripe.Subscription,
+): Promise<
+  { held: true } | { held: false; customer: Stripe.Customer | Stripe.DeletedCustomer | undefined }
+> {
+  const customerId = customerIdOf(subscription.customer);
+  if (!customerId) return { held: false, customer: undefined };
+  const customer = await getStripeClient().customers.retrieve(customerId);
+  if (!isStripeContractBillingMode(metadataOf(customer))) return { held: false, customer };
+  if (await customerKeepsAnotherContractSubscription(customerId, subscription.id)) {
+    return { held: true };
+  }
+  await noteUnchangedContractSubscription(subscription);
+  return { held: true };
 }
 
 function isCancellationScheduled(subscription: Stripe.Subscription): boolean {
