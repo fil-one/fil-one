@@ -1,77 +1,43 @@
 import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import {
-  ArrowLeftIcon,
-  DownloadSimpleIcon,
-  LinkIcon,
-  LockIcon,
-  TagIcon,
-  TrashIcon,
-} from '@phosphor-icons/react/dist/ssr';
 import { useQuery } from '@tanstack/react-query';
+import { TrashIcon } from '@phosphor-icons/react/dist/ssr';
 
 import { Alert } from '../components/Alert';
-import { Badge } from '../components/Badge';
 import { Card } from '../components/Card';
-import { Heading } from '../components/Heading/Heading';
-import { Breadcrumb } from '../components/Breadcrumb';
-import { CodeBlock } from '../components/CodeBlock';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { CopyableField } from '../components/CopyableField';
-import { IconButton } from '../components/IconButton';
+import { EmptyStateCard } from '../components/EmptyStateCard';
+import { ObjectAccessAside } from '../components/ObjectAccessAside';
+import { ObjectDetailHeader, ObjectHeaderActions } from '../components/ObjectDetailHeader';
+import { formatRetainUntil, ObjectDetailsCard } from '../components/ObjectDetailsCard';
+import { ObjectPreviewCard } from '../components/ObjectPreview';
 import { ShareObjectModal } from '../components/ShareObjectModal';
-import { Spinner } from '../components/Spinner';
+import { Skeleton } from '../components/Skeleton';
 import { VersionHistoryCard } from '../components/VersionHistoryCard';
-import { formatBytes, getS3Endpoint } from '@filone/shared';
 
-import type {
-  ObjectMetadataResponse,
-  ObjectRetentionInfo,
-  GetBucketResponse,
-  ListObjectVersionsResponse,
-  S3Region,
-} from '@filone/shared';
-import { FILONE_STAGE } from '../env';
+import type { S3ObjectVersion, S3Region } from '@filone/shared';
+import {
+  bucketQueryOptions,
+  removeObjectMetadata,
+  isRetentionActive,
+  useObjectMetadata,
+} from '../lib/object-metadata.js';
+import { getFolderPrefixes } from '../lib/object-preview.js';
+import {
+  getDeleteCopy,
+  getMissingReason,
+  getVersionState,
+  hasReadableLatestAfterDeleting,
+  MISSING_COPY,
+  type MissingReason,
+  removeVersion,
+  useObjectVersions,
+} from '../lib/object-versions.js';
 import { useObjectActions } from '../lib/use-object-actions.js';
 import { useHasPermission } from '../lib/use-permissions.js';
-import { SHARE_UNAVAILABLE_TOOLTIP, useCanShareObjects } from '../lib/use-can-share-objects.js';
+import { useCanShareObjects } from '../lib/use-can-share-objects.js';
 import { usePermittedDialog } from '../lib/use-permitted-dialog.js';
-import { queryKeys, queryClient } from '../lib/query-client.js';
-import { batchPresign } from '../lib/use-presign.js';
-import {
-  parseHeadObjectResponse,
-  parseGetObjectRetentionResponse,
-  executePresignedUrl,
-} from '../lib/aurora-s3.js';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-const retentionDateFormat = new Intl.DateTimeFormat(undefined, {
-  month: 'short',
-  day: 'numeric',
-  year: 'numeric',
-});
-
-function buildMetadataResponse(
-  head: ReturnType<typeof parseHeadObjectResponse>,
-  retention?: ObjectRetentionInfo,
-): ObjectMetadataResponse {
-  return {
-    key: head.key,
-    sizeBytes: head.sizeBytes,
-    lastModified: head.lastModified,
-    ...(head.etag && { etag: head.etag }),
-    ...(head.contentType && { contentType: head.contentType }),
-    metadata: head.metadata,
-    ...(retention && { retention }),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
+import { queryClient, queryKeys } from '../lib/query-client.js';
 
 export type ObjectDetailPageProps = {
   bucketName: string;
@@ -80,86 +46,31 @@ export type ObjectDetailPageProps = {
   versionId?: string;
 };
 
-async function fetchObjectRetention(
-  url: string,
-  method: string,
-): Promise<ObjectRetentionInfo | undefined> {
-  try {
-    const response = await executePresignedUrl(url, method);
-    const xml = await response.text();
-    return parseGetObjectRetentionResponse(xml) ?? undefined;
-  } catch (err) {
-    // Objects without retention configured return an S3 error — this is expected.
-    const msg = err instanceof Error ? err.message : '';
-    const isExpected =
-      msg.includes('NoSuchObjectLockConfiguration') ||
-      msg.includes('ObjectLockConfigurationNotFoundError');
-    if (!isExpected) {
-      console.error('Failed to fetch object retention:', err);
-    }
-    return undefined;
-  }
-}
+// ---------------------------------------------------------------------------
+// Component
+// ---------------------------------------------------------------------------
 
-// eslint-disable-next-line max-lines-per-function, complexity/complexity
-export function ObjectDetailPage({
-  bucketName,
-  region,
-  objectKey,
-  versionId,
-}: ObjectDetailPageProps) {
+/**
+ * One object: what it looks like, what it is, and how to reach it from code.
+ *
+ * Laid out like the create bucket page: a 520px column of cards and, once both
+ * fit beside the app sidebar, a quiet column beside it. The aside holds the API
+ * access details, which are reference material rather than facts about the
+ * object, so they sit apart from the details card instead of competing with it.
+ */
+export function ObjectDetailPage(props: ObjectDetailPageProps) {
+  const { bucketName, region, objectKey, versionId } = props;
   const navigate = useNavigate();
-
-  const {
-    data: metadata,
-    isPending,
-    isError,
-    error,
-  } = useQuery({
-    queryKey: queryKeys.objectMetadata(bucketName, objectKey, versionId),
-    queryFn: async (): Promise<ObjectMetadataResponse> => {
-      const cachedBucket = queryClient.getQueryData<GetBucketResponse>(
-        queryKeys.bucket(bucketName, region),
-      );
-      const hasObjectLock = cachedBucket?.bucket.objectLockEnabled ?? false;
-
-      const ops = [
-        {
-          op: 'headObject' as const,
-          bucket: bucketName,
-          key: objectKey,
-          ...(versionId && { versionId }),
-        },
-        ...(hasObjectLock
-          ? [
-              {
-                op: 'getObjectRetention' as const,
-                bucket: bucketName,
-                key: objectKey,
-                ...(versionId && { versionId }),
-              },
-            ]
-          : []),
-      ];
-      const { items } = await batchPresign(region, ops);
-
-      const headResponse = await executePresignedUrl(items[0].url, items[0].method);
-      const head = parseHeadObjectResponse(headResponse, objectKey);
-
-      const retention =
-        hasObjectLock && items[1]
-          ? await fetchObjectRetention(items[1].url, items[1].method)
-          : undefined;
-
-      return buildMetadataResponse(head, retention);
-    },
-  });
-
-  // Pull version history from the bucket object listing cache (no extra fetch)
-  const cachedVersions = queryClient.getQueryData<ListObjectVersionsResponse>(
-    queryKeys.objects(bucketName, region),
-  );
-  const objectVersions = (cachedVersions?.versions ?? []).filter((v) => v.key === objectKey);
+  const { data: metadata, isPending, isError, error } = useObjectMetadata(props);
+  const bucketQuery = useQuery(bucketQueryOptions(bucketName, region));
+  const versionsQuery = useObjectVersions(bucketName, region, objectKey);
+  const versions = versionsQuery.data ?? [];
+  const versionState = getVersionState(versionsQuery.data, versionId);
+  const historyFailed = versionsQuery.isError && !versionsQuery.data;
+  // A failed load on something the history says is gone is not an error to
+  // report: the page says what happened and keeps the history, the way back
+  // to the versions that remain.
+  const missingReason = isError ? getMissingReason(versionsQuery.data, versionId) : undefined;
 
   const mayDelete = useHasPermission('objects.delete');
   const canShare = useCanShareObjects();
@@ -168,207 +79,143 @@ export function ObjectDetailPage({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = usePermittedDialog(false, mayDelete);
   const [shareOpen, setShareOpen] = useState(false);
 
-  const objectActions = useObjectActions({
-    bucketName,
-    region,
-    onDeleted: () => {
+  // Back to the folder the object sits in, which is where the user came from
+  const parentPrefix = getFolderPrefixes(objectKey).at(-1)?.prefix;
+  const returnToFolder = () =>
+    void navigate({
+      to: '/buckets/$bucketName',
+      params: { bucketName },
+      search: { region, ...(parentPrefix && { prefix: parentPrefix }) },
+    });
+
+  // Deleting one version can leave the object readable, and the page then goes
+  // to what is now its latest. Anything else, including a delete marker left on
+  // top, leaves nothing here to show.
+  const afterDelete = () => {
+    if (versionId) {
+      // Out of the cached history before the page moves, so the latest it opens
+      // does not still list the deleted version as "Latest" until the refetch.
+      queryClient.setQueryData(
+        queryKeys.objectVersions(bucketName, region, objectKey),
+        (old: S3ObjectVersion[] | undefined) => old && removeVersion(old, versionId),
+      );
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.objects(bucketName, region) });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.objectVersions(bucketName, region, objectKey),
+    });
+    // Every version's details, the plain key's among them: they may be the
+    // deleted version's too
+    removeObjectMetadata(bucketName, region, objectKey);
+    if (versionId && hasReadableLatestAfterDeleting(versions, versionId)) {
       void navigate({
-        to: '/buckets/$bucketName',
+        to: '/buckets/$bucketName/objects',
         params: { bucketName },
-        search: { region },
+        search: { key: objectKey, region },
       });
-    },
+    } else {
+      returnToFolder();
+    }
+  };
+
+  const objectActions = useObjectActions({ bucketName, region, onDeleted: afterDelete });
+  const download = () => void objectActions.downloadObject(objectKey, versionId);
+  const deleteCopy = getDeleteCopy({
+    versionId,
+    isVersioned: bucketQuery.data?.bucket.versioning,
+    versions: versionsQuery.data,
   });
 
-  if (isPending) {
-    return (
-      <div className="flex items-center justify-center p-16">
-        <Spinner ariaLabel="Loading object details" size={32} />
-      </div>
-    );
-  }
-
-  if (isError) {
-    return (
-      <div className="p-10">
-        <Breadcrumb
-          items={[
-            { label: 'Buckets', href: '/buckets' },
-            { label: bucketName, href: `/buckets/${bucketName}?region=${region}` },
-            { label: objectKey },
-          ]}
-        />
-        <Alert variant="red" description={error?.message ?? 'Failed to load object metadata'} />
-      </div>
-    );
-  }
-
-  // Parse tags from metadata
-  let tags: string[] = [];
-  if (metadata?.metadata.tags) {
-    try {
-      const parsed: unknown = JSON.parse(metadata.metadata.tags);
-      if (Array.isArray(parsed)) {
-        tags = parsed.filter((t): t is string => typeof t === 'string');
-      }
-    } catch {
-      // ignore invalid JSON
-    }
-  }
-
-  // Strip surrounding quotes from ETag (S3 returns it wrapped in double-quotes).
-  const etag = metadata?.etag?.replace(/^"|"$/g, '');
-
-  const s3Path = `s3://${bucketName}/${objectKey}`;
-
-  const s3Endpoint = getS3Endpoint(region, FILONE_STAGE);
-
-  const apiExample = `# Retrieve via S3 API
-aws s3 cp s3://${bucketName}/${objectKey} ./local-copy \\
-  --endpoint-url ${s3Endpoint}`;
-
   return (
-    <div className="mx-auto max-w-2xl px-5 pt-6 sm:px-8 lg:px-10 lg:pt-10">
-      {/* Breadcrumb */}
-      <Breadcrumb
-        items={[
-          { label: 'Buckets', href: '/buckets' },
-          { label: bucketName, href: `/buckets/${bucketName}?region=${region}` },
-          { label: objectKey },
-        ]}
-      />
-
-      {/* Page header */}
-      <div className="mt-6 mb-6 flex items-center gap-3">
-        <IconButton
-          icon={ArrowLeftIcon}
-          aria-label="Back to bucket"
-          onClick={() =>
-            void navigate({
-              to: '/buckets/$bucketName',
-              params: { bucketName },
-              search: { region },
-            })
-          }
-        />
-        <div className="min-w-0 flex-1">
-          <Heading id="object-detail-heading" tag="h1" className="truncate">
-            {objectKey}
-          </Heading>
-          <p className="text-sm text-(--color-paragraph-text-subtle)">{bucketName}</p>
-        </div>
-
-        <div className="flex items-center gap-1">
-          <IconButton
-            id="object-download-button"
-            icon={DownloadSimpleIcon}
-            aria-label="Download object"
-            tooltip="Download"
-            tooltipSide="bottom"
-            onClick={() => void objectActions.downloadObject(objectKey, versionId)}
-          />
-          <IconButton
-            id="object-share-button"
-            icon={LinkIcon}
-            aria-label="Share object"
-            tooltip={canShare ? 'Share object' : SHARE_UNAVAILABLE_TOOLTIP}
-            tooltipSide="bottom"
-            disabled={!canShare}
-            onClick={() => setShareOpen(true)}
-          />
-          {mayDelete && (
-            <IconButton
-              id="object-delete-button"
-              icon={TrashIcon}
-              aria-label="Delete object"
-              tooltip="Delete"
-              tooltipSide="bottom"
-              onClick={() => setConfirmDeleteOpen(true)}
-            />
-          )}
-        </div>
-      </div>
-
-      {/* Object details card */}
-      <Card>
-        <Heading tag="h2" size="sm" className="mb-3">
-          Object details
-        </Heading>
-        <div className="flex flex-col gap-1">
-          <DetailRow label="Name" value={objectKey} />
-          {metadata && <DetailRow label="Size" value={formatBytes(metadata.sizeBytes)} />}
-          <DetailRow label="Bucket" value={bucketName} />
-          <CopyableDetailRow label="S3 Path" value={s3Path} />
-          {versionId && <CopyableDetailRow label="Version ID" value={versionId} />}
-          {etag && <CopyableDetailRow label="ETag" value={etag} />}
-          <div className="flex min-h-9 items-center justify-between">
-            <span className="text-sm text-(--color-paragraph-text-subtle)">Retention</span>
-            {metadata?.retention ? (
-              <span className="flex items-center gap-1.5 font-mono text-xs text-(--color-text-base)">
-                <LockIcon size={12} />
-                {metadata.retention.mode === 'COMPLIANCE' ? 'Compliance' : 'Governance'}
-                {' \u00b7 Expires '}
-                {retentionDateFormat.format(new Date(metadata.retention.retainUntilDate))}
-              </span>
-            ) : (
-              <span className="text-sm text-(--color-paragraph-text-subtle)">None</span>
-            )}
-          </div>
-          {metadata?.metadata.description && (
-            <div className="flex min-h-9 items-start justify-between gap-4 py-2">
-              <span className="shrink-0 text-sm text-(--color-paragraph-text-subtle)">
-                Description
-              </span>
-              <span className="text-right text-sm text-(--color-text-base)">
-                {metadata.metadata.description}
-              </span>
-            </div>
-          )}
-          <div className="flex min-h-9 items-start justify-between py-2">
-            <span className="shrink-0 text-sm text-(--color-paragraph-text-subtle)">Tags</span>
-            {tags.length > 0 ? (
-              <div className="flex flex-wrap justify-end gap-1.5">
-                {tags.map((tag) => (
-                  <Badge key={tag} color="blue" size="sm">
-                    <TagIcon size={10} />
-                    {tag}
-                  </Badge>
-                ))}
-              </div>
-            ) : (
-              <span className="text-sm text-(--color-paragraph-text-subtle)">None</span>
-            )}
-          </div>
-        </div>
-      </Card>
-
-      {metadata?.retention && metadata.retention.mode === 'COMPLIANCE' && (
-        <div className="mt-6">
-          <Alert
-            variant="red"
-            title="Compliance retention lock"
-            description={`This object is locked until ${retentionDateFormat.format(new Date(metadata.retention.retainUntilDate))}. It cannot be deleted before this date.`}
-          />
-        </div>
-      )}
-
-      {/* Version history */}
-      <VersionHistoryCard
-        versions={objectVersions}
-        currentVersionId={versionId}
+    <div className="mx-auto flex max-w-[860px] flex-col gap-6 px-5 pt-6 pb-12 sm:px-8 lg:px-10 lg:pt-10 xl:px-0">
+      <ObjectDetailHeader
         bucketName={bucketName}
         region={region}
+        objectKey={objectKey}
+        versionState={versionState}
+        onBack={returnToFolder}
+        // The actions hide on a failed load: the object may be gone, and S3
+        // reports success for deleting or presigning a key that does not exist
+        actions={
+          !isError && (
+            <ObjectHeaderActions
+              isVersion={Boolean(versionId)}
+              canShare={canShare}
+              mayDelete={mayDelete}
+              onDownload={download}
+              onShare={() => setShareOpen(true)}
+              onDelete={() => setConfirmDeleteOpen(true)}
+            />
+          )
+        }
       />
 
-      {/* API access example card */}
-      <Card className="mt-6">
-        <Heading tag="h2" size="sm" className="mb-3">
-          API access example
-        </Heading>
-        <CodeBlock code={apiExample} language="bash" />
-      </Card>
+      {/* Two columns once both fit beside the app sidebar; stacked below that */}
+      <div className="flex flex-col gap-6 xl:flex-row xl:gap-10">
+        <div className="flex w-full max-w-[520px] shrink-0 flex-col gap-6">
+          {isError ? (
+            <FailedObjectBody
+              isHistoryPending={versionsQuery.isPending}
+              missingReason={missingReason}
+              hasHistory={versions.length > 1}
+              message={error?.message}
+            />
+          ) : isPending ? (
+            <ObjectBodySkeleton />
+          ) : (
+            <>
+              {metadata.retention?.mode === 'COMPLIANCE' &&
+                isRetentionActive(metadata.retention) && (
+                  <Alert
+                    variant="red"
+                    title="Compliance retention lock"
+                    description={`This object is locked until ${formatRetainUntil(metadata.retention.retainUntilDate)}. It cannot be deleted before this date.`}
+                  />
+                )}
+              <ObjectPreviewCard
+                // A fresh card per version, so a preview that failed on one
+                // version is not carried to the next. Not keyed by the signed
+                // URL: a renewed URL keeps the player and its position.
+                key={`${objectKey}:${versionId ?? ''}`}
+                bucketName={bucketName}
+                region={region}
+                objectKey={objectKey}
+                versionId={versionId}
+                etag={metadata.etag}
+                sizeBytes={metadata.sizeBytes}
+                contentType={metadata.contentType}
+                onDownload={download}
+              />
+              <ObjectDetailsCard
+                s3Uri={`s3://${bucketName}/${objectKey}`}
+                metadata={metadata}
+                versionId={versionState.shownVersionId}
+                objectLockEnabled={bucketQuery.data?.bucket.objectLockEnabled ?? false}
+              />
+            </>
+          )}
+          {/* The history has its own query, so it does not wait for the metadata */}
+          <VersionHistorySection
+            historyFailed={historyFailed}
+            objectFailed={isError}
+            versions={versions}
+            currentVersionId={versionState.shown?.versionId ?? versionId}
+            bucketName={bucketName}
+            region={region}
+          />
+        </div>
 
-      {/* Share dialog */}
+        {/* Nothing is left to fetch, so no command is offered to fetch it */}
+        {!missingReason && (
+          <ObjectAccessAside
+            bucketName={bucketName}
+            region={region}
+            objectKey={objectKey}
+            versionId={versionId}
+          />
+        )}
+      </div>
+
       <ShareObjectModal
         open={shareOpen}
         onClose={() => setShareOpen(false)}
@@ -378,37 +225,108 @@ aws s3 cp s3://${bucketName}/${objectKey} ./local-copy \\
         versionId={versionId}
       />
 
-      {/* Delete confirmation */}
       <ConfirmDialog
         open={confirmDeleteOpen}
         onClose={() => setConfirmDeleteOpen(false)}
         onConfirm={() => objectActions.deleteObject(objectKey, versionId)}
-        title="Delete object"
-        description="This object will be permanently deleted. This action cannot be undone."
-        confirmLabel="Delete object"
+        {...deleteCopy}
       />
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Detail row helper
+// Missing
 // ---------------------------------------------------------------------------
 
-function DetailRow({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+/**
+ * In place of the preview and details cards when the object's metadata failed
+ * to load. Until the history arrives, the failure cannot be told apart from a
+ * deleted object, so it waits rather than flash an error.
+ */
+function FailedObjectBody({
+  isHistoryPending,
+  missingReason,
+  hasHistory,
+  message,
+}: {
+  isHistoryPending: boolean;
+  missingReason: MissingReason | undefined;
+  hasHistory: boolean;
+  message: string | undefined;
+}) {
+  if (isHistoryPending) return <ObjectBodySkeleton />;
+  if (missingReason) return <MissingObjectCard reason={missingReason} hasHistory={hasHistory} />;
+  return <Alert variant="red" description={message ?? 'Failed to load object details'} />;
+}
+
+/**
+ * The version history, or why it is missing. Its failure is reported only
+ * beside an object that loaded: under a failed object, a second red alert adds
+ * nothing.
+ */
+function VersionHistorySection({
+  historyFailed,
+  objectFailed,
+  ...card
+}: {
+  historyFailed: boolean;
+  objectFailed: boolean;
+} & React.ComponentProps<typeof VersionHistoryCard>) {
+  if (!historyFailed) return <VersionHistoryCard {...card} />;
+  if (objectFailed) return null;
   return (
-    <div className="flex min-h-9 items-center justify-between">
-      <span className="text-sm text-(--color-paragraph-text-subtle)">{label}</span>
-      <span className={`text-sm text-(--color-text-base) ${mono ? 'font-mono' : ''}`}>{value}</span>
-    </div>
+    <Alert
+      variant="red"
+      description="Failed to load version history. Reload the page to try again."
+    />
   );
 }
 
-function CopyableDetailRow({ label, value }: { label: string; value: string }) {
+/**
+ * Stands in for the preview and details cards when the history says the object
+ * or version in the URL is gone. A deleted object's earlier versions are kept,
+ * so its copy points at the history below when there is one to open.
+ */
+function MissingObjectCard({ reason, hasHistory }: { reason: MissingReason; hasHistory: boolean }) {
+  const copy = MISSING_COPY[reason];
+  const description =
+    'description' in copy
+      ? copy.description
+      : hasHistory
+        ? 'Its earlier versions are kept. Open one from the version history below.'
+        : 'No earlier versions of it are kept.';
   return (
-    <div className="flex min-h-9 items-center justify-between gap-4">
-      <span className="text-sm text-(--color-paragraph-text-subtle)">{label}</span>
-      <CopyableField label="" value={value} />
+    <EmptyStateCard
+      icon={TrashIcon}
+      iconColor="grey"
+      title={copy.title}
+      description={description}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+/**
+ * Stands in for the preview and details cards while the object's metadata is in
+ * flight, at roughly their height, so the cards do not push the page down when
+ * they land. The header needs nothing from the request, so it renders at once.
+ */
+function ObjectBodySkeleton() {
+  return (
+    <div role="status" aria-label="Loading object details" className="flex flex-col gap-6">
+      <Skeleton className="h-72 rounded-xl" />
+      <Card>
+        <Skeleton className="mb-4 h-5 w-16" />
+        <div className="flex flex-col gap-3">
+          {['size', 'type', 'modified', 'etag', 'retention', 'tags'].map((row) => (
+            <Skeleton key={row} className="h-5 w-2/3" />
+          ))}
+        </div>
+      </Card>
     </div>
   );
 }

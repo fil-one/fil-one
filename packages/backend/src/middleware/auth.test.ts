@@ -87,10 +87,11 @@ const ddbMock = mockClient(DynamoDBClient);
 
 process.env.AUTH0_DOMAIN = 'test.auth0.com';
 process.env.AUTH0_AUDIENCE = 'https://api.test.com';
+process.env.MCP_RESOURCE_URL = 'https://console.test.com/api/mcp';
 
 // Import after all mocks are set up
 import { authMiddleware } from './auth.ts';
-import { authorize } from './authorize.ts';
+import { authorize, requireOrgMembershipMiddleware } from './authorize.ts';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -224,7 +225,7 @@ describe('authMiddleware', () => {
       // First call: access token verify; second call: ID token verify
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock
         .on(GetItemCommand, {
@@ -287,7 +288,7 @@ describe('authMiddleware', () => {
     it('410s a tombstoned identity instead of resolving it', async () => {
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock
         .on(GetItemCommand, {
@@ -321,7 +322,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       // The identity row is untouched at confirm — only the profile is fenced.
       ddbMock
@@ -392,7 +393,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock
         .on(GetItemCommand, {
@@ -440,7 +441,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock
         .on(GetItemCommand, {
@@ -482,7 +483,7 @@ describe('authMiddleware', () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
         mockJwtVerify
           .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-          .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+          .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
         stubIdentityAndFailingMembership();
 
         const { before } = authMiddleware({ requireVerifiedEmail: false });
@@ -513,7 +514,7 @@ describe('authMiddleware', () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
         mockJwtVerify
           .mockRejectedValueOnce(new Error('token expired'))
-          .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+          .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
         mockDecodeJwt.mockReturnValue({ sub: MOCK_SUB });
         mockFetch.mockResolvedValue({
           ok: true,
@@ -554,7 +555,7 @@ describe('authMiddleware', () => {
        */
       function stubStrandedAccount(otherMemberships: string[] = []) {
         mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
-          payload: { email: MOCK_EMAIL, email_verified: true },
+          payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
         });
         ddbMock.on(GetItemCommand).callsFake((input) => {
           const pk: string = input.Key.pk?.S ?? '';
@@ -620,7 +621,7 @@ describe('authMiddleware', () => {
     // after: a replica that has not seen the write still holds the old stamp.
     it('lets in an account that just rejoined when a stale read still shows its tombstone', async () => {
       mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
-        payload: { email: MOCK_EMAIL, email_verified: true },
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
       });
       ddbMock.on(GetItemCommand).callsFake((input) => {
         if (input.Key.pk?.S !== `SUB#${MOCK_SUB}`) return {};
@@ -653,7 +654,7 @@ describe('authMiddleware', () => {
       it('hands back the rotated cookies when it answers that the org is being deleted', async () => {
         mockJwtVerify
           .mockRejectedValueOnce(new Error('token expired'))
-          .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+          .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
         mockDecodeJwt.mockReturnValue({ sub: MOCK_SUB });
         mockFetch.mockResolvedValue({
           ok: true,
@@ -697,6 +698,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
         payload: {
+          sub: MOCK_SUB,
           email: MOCK_EMAIL,
           email_verified: true,
           name: MOCK_NAME,
@@ -762,6 +764,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify.mockRejectedValueOnce(new Error('token expired')).mockResolvedValueOnce({
         payload: {
+          sub: MOCK_SUB,
           email: MOCK_EMAIL,
           email_verified: true,
           name: MOCK_NAME,
@@ -912,9 +915,9 @@ describe('authMiddleware', () => {
 
     it('creates new user and org with a derived name, deferring tenant setup and claiming nothing', async () => {
       // First call: access token verify; second call: ID token verify
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, name: 'Alice Johnson' } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, name: 'Alice Johnson' },
+      });
 
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock.on(TransactWriteItemsCommand).resolves({});
@@ -1064,7 +1067,7 @@ describe('authMiddleware', () => {
 
     it('names the actor by their email once the claim says it is verified', async () => {
       mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
-        payload: { email: MOCK_EMAIL, email_verified: true, name: 'Alice Johnson' },
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true, name: 'Alice Johnson' },
       });
 
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
@@ -1087,9 +1090,9 @@ describe('authMiddleware', () => {
     });
 
     it('creates the account anyway when the audit item is the half the table refused', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, name: 'Alice Johnson' } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, name: 'Alice Johnson' },
+      });
 
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock
@@ -1132,7 +1135,7 @@ describe('authMiddleware', () => {
 
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock
         .on(GetItemCommand, {
@@ -1166,7 +1169,7 @@ describe('authMiddleware', () => {
     it('falls back to email-derived org name when no JWT name claim is present', async () => {
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock.on(TransactWriteItemsCommand).resolves({});
@@ -1193,7 +1196,7 @@ describe('authMiddleware', () => {
       // First call: access token verify fails; second call: refreshed ID token verify succeeds
       mockJwtVerify
         .mockRejectedValueOnce(new Error('token expired'))
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL } });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, email: MOCK_EMAIL } });
 
       mockFetch.mockResolvedValue({
         ok: true,
@@ -1448,9 +1451,9 @@ describe('authMiddleware', () => {
     }
 
     it('returns 403 EMAIL_NOT_VERIFIED by default when email is unverified', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
       mockExistingUser();
 
       const { before } = authMiddleware();
@@ -1469,9 +1472,9 @@ describe('authMiddleware', () => {
     });
 
     it('allows the request by default when email is verified', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: true } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
+      });
       mockExistingUser();
 
       const { before } = authMiddleware();
@@ -1486,10 +1489,33 @@ describe('authMiddleware', () => {
       expect(result).toBeUndefined();
     });
 
+    it('returns 403 when the verified claim comes from another account’s ID token', async () => {
+      // The access token authenticates this session; the ID token cookie is a
+      // separate submission, here a verified token minted for someone else.
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: 'auth0|someone-else', email: 'other@example.com', email_verified: true },
+      });
+      mockExistingUser();
+
+      const { before } = authMiddleware();
+      const request = buildMiddyRequest(
+        buildEvent({
+          cookies: [`hs_access_token=valid-token`, `hs_id_token=another-accounts-id-token`],
+        }),
+      );
+
+      const result = await before(request);
+
+      expectErrorResponse(result, 403, {
+        message: 'Email verification required',
+        code: ApiErrorCode.EMAIL_NOT_VERIFIED,
+      });
+    });
+
     it('returns 403 on the refresh path when refreshed claims are unverified', async () => {
-      mockJwtVerify
-        .mockRejectedValueOnce(new Error('token expired'))
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockRejectedValueOnce(new Error('token expired')).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
       mockFetch.mockResolvedValue({
         ok: true,
         json: async () => ({
@@ -1542,9 +1568,9 @@ describe('authMiddleware', () => {
     });
 
     it('allows unverified email when requireVerifiedEmail is false', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
       mockExistingUser();
 
       const { before } = authMiddleware({ requireVerifiedEmail: false });
@@ -1563,9 +1589,9 @@ describe('authMiddleware', () => {
       // Identity creation is authentication-time work; the gate is an
       // authorization check that runs after it. A brand-new (unverified)
       // user must still get their user/org records so /me works.
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock.on(TransactWriteItemsCommand).resolves({});
 
@@ -1607,9 +1633,9 @@ describe('authMiddleware', () => {
     }
 
     function verifiedLogin() {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: true } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
+      });
       return buildMiddyRequest(
         buildEvent({
           cookies: [`hs_access_token=valid-token`, `hs_id_token=id-token`],
@@ -1618,9 +1644,9 @@ describe('authMiddleware', () => {
     }
 
     it('stamps the verified email at signup', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: true } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true },
+      });
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock.on(TransactWriteItemsCommand).resolves({});
 
@@ -1641,9 +1667,9 @@ describe('authMiddleware', () => {
     });
 
     it('leaves the address off an unverified signup', async () => {
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
       ddbMock.on(GetItemCommand).resolves({ Item: undefined });
       ddbMock.on(TransactWriteItemsCommand).resolves({});
 
@@ -1704,9 +1730,9 @@ describe('authMiddleware', () => {
 
     it('does not stamp an unverified address on an existing account', async () => {
       mockExistingUser();
-      mockJwtVerify
-        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: { email: MOCK_EMAIL, email_verified: false } });
+      mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: false },
+      });
 
       const { before } = authMiddleware({ requireVerifiedEmail: false });
       await before(
@@ -1757,7 +1783,7 @@ describe('authMiddleware', () => {
     function login(idClaims: Record<string, unknown>) {
       mockJwtVerify
         .mockResolvedValueOnce({ payload: { sub: MOCK_SUB } })
-        .mockResolvedValueOnce({ payload: idClaims });
+        .mockResolvedValueOnce({ payload: { sub: MOCK_SUB, ...idClaims } });
       return buildMiddyRequest(
         buildEvent({
           cookies: [`hs_access_token=valid-token`, `hs_id_token=id-token`],
@@ -1908,7 +1934,7 @@ describe('authMiddleware', () => {
      */
     function signInAs(orgId: string, idTokenClaims: Record<string, unknown> = {}) {
       mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB } }).mockResolvedValueOnce({
-        payload: { email: MOCK_EMAIL, email_verified: true, ...idTokenClaims },
+        payload: { sub: MOCK_SUB, email: MOCK_EMAIL, email_verified: true, ...idTokenClaims },
       });
       ddbMock
         .on(GetItemCommand, { Key: { pk: { S: `SUB#${MOCK_SUB}` }, sk: { S: 'IDENTITY' } } })
@@ -2245,6 +2271,154 @@ describe('authMiddleware', () => {
       await after(request);
 
       expect(response.cookies).toBeUndefined();
+    });
+  });
+});
+
+describe('authMiddleware with bearerToken', () => {
+  const existingUserId = 'any-user-uuid';
+  const existingOrgId = 'any-org-uuid';
+
+  function buildBearerRequest(authorization?: string) {
+    const event = buildEvent({ cookies: ['hs_access_token=cookie-token'] });
+    if (authorization) event.headers.authorization = authorization;
+    return buildMiddyRequest(event);
+  }
+
+  function mockAccessTokenPayload(claims: Record<string, unknown>) {
+    mockJwtVerify.mockResolvedValueOnce({ payload: { sub: MOCK_SUB, ...claims } });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    ddbMock.reset();
+    ddbMock.on(GetItemCommand).resolves({});
+    ddbMock.on(GetItemCommand, { TableName: 'OrgTable' }).resolves({});
+    ddbMock
+      .on(GetItemCommand, { Key: { pk: { S: `SUB#${MOCK_SUB}` }, sk: { S: 'IDENTITY' } } })
+      .resolves({ Item: { userId: { S: existingUserId }, orgId: { S: existingOrgId } } });
+  });
+
+  it('returns 401 with a Bearer challenge and ignores the cookies when no Authorization header is sent', async () => {
+    const result = await authMiddleware({ bearerToken: true }).before(buildBearerRequest());
+
+    expect(result).toMatchObject({
+      statusCode: 401,
+      headers: {
+        'WWW-Authenticate':
+          'Bearer resource_metadata="https://console.test.com/.well-known/oauth-protected-resource/api/mcp"',
+      },
+      body: JSON.stringify({ message: 'Unauthorized' }),
+    });
+    expect(mockJwtVerify).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 with a Bearer challenge when the access token fails verification', async () => {
+    mockJwtVerify.mockRejectedValueOnce(new Error('signature verification failed'));
+
+    const result = await authMiddleware({ bearerToken: true }).before(
+      buildBearerRequest('Bearer forged-token'),
+    );
+
+    expect(result).toMatchObject({
+      statusCode: 401,
+      headers: { 'WWW-Authenticate': expect.stringMatching(/^Bearer resource_metadata=/) },
+    });
+  });
+
+  it('attaches the token subject’s identity when the access token carries a verified email', async () => {
+    mockAccessTokenPayload({
+      filone_email: MOCK_EMAIL,
+      filone_email_verified: true,
+    });
+    const request = buildBearerRequest('bearer access-token');
+
+    const result = await authMiddleware({ bearerToken: true }).before(request);
+
+    expect(result).toBeUndefined();
+    // The MCP resource, not the console's audience: console tokens do not reach MCP.
+    expect(mockJwtVerify).toHaveBeenCalledWith('access-token', 'mock-jwks', {
+      audience: 'https://console.test.com/api/mcp',
+      issuer: 'https://test.auth0.com/',
+    });
+    expect(getUserInfoFromEvent(request.event)).toMatchObject({
+      sub: MOCK_SUB,
+      userId: existingUserId,
+      orgId: existingOrgId,
+      email: MOCK_EMAIL,
+      emailVerified: true,
+    });
+  });
+
+  describe('the org a bearer request acts in', () => {
+    const namedOrgId = '99999999-2222-4333-8444-555555555555';
+
+    function stubMemberOf(orgId: string, role: OrgRole) {
+      ddbMock
+        .on(GetItemCommand, {
+          TableName: 'OrgTable',
+          Key: { pk: { S: `ORG#${orgId}` }, sk: { S: `MEMBER#${existingUserId}` } },
+        })
+        .resolves({ Item: { role: { S: role }, joinedAt: { S: '2026-01-01T00:00:00.000Z' } } });
+    }
+
+    function verifiedRequestNaming(orgId?: string) {
+      mockAccessTokenPayload({ filone_email: MOCK_EMAIL, filone_email_verified: true });
+      const request = buildBearerRequest('Bearer access-token');
+      if (orgId) request.event.headers['x-org-id'] = orgId;
+      return request;
+    }
+
+    it('acts in the org X-Org-Id names, with the caller’s role there', async () => {
+      stubMemberOf(existingOrgId, OrgRole.Owner);
+      stubMemberOf(namedOrgId, OrgRole.ReadOnly);
+      const request = verifiedRequestNaming(namedOrgId);
+
+      expect(await authMiddleware({ bearerToken: true }).before(request)).toBeUndefined();
+      expect(getUserInfoFromEvent(request.event)).toMatchObject({
+        orgId: namedOrgId,
+        membership: { role: OrgRole.ReadOnly },
+      });
+    });
+
+    it('acts in the caller’s default org, with their role there, when no X-Org-Id is sent', async () => {
+      stubMemberOf(existingOrgId, OrgRole.Admin);
+      const request = verifiedRequestNaming();
+
+      expect(await authMiddleware({ bearerToken: true }).before(request)).toBeUndefined();
+      expect(getUserInfoFromEvent(request.event)).toMatchObject({
+        orgId: existingOrgId,
+        membership: { role: OrgRole.Admin },
+      });
+    });
+
+    it('is refused with 403 by the MCP chain when X-Org-Id names an org the caller is not in', async () => {
+      stubMemberOf(existingOrgId, OrgRole.Owner);
+      // No membership row in the named org.
+      const request = verifiedRequestNaming(namedOrgId);
+
+      expect(await authMiddleware({ bearerToken: true }).before(request)).toBeUndefined();
+      const refused = requireOrgMembershipMiddleware().before(
+        buildMiddyRequest(request.event),
+      ) as APIGatewayProxyStructuredResultV2;
+      expectErrorResponse(refused, 403, {
+        message: 'You are not a member of this organization.',
+        code: ApiErrorCode.NOT_A_MEMBER,
+      });
+    });
+  });
+
+  it('returns 403 EMAIL_NOT_VERIFIED when the access token carries no verified-email claim', async () => {
+    // The ID token's claim, un-namespaced, does not count on an access token.
+    mockAccessTokenPayload({ email: MOCK_EMAIL, email_verified: true });
+
+    const result = await authMiddleware({ bearerToken: true }).before(
+      buildBearerRequest('Bearer access-token'),
+    );
+
+    expectErrorResponse(result, 403, {
+      message: 'Email verification required',
+      code: ApiErrorCode.EMAIL_NOT_VERIFIED,
     });
   });
 });

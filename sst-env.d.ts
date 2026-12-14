@@ -82,6 +82,10 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "BilledUsageDriftChecker": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "BillingTable": {
       "name": string
       "type": "sst.aws.Dynamo"
@@ -189,10 +193,6 @@ declare module "sst" {
     "ExportAuditEvents": {
       "name": string
       "type": "sst.aws.Function"
-    }
-    "ForgeDevManagementApiToken": {
-      "type": "sst.sst.Secret"
-      "value": string
     }
     "ForgeManagementApiToken": {
       "type": "sst.sst.Secret"

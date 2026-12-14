@@ -9,6 +9,7 @@ export {
   PollTimeoutError,
   seedBillingRecord,
   getBillingRecord,
+  getHubspotSyncFields,
   deleteBillingRecord,
   createTestCustomer,
   testOrgId,
@@ -353,6 +354,12 @@ export async function createPastDueSubscription({
   await advancePastPeriodEnd(clockId, subscriptionId);
   return subscriptionId;
 }
+
+/**
+ * Vitest timeout for a test that advances a test clock: the advance alone can
+ * take pollTestClockReady's 270 s, and the webhooks it triggers follow.
+ */
+export const CLOCK_TIMEOUT_MS = 420_000;
 
 /** A test clock anchored at now, so meter events Stripe receives fall in the first period. */
 export async function createTestClock(name: string): Promise<string> {

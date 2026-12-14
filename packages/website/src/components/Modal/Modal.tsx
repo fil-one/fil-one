@@ -71,11 +71,11 @@ export function Modal({
           <TransitionChild
             as={Fragment}
             enter="transition ease-out duration-200"
-            enterFrom="opacity-0 scale-95"
+            enterFrom="opacity-0 scale-95 motion-reduce:scale-100"
             enterTo="opacity-100 scale-100"
             leave="transition ease-in duration-150"
             leaveFrom="opacity-100 scale-100"
-            leaveTo="opacity-0 scale-95"
+            leaveTo="opacity-0 scale-95 motion-reduce:scale-100"
           >
             <DialogPanel
               data-testid={testId}

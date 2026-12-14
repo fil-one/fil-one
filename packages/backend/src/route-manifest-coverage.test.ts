@@ -57,6 +57,8 @@ import {
 // reads their base URLs from the environment, so a handler that reaches storage
 // needs these set before the first import.
 process.env.FILONE_STAGE ??= 'test';
+// The MCP routes are dark unless the stage turns them on.
+process.env.MCP_ENABLED = 'true';
 process.env.FTH_MANAGEMENT_API_URL ??= 'https://fth.test.invalid';
 
 const ORG_ID = 'org-1';
@@ -106,7 +108,6 @@ vi.mock('sst', () =>
     DeletionChallengeTable: { name: 'DeletionChallengeTable' },
     DeletionCodeHmacKey: { value: 'test-deletion-hmac-key' },
     ForgeManagementApiToken: { value: 'test-forge-token' },
-    ForgeDevManagementApiToken: { value: 'test-forge-dev-token' },
     FthManagementApiToken: { value: 'test-fth-token' },
     RagIndexerTable: { name: 'RagIndexerTable' },
     RagVectorBucket: { name: 'RagVectorBucket' },
@@ -465,6 +466,19 @@ const IN_HANDLER_PROBES: {
         keyName: 'a key',
         permissions: ['read'],
         region: 'eu-west-1',
+      }),
+    },
+  },
+  {
+    handler: 'mcp',
+    asks: 'list_buckets',
+    permission: 'buckets.read',
+    request: {
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'list_buckets' },
       }),
     },
   },
@@ -944,9 +958,9 @@ describe('the cookie caller on a bearer route', () => {
  * out.
  *
  * The scope is the cookie session. The Stripe webhook authenticates by the
- * provider's request signature and the RAG query route by its bearer token;
- * neither is a credential a browser attaches on its own, and neither route
- * carries the middleware.
+ * provider's request signature, the RAG query route by its bearer token and
+ * the `bearerToken` routes by an Auth0 access token; none is a credential a
+ * browser attaches on its own, and none of those routes carries the middleware.
  */
 describe('every mutating session route refuses a request with no CSRF token', () => {
   quietDenialOutput();
@@ -965,7 +979,7 @@ describe('every mutating session route refuses a request with no CSRF token', ()
   });
 
   const mutating = ROUTE_MANIFEST.filter(
-    (route) => route.category === 'authenticated' && route.method !== 'GET',
+    (route) => route.category === 'authenticated' && route.method !== 'GET' && !route.bearerToken,
   );
 
   it.each(named(mutating))('%s', async (_handler, route) => {

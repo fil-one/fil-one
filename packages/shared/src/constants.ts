@@ -17,17 +17,18 @@ export type StageLike = Stage | (string & {});
 
 export const DOCS_URL = 'https://docs.filone.com';
 
+/**
+ * A list with at least one element, so a first read needs no `!` and no runtime
+ * check. Used for the regions a storage network serves, which is never empty.
+ */
+export type NonEmptyArray<T> = [T, ...T[]];
+
 /** Available S3 regions. */
 export const S3Region = {
   EuWest1: 'eu-west-1',
   UsEast1: 'us-east-1',
   /** Forge-backed. Not yet GA — non-production stages only (see getAvailableRegions). */
   EuCentral3: 'eu-central-3',
-  /**
-   * The Forge dev sandbox: a virtual S3 region label for the dev FilOne
-   * Appliance. Non-production stages only (see getAvailableRegions).
-   */
-  UsEast9: 'us-east-9',
 } as const;
 export type S3Region = (typeof S3Region)[keyof typeof S3Region];
 
@@ -42,7 +43,6 @@ export const REGION_LABELS: Record<S3Region, string> = {
   [S3Region.EuWest1]: 'Europe (France)',
   [S3Region.UsEast1]: 'US East (Michigan)',
   [S3Region.EuCentral3]: 'Europe (Amsterdam)',
-  [S3Region.UsEast9]: 'Forge dev sandbox (US East)',
 };
 
 /** Format a region as `"Europe (France) eu-west-1"`. */
@@ -76,8 +76,8 @@ export function isFoundationEmail(email: string | undefined): boolean {
 
 /**
  * Regions available to users. `eu-west-1` and `us-east-1` are generally
- * available in every stage; the Forge regions `eu-central-3` and `us-east-9`
- * are not yet GA and are only offered on non-production stages. Pass the
+ * available in every stage; the Forge region `eu-central-3` is not yet GA and
+ * is only offered on non-production stages. Pass the
  * deployment `stage`; only `production` returns the GA-only set.
  * The per-region S3 endpoints still vary by stage — see {@link getS3Endpoint}.
  *
@@ -87,16 +87,65 @@ export function isFoundationEmail(email: string | undefined): boolean {
  */
 export function getAvailableRegions(stage: StageLike): S3Region[] {
   if (stage !== Stage.Production) {
-    return [S3Region.EuWest1, S3Region.EuCentral3, S3Region.UsEast1, S3Region.UsEast9];
+    return [S3Region.EuWest1, S3Region.EuCentral3, S3Region.UsEast1];
   }
   return [S3Region.EuWest1, S3Region.UsEast1];
+}
+
+/**
+ * The storage network behind each region, by the id the account profile and the
+ * SSM paths use. The type makes a new member of {@link S3Region} fail to
+ * compile until it has an entry here.
+ */
+export const NETWORK_ID_BY_REGION: Record<S3Region, string> = {
+  [S3Region.EuWest1]: 'aurora',
+  [S3Region.UsEast1]: 'fth',
+  [S3Region.EuCentral3]: 'forge',
+};
+
+/** The network behind a region, or undefined for a region the product does not know. */
+export function getNetworkIdForRegion(region: string): string | undefined {
+  return Object.values(S3Region).includes(region as S3Region)
+    ? NETWORK_ID_BY_REGION[region as S3Region]
+    : undefined;
+}
+
+/**
+ * The regions a network serves on a stage, in {@link S3Region} order. A tenant
+ * on a network is region-free, so its access keys work at every one of these
+ * regions and its buckets may live in any of them.
+ */
+export function getRegionsForNetwork(id: string, stage: StageLike): S3Region[] {
+  return getAvailableRegions(stage).filter((region) => NETWORK_ID_BY_REGION[region] === id);
+}
+
+/** A storage network and the regions it serves, one entry per network. */
+export interface StorageNetwork {
+  id: string;
+  regions: NonEmptyArray<S3Region>;
+}
+
+/**
+ * Every network selectable on a stage, each with the regions it serves, in the
+ * order their first region appears. One entry per network however many regions
+ * it serves, which is what a picker over networks lists.
+ */
+export function getAvailableNetworks(stage: StageLike): StorageNetwork[] {
+  const byId = new Map<string, S3Region[]>();
+  for (const region of getAvailableRegions(stage)) {
+    const id = NETWORK_ID_BY_REGION[region];
+    const regions = byId.get(id);
+    if (regions) regions.push(region);
+    else byId.set(id, [region]);
+  }
+  return [...byId].map(([id, regions]) => ({ id, regions: regions as NonEmptyArray<S3Region> }));
 }
 
 /**
  * Checks if the region is one Fil One supports for the given stage. Provides
  * type-narrowing information to TypeScript, changing `region` from `string` to
  * `S3Region` when the function returns `true`. Pass `stage` so non-GA regions
- * (e.g. `eu-central-3`, `us-east-9`) validate on non-production stages.
+ * (e.g. `eu-central-3`) validate on non-production stages.
  *
  * Note to developers: do not remove stage argument from this function, even if
  * unused. It causes considerable churn and it is likely in the future that we
@@ -138,7 +187,7 @@ export type AccessModel = 'service-keys' | 'iam';
  * without one in hand.
  */
 export function getRegionAccessModel(region: S3Region): AccessModel {
-  return region === S3Region.EuCentral3 || region === S3Region.UsEast9 ? 'iam' : 'service-keys';
+  return region === S3Region.EuCentral3 ? 'iam' : 'service-keys';
 }
 
 /**
@@ -174,8 +223,6 @@ export function getS3Endpoint(region: S3Region, stage: StageLike): string {
         return 'https://s3.us-east-1.staging.filonecontent.com';
       case S3Region.EuCentral3:
         return 'https://s3.eu-central-3.staging.filonecontent.com';
-      case S3Region.UsEast9:
-        return 'https://s3.us-east-9.latest.dev.filonecontent.com';
     }
   }
 
@@ -197,8 +244,9 @@ export const PROD_CONSOLE_HOST = 'app.filone.com';
 
 /**
  * Alias hostnames the production console is also served on: the unlisted demo alias
- * app.filone.ai, and app.fil.one, the console's previous canonical host, which keeps
- * serving until it redirects to app.filone.com.
+ * app.filone.ai, and app.fil.one, the console's previous canonical host, which still
+ * answers API calls but redirects page loads to app.filone.com (see
+ * packages/cloudfront-functions/src/spa-rewrite.js).
  *
  * These are alternate domain names on the same CloudFront distribution serving the
  * same bundle — not a separate deployment. The CloudFront cert must cover every entry;
@@ -327,10 +375,53 @@ export interface UsageLimits {
   egressLimitBytes: number; // -1 = unlimited
 }
 
-/** Derive storage & egress limits from whether the user has an active paid subscription. */
+/**
+ * Optional trial caps stored on an account's billing row.
+ *
+ * Each field is a raw override in bytes. Leave a field off when the row has no
+ * such attribute: that cap stays at the product default.
+ */
+export interface TrialCapOverrides {
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+}
+
+/**
+ * The trial caps that apply to one account.
+ *
+ * A safe integer of zero or more bytes wins for that cap. Zero is a real cap:
+ * any usage meets it. Anything else is the default (1 TB of storage, 2 TB of
+ * egress), including a missing attribute. A row written before these
+ * attributes existed therefore needs no migration.
+ */
+export function getTrialCapLimits(overrides?: TrialCapOverrides): UsageLimits {
+  return {
+    storageLimitBytes: storedTrialCap(overrides?.trialStorageLimitBytes, TRIAL_STORAGE_LIMIT),
+    egressLimitBytes: storedTrialCap(overrides?.trialEgressLimitBytes, TRIAL_EGRESS_LIMIT),
+  };
+}
+
+/**
+ * A usable byte count, or the product default.
+ *
+ * -1 means "use the default", not {@link UNLIMITED}. That sentinel is how a
+ * paid plan says storage has no ceiling. Read as a trial cap it would lock
+ * every trial, because any usage is at least -1. A fraction or a number past
+ * the safe integer range is not a byte count either.
+ */
+function storedTrialCap(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+/**
+ * Storage and egress limits for the account's current plan.
+ *
+ * An active paid subscription is unlimited. Everyone else gets the product
+ * trial caps. A per-account override is {@link getTrialCapLimits}.
+ */
 export function getUsageLimits(isActivePaid: boolean): UsageLimits {
   if (isActivePaid) {
     return { storageLimitBytes: UNLIMITED, egressLimitBytes: UNLIMITED };
   }
-  return { storageLimitBytes: TRIAL_STORAGE_LIMIT, egressLimitBytes: TRIAL_EGRESS_LIMIT };
+  return getTrialCapLimits();
 }

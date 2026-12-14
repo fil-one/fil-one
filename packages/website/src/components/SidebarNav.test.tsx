@@ -1,8 +1,17 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, fireEvent, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OrgRole } from '@filone/shared';
 import type { MeResponse } from '@filone/shared';
+
+// The Connect an agent row follows the stage's MCP flag; tests that care set it.
+const mcpFlag = vi.hoisted(() => ({ enabled: true }));
+vi.mock('../lib/mcp-connect.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mcp-connect.js')>()),
+  get MCP_ENABLED() {
+    return mcpFlag.enabled;
+  },
+}));
 
 import { SidebarNav } from './SidebarNav';
 import { ToastProvider } from './Toast/ToastProvider.js';
@@ -53,8 +62,10 @@ vi.mock('./use-sidebar-data.js', () => ({
     graceEndsLabel: 'Expires soon',
     storageUsed: 1,
     storagePct: 10,
+    storageLimitBytes: 1_000_000_000_000,
     egressUsed: 1,
     egressPct: 10,
+    egressLimitBytes: 2_000_000_000_000,
     // The trial meters need a denominator, which only a caller who can read
     // billing has.
     limitsKnown: true,
@@ -139,6 +150,7 @@ const UNIQUE_TESTIDS = [
   'user-menu-button',
   'sidebar-docs-link',
   'sidebar-support-link',
+  'sidebar-connect-agent-button',
 ];
 
 describe('SidebarNav e2e selector uniqueness (desktop + drawer mounted)', () => {
@@ -253,6 +265,56 @@ describe('SidebarNav — the API Keys entry', () => {
   });
 });
 
+describe('SidebarNav, the Connect an agent row', () => {
+  beforeEach(() => {
+    mcpFlag.enabled = true;
+  });
+
+  // Agents act with the caller's own role, so every member gets the row.
+  it.each(Object.values(OrgRole))('renders for %s while MCP is on', (role) => {
+    const { container } = renderBothSidebars(role);
+
+    expect(container.querySelectorAll('[data-testid="sidebar-connect-agent-button"]')).toHaveLength(
+      1,
+    );
+  });
+
+  // Documentation is the one row that leaves the console, so it ends the list.
+  it('lists Documentation after the help rows that stay in the console', () => {
+    const { container } = renderBothSidebars(OrgRole.Owner);
+    const copy = container.querySelectorAll('nav')[0];
+    const helpRows = ['Connect an agent', 'Support', 'Documentation'];
+
+    const order = Array.from(copy.querySelectorAll('a, button'))
+      .map((element) => element.getAttribute('aria-label'))
+      .filter((name) => name !== null && helpRows.includes(name));
+
+    expect(order).toStrictEqual(['Connect an agent', 'Support', 'Documentation']);
+  });
+
+  it('is absent while MCP is off', () => {
+    mcpFlag.enabled = false;
+    const { container } = renderBothSidebars(OrgRole.Owner);
+
+    expect(container.querySelectorAll('[data-testid="sidebar-connect-agent-button"]')).toHaveLength(
+      0,
+    );
+  });
+
+  it('opens the steps to connect an agent in a dialog', () => {
+    renderOneSidebar();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect an agent' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Connect an AI agent' });
+    expect(
+      within(dialog)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toStrictEqual(['Claude Code', 'Claude', 'Codex', 'VS Code']);
+  });
+});
+
 describe('SidebarNav, the Organization group', () => {
   const ORG_LINK_TESTIDS = ['nav-members', 'nav-billing', 'nav-audit'];
 
@@ -296,6 +358,7 @@ describe('SidebarNav — the billing-blocked gate', () => {
       'nav-dashboard',
       'nav-buckets',
       'nav-api-keys',
+      'sidebar-connect-agent-button',
       'nav-members',
       'nav-billing',
       'nav-audit',

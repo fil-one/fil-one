@@ -169,7 +169,7 @@ function CitationCard({
           {formatCitationScore(citation)}
         </span>
       </div>
-      <p className="mt-1 truncate font-mono text-meta text-zinc-400" title={citation.objectKey}>
+      <p className="mt-1 truncate font-mono text-meta text-zinc-500" title={citation.objectKey}>
         {citation.objectKey} · chunk {citation.chunkIndex}
       </p>
       <p

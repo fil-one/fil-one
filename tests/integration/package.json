@@ -7,14 +7,15 @@
     "test": "pnpm exec sst shell -- pnpm exec vitest run"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1163.0",
-    "@aws-sdk/client-lambda": "^3.1163.0",
-    "@aws-sdk/util-dynamodb": "^3.996.9",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-lambda": "^3.1189.0",
+    "@aws-sdk/util-dynamodb": "^3.996.10",
+    "@filone/backend": "workspace:*",
     "@filone/shared": "workspace:*",
     "sst": "^4.17.2",
-    "stripe": "^23.1.0"
+    "stripe": "^23.3.0"
   },
   "devDependencies": {
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

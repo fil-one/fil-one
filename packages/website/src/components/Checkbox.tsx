@@ -30,7 +30,14 @@ export function Checkbox(props: CheckboxProps) {
           'group-data-checked:border-brand-600 group-data-checked:bg-brand-600',
           'group-data-indeterminate:border-brand-600 group-data-indeterminate:bg-brand-600',
           'hover:border-zinc-400 hover:bg-zinc-50',
-          'group-data-checked:hover:border-brand-600 group-data-checked:hover:bg-brand-600',
+          // A filled box darkens on hover like a filled button. Both filled states
+          // need it: without the indeterminate pair the generic hover above wins,
+          // and a partial select-all turned white with a white minus inside.
+          'group-data-checked:hover:border-brand-700 group-data-checked:hover:bg-brand-700',
+          'group-data-indeterminate:hover:border-brand-700 group-data-indeterminate:hover:bg-brand-700',
+          // A disabled box keeps its resting look under the pointer.
+          'group-data-disabled:hover:border-zinc-300 group-data-disabled:hover:bg-white',
+          'group-data-disabled:group-data-checked:hover:border-brand-600 group-data-disabled:group-data-checked:hover:bg-brand-600',
           'group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-brand-600',
           'group-data-disabled:cursor-not-allowed group-data-disabled:opacity-50',
         )}

@@ -141,7 +141,10 @@ function MemberRow({
 }) {
   return (
     // Same shape as CheckboxRow: the row toggles, the checkbox's click stays its own.
-    <div className="flex cursor-pointer items-center gap-2.5 py-1" onClick={onChange}>
+    <div
+      className="flex cursor-pointer items-center gap-2.5 rounded-md py-1 transition-colors duration-150 hover:bg-zinc-50"
+      onClick={onChange}
+    >
       <Checkbox
         aria-label={label}
         data-testid="policy-principal-member"
@@ -151,7 +154,9 @@ function MemberRow({
         onClick={(e) => e.stopPropagation()}
       />
       <span className="text-xs text-zinc-900">{label}</span>
-      <span className="text-meta text-zinc-500">{detail}</span>
+      <span className="min-w-0 truncate text-meta text-zinc-500" title={detail}>
+        {detail}
+      </span>
     </div>
   );
 }

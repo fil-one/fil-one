@@ -14,11 +14,17 @@ import { RegionSelect } from '../components/RegionSelect';
 import { Tab, TabList, TabPanel, TabPanels, Tabs } from '../components/Tabs';
 import { FILONE_STAGE } from '../env';
 import {
+  CLI_PROMPT_NOTE,
   type ConnectionClient,
   type ConnectionSnippet,
   getAgentInstructions,
   getConnectionSnippets,
 } from '../lib/connection-snippets.js';
+import { MCP_ENABLED } from '../lib/mcp-connect.js';
+import { McpConnectSection } from './McpConnectSection.js';
+
+/** The docs guide to setting up a scoped key and a profile for an agent. */
+const AI_AGENTS_GUIDE_URL = `${DOCS_URL}/sdk/ai-agents`;
 
 const CLIENTS: { id: ConnectionClient; label: string }[] = [
   { id: 'cli', label: 'AWS CLI' },
@@ -29,10 +35,10 @@ const CLIENTS: { id: ConnectionClient; label: string }[] = [
 
 /**
  * How to reach Fil One over S3: the facts a client needs, then the same two
- * steps for each client, then instructions for an AI agent. The agent gets its
- * own section: it uses one of the clients, and what it needs is text to paste,
- * not code to run. The region drives the endpoint and every snippet, so it
- * leads.
+ * steps for each client, then the two ways to connect an AI agent: signing in
+ * over MCP, where the stage serves it, or the key-based instructions. The agent
+ * gets its own sections: what it needs is a server to add or text to paste, not
+ * code to run. The region drives the endpoint and every snippet, so it leads.
  */
 export function ConnectionDetailsTab() {
   const [region, setRegion] = useState<S3Region>(S3_REGION);
@@ -48,20 +54,12 @@ export function ConnectionDetailsTab() {
           <Heading tag="h3" size="sm">
             Connect
           </Heading>
-          <a
-            href={DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 transition-colors hover:text-brand-700 hover:underline"
-          >
-            View docs
-            <ArrowUpRightIcon size={12} weight="bold" />
-          </a>
+          <DocsLink href={DOCS_URL}>View docs</DocsLink>
         </div>
         <BucketPrerequisite region={region} />
         <Card padding="none" className="overflow-hidden">
           <Tabs>
-            <TabList className="overflow-x-auto px-2 [scrollbar-width:none]">
+            <TabList className="overflow-x-auto [scrollbar-width:none]">
               {CLIENTS.map((client) => (
                 <Tab
                   key={client.id}
@@ -85,10 +83,15 @@ export function ConnectionDetailsTab() {
         </Card>
       </section>
 
+      {MCP_ENABLED && <McpConnectSection />}
+
       <section>
-        <Heading tag="h3" size="sm" className="mb-3">
-          Use with an AI agent
-        </Heading>
+        <div className="mb-3 flex items-center justify-between">
+          <Heading tag="h3" size="sm">
+            Use with an AI agent
+          </Heading>
+          <DocsLink href={AI_AGENTS_GUIDE_URL}>View guide</DocsLink>
+        </div>
         <p className="mb-3 text-sm text-(--color-paragraph-text)">
           Give a coding agent what it needs to work with Fil One, without handing it your keys.
         </p>
@@ -201,6 +204,7 @@ function ClientSteps({ snippet, isCli }: { snippet: ConnectionSnippet; isCli: bo
   return (
     <>
       <Step n={1} title={isCli ? 'Configure the CLI' : 'Set up the client'}>
+        {isCli && <StepNote>{CLI_PROMPT_NOTE}</StepNote>}
         <div className="flex flex-col gap-2">
           <CodeBlock minimal language={isCli ? snippet.language : 'shell'} code={snippet.setup} />
           {snippet.client && (
@@ -230,7 +234,8 @@ function AgentSteps({ setup, instructions }: { setup: string; instructions: stri
     <>
       <Step n={1} title="Store your key in a profile">
         <StepNote>
-          Use a key scoped to the buckets the agent needs, read-only if it only reads.
+          Use a key scoped to the buckets the agent needs, read-only if it only reads.{' '}
+          {CLI_PROMPT_NOTE}
         </StepNote>
         <CodeBlock minimal language="shell" code={setup} />
       </Step>
@@ -242,13 +247,36 @@ function AgentSteps({ setup, instructions }: { setup: string; instructions: stri
   );
 }
 
+/** A section header's link out to the docs, opened in a new tab. */
+function DocsLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex items-center gap-1 text-xs font-medium text-brand-600 transition-colors hover:text-brand-700 hover:underline"
+    >
+      {children}
+      <ArrowUpRightIcon size={12} weight="bold" />
+    </a>
+  );
+}
+
 /** A sentence of context between a step's title and its code. */
-function StepNote({ children }: { children: React.ReactNode }) {
+export function StepNote({ children }: { children: React.ReactNode }) {
   return <p className="mb-2 text-ui text-(--color-paragraph-text-subtle)">{children}</p>;
 }
 
 /** A numbered step: a small index chip and its title, above its code. */
-function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
+export function Step({
+  n,
+  title,
+  children,
+}: {
+  n: number;
+  title: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="px-4 py-3.5">
       <div className="mb-2 flex items-center gap-2.5">

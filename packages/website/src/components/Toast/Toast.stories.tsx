@@ -18,13 +18,16 @@ function ToastDemo() {
 
   return (
     <div className="flex gap-3">
-      <Button variant="primary" onClick={() => toast.success('Operation completed successfully!')}>
+      <Button variant="primary" onClick={() => toast.success('Bucket created')}>
         Success
       </Button>
-      <Button variant="ghost" onClick={() => toast.error('Something went wrong.')}>
+      <Button
+        variant="ghost"
+        onClick={() => toast.error('The bucket could not be created. Try again in a moment.')}
+      >
         Error
       </Button>
-      <Button variant="tertiary" onClick={() => toast.info('Here is some information.')}>
+      <Button variant="tertiary" onClick={() => toast.info('Versioning is on for new buckets')}>
         Info
       </Button>
     </div>
