@@ -1,6 +1,13 @@
 const SLACK_TIMEOUT_MS = 10_000;
 const SLACK_POST_URL = 'https://slack.com/api/chat.postMessage';
 
+/**
+ * The value `sst.Secret` stores until an operator sets a real one.
+ * Same placeholder as the Bucket Intelligence engine secrets: a stage can
+ * deploy with it, and it is not a token or a user id.
+ */
+const SLACK_SECRET_PLACEHOLDER = 'unset';
+
 export type ResolvedSlackDm =
   | { ok: true; token: string; userId: string }
   | { ok: false; unset: true; reason: string }
@@ -9,12 +16,19 @@ export type ResolvedSlackDm =
 /**
  * The Slack DM contract alerts use while that path is in testing.
  *
- * Both values come from the environment. Neither is written into the reason,
- * so a log line cannot carry the token or the user id.
+ * Both values come from the environment. A blank value and the deploy
+ * placeholder `unset` count as missing. Neither value is written into the
+ * reason, so a log line cannot carry the token or the user id.
  */
+function configuredValue(value: string | undefined): string {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed || trimmed === SLACK_SECRET_PLACEHOLDER) return '';
+  return trimmed;
+}
+
 export function resolveSlackDm(env: Record<string, string | undefined>): ResolvedSlackDm {
-  const token = env.SLACK_BOT_TOKEN?.trim() ?? '';
-  const userId = env.SLACK_ALERTS_DM_USER_ID?.trim() ?? '';
+  const token = configuredValue(env.SLACK_BOT_TOKEN);
+  const userId = configuredValue(env.SLACK_ALERTS_DM_USER_ID);
   if (!token) return { ok: false, unset: true, reason: 'SLACK_BOT_TOKEN is not set.' };
   if (!userId) return { ok: false, unset: true, reason: 'SLACK_ALERTS_DM_USER_ID is not set.' };
   if (!/^xoxb-[A-Za-z0-9_-]{10,}$/.test(token)) {

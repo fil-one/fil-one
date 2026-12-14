@@ -22,6 +22,20 @@ describe('resolveSlackDm', () => {
       unset: true,
       reason: 'SLACK_ALERTS_DM_USER_ID is not set.',
     });
+    expect(
+      resolveSlackDm({ SLACK_BOT_TOKEN: 'unset', SLACK_ALERTS_DM_USER_ID: 'unset' }),
+    ).toMatchObject({
+      ok: false,
+      unset: true,
+      reason: 'SLACK_BOT_TOKEN is not set.',
+    });
+    expect(
+      resolveSlackDm({ SLACK_BOT_TOKEN: token, SLACK_ALERTS_DM_USER_ID: '  unset  ' }),
+    ).toMatchObject({
+      ok: false,
+      unset: true,
+      reason: 'SLACK_ALERTS_DM_USER_ID is not set.',
+    });
     const rejected = resolveSlackDm({
       SLACK_BOT_TOKEN: 'https://hooks.slack.com/services/T/B/SECRET',
       SLACK_ALERTS_DM_USER_ID: 'C0123456789',

@@ -74,11 +74,11 @@ export default $config({
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
     // Contract alerts DM one Slack user while that path is in testing.
-    // The Lambda reads the env names. Values are set per stage with
-    // `sst secret set`, never in this file. Unset, the worker logs and skips
-    // chat.postMessage. Deploy of a stage fails until both secrets exist.
-    const slackBotToken = new sst.Secret('SlackBotToken');
-    const slackAlertsDmUserId = new sst.Secret('SlackAlertsDmUserId');
+    // The fallback is the same placeholder the Bucket Intelligence secrets use,
+    // so a stage deploys before anyone sets them. The worker treats `unset`
+    // as missing and only logs. Set a real value with `sst secret set`.
+    const slackBotToken = new sst.Secret('SlackBotToken', 'unset');
+    const slackAlertsDmUserId = new sst.Secret('SlackAlertsDmUserId', 'unset');
     const contractAlertEnv = {
       SLACK_BOT_TOKEN: slackBotToken.value,
       SLACK_ALERTS_DM_USER_ID: slackAlertsDmUserId.value,

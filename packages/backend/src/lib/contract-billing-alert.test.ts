@@ -34,6 +34,21 @@ describe('alertContractBillingIssue', () => {
     await alertContractBillingIssue(alert);
 
     expect(warn).toHaveBeenCalledWith('[contract-billing] alert', alert);
+    expect(warn).not.toHaveBeenCalledWith('[contract-billing] slack dm skipped', expect.anything());
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('logs the alert and skips the post when the deploy placeholder is still in place', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchImpl = vi.fn();
+    vi.stubGlobal('fetch', fetchImpl);
+    process.env.SLACK_BOT_TOKEN = 'unset';
+    process.env.SLACK_ALERTS_DM_USER_ID = 'unset';
+
+    await alertContractBillingIssue(alert);
+
+    expect(warn).toHaveBeenCalledWith('[contract-billing] alert', alert);
+    expect(warn).not.toHaveBeenCalledWith('[contract-billing] slack dm skipped', expect.anything());
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

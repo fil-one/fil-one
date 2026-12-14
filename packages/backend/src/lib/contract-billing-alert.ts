@@ -4,9 +4,9 @@ import { postSlackDm, resolveSlackDm } from './slack-dm.ts';
  * A contract billing problem a person has to see.
  *
  * While this is in testing the message is a Slack DM to `SLACK_ALERTS_DM_USER_ID`,
- * sent with `chat.postMessage` and `SLACK_BOT_TOKEN`. Either variable unset
- * keeps the log line and skips the post. The account is never locked, canceled,
- * or deleted from here.
+ * sent with `chat.postMessage` and `SLACK_BOT_TOKEN`. Either variable missing,
+ * empty, or still the deploy placeholder `unset` keeps the log line and skips
+ * the post. The account is never locked, canceled, or deleted from here.
  */
 export const ContractBillingAlertKind = {
   SubscriptionCanceled: 'subscription_canceled',
