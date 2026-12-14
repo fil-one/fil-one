@@ -16,6 +16,11 @@ const NOW = Date.parse('2026-06-01T00:00:00.000Z');
 const OPEN_PERIOD_START = Math.floor(Date.parse('2026-05-01T00:00:00.000Z') / 1000);
 const OPEN_PERIOD_END = Math.floor(Date.parse('2026-07-01T00:00:00.000Z') / 1000);
 
+const METERED_PRICE = {
+  id: 'price_gb',
+  recurring: { usage_type: 'metered', meter: 'mtr_gb' },
+};
+
 function subscriptionWithPeriod(start?: number, end?: number): Stripe.Subscription {
   if (start === undefined && end === undefined) {
     return { items: { data: [] } } as unknown as Stripe.Subscription;
@@ -24,6 +29,7 @@ function subscriptionWithPeriod(start?: number, end?: number): Stripe.Subscripti
     items: {
       data: [
         {
+          price: METERED_PRICE,
           ...(start !== undefined ? { current_period_start: start } : {}),
           ...(end !== undefined ? { current_period_end: end } : {}),
         },
@@ -96,10 +102,73 @@ describe('readContractPeriodStart', () => {
       notStarted: true,
     });
   });
+
+  it('reads the period from the metered price when a licensed item is listed first', () => {
+    const subscription = {
+      items: {
+        data: [
+          {
+            price: { id: 'price_seat', recurring: { usage_type: 'licensed', meter: null } },
+            current_period_start: 1,
+            current_period_end: 2,
+          },
+          {
+            price: METERED_PRICE,
+            current_period_start: OPEN_PERIOD_START,
+            current_period_end: OPEN_PERIOD_END,
+          },
+        ],
+      },
+    } as unknown as Stripe.Subscription;
+
+    expect(readContractPeriodStart(subscription, NOW)).toStrictEqual({
+      periodStart: '2026-05-01T00:00:00.000Z',
+    });
+  });
+
+  it('uses the configured price when more than one item is metered', () => {
+    const subscription = {
+      items: {
+        data: [
+          {
+            price: { id: 'price_other', recurring: { usage_type: 'metered', meter: 'mtr_other' } },
+            current_period_start: 1,
+            current_period_end: 2,
+          },
+          {
+            price: METERED_PRICE,
+            current_period_start: OPEN_PERIOD_START,
+            current_period_end: OPEN_PERIOD_END,
+          },
+        ],
+      },
+    } as unknown as Stripe.Subscription;
+
+    expect(readContractPeriodStart(subscription, NOW, 'price_gb')).toStrictEqual({
+      periodStart: '2026-05-01T00:00:00.000Z',
+    });
+  });
+
+  it('has no open period when no item is a metered price', () => {
+    const subscription = {
+      items: {
+        data: [
+          {
+            price: { recurring: { usage_type: 'licensed', meter: null } },
+            current_period_start: OPEN_PERIOD_START,
+            current_period_end: OPEN_PERIOD_END,
+          },
+        ],
+      },
+    } as unknown as Stripe.Subscription;
+
+    expect(readContractPeriodStart(subscription, NOW)).toStrictEqual({ notStarted: true });
+  });
 });
 
 describe('decideContractMeter', () => {
   const openItem = {
+    price: METERED_PRICE,
     current_period_start: OPEN_PERIOD_START,
     current_period_end: OPEN_PERIOD_END,
   };
@@ -163,6 +232,85 @@ describe('decideContractMeter', () => {
       }),
     ).resolves.toMatchObject({ ok: true });
     expect(retrieveCustomer).toHaveBeenCalledWith('cus_any');
+  });
+
+  it('does not meter a trialing subscription just because the customer is tagged', async () => {
+    const retrieveCustomer = vi.fn(
+      async () =>
+        ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
+    );
+
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_trial',
+        stripeCustomerId: 'cus_any',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_trial',
+            status: 'trialing',
+            customer: 'cus_any',
+            metadata: {},
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.Untagged,
+    });
+    expect(retrieveCustomer).not.toHaveBeenCalled();
+  });
+
+  it.each(['paused', 'incomplete'] as const)(
+    'does not meter a %s subscription even when it is tagged',
+    async (status) => {
+      await expect(
+        decideContractMeter({
+          subscriptionId: 'sub_contract',
+          nowMs: NOW,
+          retrieveSubscription: async () =>
+            ({
+              id: 'sub_contract',
+              status,
+              customer: 'cus_any',
+              metadata: { billing_mode: 'contract' },
+              items: { data: [openItem] },
+            }) as unknown as Stripe.Subscription,
+          retrieveCustomer: async () =>
+            ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+          isResourceMissing,
+        }),
+      ).resolves.toStrictEqual({
+        ok: false,
+        reason: ContractMeterSkipReason.NotMeterable,
+      });
+    },
+  );
+
+  it('does not meter a subscription that belongs to a different customer', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        stripeCustomerId: 'cus_row',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            customer: 'cus_other',
+            metadata: { billing_mode: 'contract' },
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_other', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.WrongCustomer,
+    });
   });
 
   it('skips a row that names no subscription', async () => {

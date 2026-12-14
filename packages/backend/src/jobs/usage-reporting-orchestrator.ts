@@ -15,7 +15,8 @@ interface SubscriptionRecord {
   orgId: string;
   /** From the row, or from a legacy pk; lets the worker close out the record when self-healing. */
   userId?: string;
-  subscriptionId: string;
+  /** Absent when a contract row has not had a subscription id recorded yet. */
+  subscriptionId?: string;
   stripeCustomerId: string;
   /**
    * Absent for a contract row. Its stored period goes stale, because webhook
@@ -138,10 +139,10 @@ function selectUsageReport(
 
   const selected: SubscriptionRecord = {
     ...owner,
-    subscriptionId: record.subscriptionId as string,
     stripeCustomerId: record.stripeCustomerId as string,
     subscriptionStatus: record.subscriptionStatus as string,
   };
+  if (typeof record.subscriptionId === 'string') selected.subscriptionId = record.subscriptionId;
   if (!isContract) selected.currentPeriodStart = record.currentPeriodStart as string;
   if (isContract) selected.billingMode = BillingMode.Contract;
   const trialStorageLimitBytes = storedTrialCap(record.trialStorageLimitBytes);

@@ -499,8 +499,17 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   }
 
   // Resolved once: the same org id keys the write below and the tenant
-  // write-lock after it.
+  // write-lock after it. Read before the superseded check so a contract tag
+  // on this subscription still alerts when the row names another id.
   const orgId = resolveOrgId(subscription.metadata, customer.metadata);
+  const stored = orgId
+    ? await getSubscription(orgId, {
+        projectionExpression: GRACE_STATE_PROJECTION,
+        consistentRead: true,
+      })
+    : undefined;
+  if (await alertIfContractCancellation({ subscription, customer, customerId, orgId, stored }))
+    return;
   if (
     await subscriptionSuperseded({
       source: 'customer.subscription.deleted',
@@ -511,17 +520,6 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   ) {
     return;
   }
-
-  // Consistent: an upgrade written a moment earlier has to be what this sees,
-  // or a paying org reads as `trialing`.
-  const stored = orgId
-    ? await getSubscription(orgId, {
-        projectionExpression: GRACE_STATE_PROJECTION,
-        consistentRead: true,
-      })
-    : undefined;
-  if (await alertIfContractCancellation({ subscription, customer, customerId, orgId, stored }))
-    return;
   if (stored?.subscriptionStatus === SubscriptionStatus.Manual) {
     console.warn('[stripe-webhook] Skipping a cancellation for an org billed manually', {
       userId,

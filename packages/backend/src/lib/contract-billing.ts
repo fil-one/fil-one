@@ -52,8 +52,11 @@ export type ContractPeriod = OpenContractPeriod | ContractPeriodNotStarted;
 export function readContractPeriodStart(
   subscription: Stripe.Subscription,
   nowMs: number,
+  priceId?: string,
 ): ContractPeriod {
-  const item = subscription.items.data.at(0);
+  // The metered price, not whichever item Stripe lists first. A licensed
+  // base fee on the same subscription has its own period.
+  const item = meteredSubscriptionItem(subscription, priceId);
   const start = item?.current_period_start;
   const end = item?.current_period_end;
   // The end is exclusive: a period that ends at this instant is already closed.
@@ -70,12 +73,39 @@ export function readContractPeriodStart(
   return { periodStart: new Date(start * 1000).toISOString() };
 }
 
+/**
+ * The subscription item that reports usage.
+ *
+ * A price id picks that price when the subscription has more than one metered
+ * item. Otherwise the item whose price names a meter, then any metered price.
+ */
+export function meteredSubscriptionItem(
+  subscription: Stripe.Subscription,
+  priceId?: string,
+): Stripe.SubscriptionItem | undefined {
+  const metered = (subscription.items?.data ?? []).filter(isMeteredSubscriptionItem);
+  if (priceId) {
+    const matched = metered.find((item) => item.price?.id === priceId);
+    if (matched) return matched;
+  }
+  return metered.find((item) => item.price?.recurring?.meter) ?? metered[0];
+}
+
+function isMeteredSubscriptionItem(item: Stripe.SubscriptionItem): boolean {
+  const recurring = item.price?.recurring;
+  if (!recurring) return false;
+  if (recurring.usage_type === 'metered') return true;
+  return typeof recurring.meter === 'string' && recurring.meter.length > 0;
+}
+
 /** Why the usage run must not meter this contract row. */
 export const ContractMeterSkipReason = {
   MissingSubscription: 'missing_subscription',
   SubscriptionMissing: 'subscription_missing',
   SubscriptionEnded: 'subscription_ended',
+  NotMeterable: 'not_meterable',
   Untagged: 'not_tagged_contract',
+  WrongCustomer: 'wrong_customer',
   NoOpenPeriod: 'no_open_period',
 } as const;
 export type ContractMeterSkipReason =
@@ -89,12 +119,18 @@ export type ContractMeterDecision =
  * Whether a manual contract row may be metered from this Stripe subscription.
  *
  * The id stored on the row is not enough: it may still be the trial the org
- * signed up with, or a contract Stripe has already ended. Meter only when the
- * subscription is still open, tagged `billing_mode=contract` on itself or its
- * customer, and the current time sits inside the item's current period.
+ * signed up with, or a contract Stripe has already ended. Meter only a
+ * subscription that belongs to this customer, is not paused or incomplete,
+ * and is itself tagged `billing_mode=contract` or is the customer's active
+ * contract subscription. A customer tag alone does not meter a leftover trial.
+ * The current time has to sit inside the metered item's period.
  */
 export async function decideContractMeter(input: {
   subscriptionId: string | undefined;
+  /** The billing row's Stripe customer. A subscription for anyone else is skipped. */
+  stripeCustomerId?: string;
+  /** The usage price, when the worker has one, so a second metered item is not used. */
+  priceId?: string;
   nowMs: number;
   retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
   retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
@@ -103,16 +139,56 @@ export async function decideContractMeter(input: {
   if (!input.subscriptionId) {
     return { ok: false, reason: ContractMeterSkipReason.MissingSubscription };
   }
-  const subscription = await retrieveOpenSubscription(input.subscriptionId, input);
-  if (!subscription.ok) return subscription;
-  if (isClosedStripeSubscription(subscription.subscription)) {
-    return { ok: false, reason: ContractMeterSkipReason.SubscriptionEnded };
+  const retrieved = await retrieveOpenSubscription(input.subscriptionId, input);
+  if (!retrieved.ok) return retrieved;
+  return meterRetrievedSubscription(retrieved.subscription, input);
+}
+
+function meterRetrievedSubscription(
+  subscription: Stripe.Subscription,
+  input: {
+    stripeCustomerId?: string;
+    priceId?: string;
+    nowMs: number;
+    retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
+    isResourceMissing: (error: unknown) => boolean;
+  },
+): Promise<ContractMeterDecision> {
+  if (subscriptionBelongsToSomeoneElse(subscription, input.stripeCustomerId)) {
+    return Promise.resolve({ ok: false, reason: ContractMeterSkipReason.WrongCustomer });
   }
-  const tagged = await isTaggedContract(subscription.subscription, input);
-  if (!tagged) return { ok: false, reason: ContractMeterSkipReason.Untagged };
-  const period = readContractPeriodStart(subscription.subscription, input.nowMs);
+  if (isClosedStripeSubscription(subscription)) {
+    return Promise.resolve({ ok: false, reason: ContractMeterSkipReason.SubscriptionEnded });
+  }
+  if (isPausedOrIncomplete(subscription)) {
+    return Promise.resolve({ ok: false, reason: ContractMeterSkipReason.NotMeterable });
+  }
+  return meterOpenSubscription(subscription, input);
+}
+
+async function meterOpenSubscription(
+  subscription: Stripe.Subscription,
+  input: {
+    priceId?: string;
+    nowMs: number;
+    retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
+    isResourceMissing: (error: unknown) => boolean;
+  },
+): Promise<ContractMeterDecision> {
+  if (!(await subscriptionIsContractToMeter(subscription, input))) {
+    return { ok: false, reason: ContractMeterSkipReason.Untagged };
+  }
+  const period = readContractPeriodStart(subscription, input.nowMs, input.priceId);
   if ('notStarted' in period) return { ok: false, reason: ContractMeterSkipReason.NoOpenPeriod };
   return { ok: true, periodStart: period.periodStart };
+}
+
+function subscriptionBelongsToSomeoneElse(
+  subscription: Stripe.Subscription,
+  stripeCustomerId: string | undefined,
+): boolean {
+  if (!stripeCustomerId) return false;
+  return stripeCustomerIdOf(subscription.customer) !== stripeCustomerId;
 }
 
 async function retrieveOpenSubscription(
@@ -141,7 +217,16 @@ function isClosedStripeSubscription(subscription: Stripe.Subscription): boolean 
   return typeof subscription.ended_at === 'number' && subscription.ended_at > 0;
 }
 
-async function isTaggedContract(
+function isPausedOrIncomplete(subscription: Stripe.Subscription): boolean {
+  return subscription.status === 'paused' || subscription.status === 'incomplete';
+}
+
+/**
+ * A subscription is metered when it carries the contract tag, or when it is
+ * the customer's active contract subscription. A trialing leftover is neither,
+ * even if the customer is tagged.
+ */
+async function subscriptionIsContractToMeter(
   subscription: Stripe.Subscription,
   input: {
     retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
@@ -149,7 +234,8 @@ async function isTaggedContract(
   },
 ): Promise<boolean> {
   if (isStripeContractBillingMode(subscription.metadata)) return true;
-  const customerId = stripeCustomerId(subscription.customer);
+  if (subscription.status !== 'active') return false;
+  const customerId = stripeCustomerIdOf(subscription.customer);
   if (!customerId) return false;
   try {
     const customer = await input.retrieveCustomer(customerId);
@@ -161,7 +247,7 @@ async function isTaggedContract(
   }
 }
 
-function stripeCustomerId(
+function stripeCustomerIdOf(
   customer: Stripe.Subscription['customer'] | null | undefined,
 ): string | undefined {
   if (!customer) return undefined;
@@ -171,10 +257,10 @@ function stripeCustomerId(
 /**
  * A failed card on a self-serve subscription.
  *
- * Decided from the invoice payload alone, so the failed-payment metric can be
- * emitted before any Stripe or Dynamo lookup. A contract tag on the invoice
- * or its subscription snapshot, and an invoice Stripe emails (`send_invoice`),
- * are not that metric.
+ * Decided from the invoice payload alone. A contract tag on the invoice or
+ * its subscription snapshot, and an invoice Stripe emails (`send_invoice`),
+ * are not that metric. The caller emits after the lookups succeed, so a
+ * retry of a failed lookup does not count the same invoice twice.
  */
 export function isSelfServeCardFailure(invoice: Stripe.Invoice): boolean {
   if (invoice.collection_method === 'send_invoice') return false;

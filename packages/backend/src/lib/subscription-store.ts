@@ -197,16 +197,16 @@ export const METERED_SUBSCRIPTIONS = {
 /**
  * The scan filter for the usage report.
  *
- * Self-serve rows are the same set as {@link METERED_SUBSCRIPTIONS}. A manual
- * row is included only when it is marked `billingMode = contract`. The worker
- * then reads that subscription's current period from Stripe rather than the
- * dates stored on the row.
+ * Self-serve rows are the same set as {@link METERED_SUBSCRIPTIONS}, so they
+ * still need a subscription id. A contract row is included even when that id
+ * is missing: the worker then alerts instead of metering nothing in silence.
+ * An unmarked manual row stays out. The worker reads a contract's period from
+ * Stripe rather than the dates stored on the row.
  */
 export const USAGE_REPORT_SUBSCRIPTIONS = {
   filterExpression:
-    'sk = :sk AND subscriptionStatus <> :canceled ' +
-    'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt) ' +
-    'AND (subscriptionStatus <> :manual OR billingMode = :contract)',
+    'sk = :sk AND subscriptionStatus <> :canceled AND attribute_not_exists(deletedAt) ' +
+    'AND ((subscriptionStatus <> :manual AND attribute_exists(subscriptionId)) OR billingMode = :contract)',
   expressionAttributeValues: {
     ':sk': { S: 'SUBSCRIPTION' },
     ':canceled': { S: SubscriptionStatus.Canceled },

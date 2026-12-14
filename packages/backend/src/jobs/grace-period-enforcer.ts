@@ -173,8 +173,9 @@ async function cancelSubscriptionAndDisableTenant(
     ? await retrieveIfExists(candidate.subscriptionId)
     : undefined;
 
-  // A contract stays, even when this row is still grace_period. Canceling it
-  // here would end the subscription the emailed invoice is paying.
+  // A contract, an invoiced subscription, or a manual row with no card stays,
+  // even when this row is still grace_period. Canceling it here would end the
+  // subscription the emailed invoice is paying.
   if (
     subscription &&
     (await contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId))

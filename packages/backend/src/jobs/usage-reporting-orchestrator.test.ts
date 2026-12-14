@@ -267,9 +267,8 @@ describe('usage-reporting-orchestrator', () => {
 
     expect(ddbMock.commandCalls(ScanCommand)[0].args[0].input).toMatchObject({
       FilterExpression:
-        'sk = :sk AND subscriptionStatus <> :canceled ' +
-        'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt) ' +
-        'AND (subscriptionStatus <> :manual OR billingMode = :contract)',
+        'sk = :sk AND subscriptionStatus <> :canceled AND attribute_not_exists(deletedAt) ' +
+        'AND ((subscriptionStatus <> :manual AND attribute_exists(subscriptionId)) OR billingMode = :contract)',
       ExpressionAttributeValues: {
         ':sk': { S: 'SUBSCRIPTION' },
         ':canceled': { S: 'canceled' },
@@ -321,6 +320,35 @@ describe('usage-reporting-orchestrator', () => {
       billingMode: 'contract',
     });
     expect(payload.currentPeriodStart).toBeUndefined();
+  });
+
+  it('invokes the worker for a contract row that has no subscription id', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        subscriptionItem('org-1', {
+          subscriptionStatus: 'manual',
+          billingMode: 'contract',
+          subscriptionId: undefined,
+          currentPeriodStart: undefined,
+        }),
+      ],
+    });
+    mockOrgNames(['org-1']);
+    lambdaMock.on(InvokeCommand).resolves({});
+
+    await handler();
+
+    const payload = JSON.parse(
+      Buffer.from(
+        lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload as Uint8Array,
+      ).toString(),
+    );
+    expect(payload).toMatchObject({
+      orgId: 'org-1',
+      subscriptionStatus: 'manual',
+      billingMode: 'contract',
+    });
+    expect(payload.subscriptionId).toBeUndefined();
   });
 
   it('skips tenant with missing currentPeriodStart', async () => {

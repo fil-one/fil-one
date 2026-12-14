@@ -687,6 +687,40 @@ describe('grace-period-enforcer', () => {
       });
     });
 
+    it('does not cancel an invoiced subscription', async () => {
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_any',
+        status: 'past_due',
+        collection_method: 'send_invoice',
+        customer: 'cus_any',
+        metadata: {},
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+      expect(canceledUpdates()).toHaveLength(0);
+    });
+
+    it('does not cancel when the billing row is manual and has no card', async () => {
+      ddbMock.on(GetItemCommand).resolves({
+        Item: buildBillingItem({ subscriptionStatus: SubscriptionStatus.Manual }),
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_any',
+        status: 'past_due',
+        customer: 'cus_any',
+        metadata: {},
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+      expect(canceledUpdates()).toHaveLength(0);
+    });
+
     it.each(['paused', 'past_due', 'unpaid', 'incomplete'])(
       'cancels the %s subscription in Stripe after the disable and before the row write',
       async (status) => {
@@ -1034,6 +1068,31 @@ describe('grace-period-enforcer', () => {
         }),
       );
       warn.mockRestore();
+    });
+
+    it('does not move an expired invoiced trial into grace', async () => {
+      ddbMock.on(ScanCommand).resolves({
+        Items: [
+          buildBillingItem({
+            subscriptionId: 'sub_invoice',
+            subscriptionStatus: SubscriptionStatus.Trialing,
+            trialEndsAt,
+          }),
+        ],
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_invoice',
+        status: 'trialing',
+        customer: 'cus_any',
+        metadata: {},
+        collection_method: 'send_invoice',
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
     });
 
     it('does not lock the tenant when the row moved on before the write', async () => {

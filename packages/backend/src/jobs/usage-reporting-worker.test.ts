@@ -216,6 +216,14 @@ describe('usage-reporting-worker', () => {
     expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
   });
 
+  function meteredItem(start: number, end: number) {
+    return {
+      price: { id: 'price_gb', recurring: { usage_type: 'metered', meter: 'mtr_gb' } },
+      current_period_start: start,
+      current_period_end: end,
+    };
+  }
+
   function openContractSubscription(overrides?: Record<string, unknown>) {
     return {
       id: 'sub_123',
@@ -223,12 +231,7 @@ describe('usage-reporting-worker', () => {
       customer: 'cus_123',
       metadata: { billing_mode: 'contract' },
       items: {
-        data: [
-          {
-            current_period_start: 1_700_000_000,
-            current_period_end: Math.floor(Date.now() / 1000) + 86_400,
-          },
-        ],
+        data: [meteredItem(1_700_000_000, Math.floor(Date.now() / 1000) + 86_400)],
       },
       ...overrides,
     };
@@ -269,7 +272,7 @@ describe('usage-reporting-worker', () => {
     const start = Math.floor(Date.now() / 1000) + 86_400;
     mockSubscriptionsRetrieve.mockResolvedValue(
       openContractSubscription({
-        items: { data: [{ current_period_start: start, current_period_end: start + 86_400 }] },
+        items: { data: [meteredItem(start, start + 86_400)] },
       }),
     );
 
@@ -338,7 +341,6 @@ describe('usage-reporting-worker', () => {
     await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
 
     expect(mockMeterEventsCreate).not.toHaveBeenCalled();
-    expect(mockCustomersRetrieve).toHaveBeenCalledWith('cus_123');
     expect(warn).toHaveBeenCalledWith(
       '[contract-billing] alert',
       expect.objectContaining({ kind: 'usage_skipped', reason: 'not_tagged_contract' }),
@@ -365,13 +367,92 @@ describe('usage-reporting-worker', () => {
     expect(mockStartDeletion).not.toHaveBeenCalled();
   });
 
+  it('does not meter a trialing leftover when only the customer is tagged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ status: 'trialing', metadata: {} }),
+    );
+    mockCustomersRetrieve.mockResolvedValue({
+      id: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockCustomersRetrieve).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'not_tagged_contract' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a paused contract subscription', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription({ status: 'paused' }));
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'not_meterable' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a subscription that belongs to a different Stripe customer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ customer: 'cus_other' }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'wrong_customer' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('meters the metered item when a licensed item is listed first', async () => {
+    const licensedEnd = Math.floor(Date.now() / 1000) - 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: { recurring: { usage_type: 'licensed', meter: null } },
+              current_period_start: 1_700_000_000,
+              current_period_end: licensedEnd,
+            },
+            meteredItem(1_700_000_000, Math.floor(Date.now() / 1000) + 86_400),
+          ],
+        },
+      }),
+    );
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
+    );
+  });
+
   it('alerts and does not meter when the contract period has already ended', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mockSubscriptionsRetrieve.mockResolvedValue(
       openContractSubscription({
-        items: {
-          data: [{ current_period_start: 1_700_000_000, current_period_end: 1_700_086_400 }],
-        },
+        items: { data: [meteredItem(1_700_000_000, 1_700_086_400)] },
       }),
     );
 
