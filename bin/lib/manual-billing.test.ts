@@ -19,7 +19,7 @@ describe('planManualBilling, setting manual billing', () => {
         update: {
           UpdateExpression:
             'SET subscriptionStatus = :to, updatedAt = :now ' +
-            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt, billingMode',
           ConditionExpression:
             'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
           ExpressionAttributeValues: {
@@ -108,6 +108,73 @@ describe('planManualBilling, setting manual billing', () => {
   );
 });
 
+describe('planManualBilling, marking a contract', () => {
+  it('sets only the billing mode on a row that is already billed manually', () => {
+    expect(
+      planManualBilling({
+        mode: 'set',
+        contract: true,
+        row: { subscriptionStatus: SubscriptionStatus.Manual },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: true,
+      value: {
+        update: {
+          UpdateExpression: 'SET billingMode = :billingMode, updatedAt = :now',
+          ConditionExpression:
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
+          ExpressionAttributeValues: {
+            ':billingMode': { S: 'contract' },
+            ':from': { S: SubscriptionStatus.Manual },
+            ':now': { S: NOW.toISOString() },
+          },
+        },
+        warnings: [],
+      },
+    });
+  });
+
+  it('sets manual and the contract mark together, and keeps the lock warning', () => {
+    expect(
+      planManualBilling({
+        mode: 'set',
+        contract: true,
+        row: { subscriptionStatus: SubscriptionStatus.Trialing },
+        now: NOW,
+      }),
+    ).toMatchObject({
+      ok: true,
+      value: {
+        update: {
+          UpdateExpression:
+            'SET subscriptionStatus = :to, billingMode = :billingMode, updatedAt = :now ' +
+            'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+          ExpressionAttributeValues: {
+            ':to': { S: SubscriptionStatus.Manual },
+            ':billingMode': { S: 'contract' },
+          },
+        },
+        warnings: [],
+      },
+    });
+  });
+
+  it('refuses the contract mark together with a revert', () => {
+    expect(
+      planManualBilling({
+        mode: 'revert',
+        contract: true,
+        row: { subscriptionStatus: SubscriptionStatus.Manual },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: false,
+      refusal: 'Cannot mark a contract while reverting manual billing.',
+    });
+  });
+});
+
 describe('planManualBilling, reverting manual billing', () => {
   it('starts the paid grace period a lapsed subscription gets, dated from now', () => {
     expect(
@@ -121,7 +188,7 @@ describe('planManualBilling, reverting manual billing', () => {
       value: {
         update: {
           UpdateExpression:
-            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now',
+            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
           ConditionExpression:
             'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
           ExpressionAttributeValues: {

@@ -23,6 +23,7 @@ vi.mock('sst', () => ({
 
 const mockMeterEventsCreate = vi.fn().mockResolvedValue({});
 const mockCustomersUpdate = vi.fn().mockResolvedValue({});
+const mockSubscriptionsRetrieve = vi.fn();
 const mockGetCustomerExistence = vi.hoisted(() => vi.fn());
 vi.mock('../lib/stripe-client.ts', () => ({
   getStripeClient: () => ({
@@ -30,6 +31,7 @@ vi.mock('../lib/stripe-client.ts', () => ({
       meterEvents: { create: mockMeterEventsCreate },
     },
     customers: { update: mockCustomersUpdate },
+    subscriptions: { retrieve: mockSubscriptionsRetrieve },
   }),
   updateCustomerMetadata: (customerId: string, metadata: Record<string, string>) =>
     mockCustomersUpdate(customerId, { metadata }),
@@ -209,6 +211,91 @@ describe('usage-reporting-worker', () => {
     expect(item.pk).toEqual({ S: 'ORG#org-1' });
     expect(item.sk).toEqual({ S: 'USAGE_REPORT#2024-01-15' });
     expect(item.reportedToStripe).toEqual({ BOOL: true });
+    expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('reports a contract on gb_month_meter using the period Stripe holds, not the stale payload date', async () => {
+    process.env.STRIPE_METER_EVENT_NAME = 'gb_month_meter';
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      items: { data: [{ current_period_start: 1_700_000_000 }] },
+    });
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({
+      ...basePayload,
+      subscriptionStatus: 'manual',
+      billingMode: 'contract',
+      currentPeriodStart: '2020-01-01T00:00:00.000Z',
+    });
+
+    expect(mockSubscriptionsRetrieve).toHaveBeenCalledWith('sub_123');
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
+    );
+    expect(mockMeterEventsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event_name: 'gb_month_meter',
+        payload: { stripe_customer_id: 'cus_123', value: '1000' },
+      }),
+    );
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+    process.env.STRIPE_METER_EVENT_NAME = 'storage_usage';
+  });
+
+  it('skips a contract whose Stripe period has not started and does not lock or delete the account', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      items: { data: [{ current_period_start: Math.floor(Date.now() / 1000) + 86_400 }] },
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockGetTenantUsageMetrics).not.toHaveBeenCalled();
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('TODO'),
+      expect.objectContaining({ subscriptionId: 'sub_123' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('skips a missing contract subscription without starting deletion', async () => {
+    const missing = new Error('No such subscription') as Error & { code: string };
+    missing.code = 'resource_missing';
+    mockSubscriptionsRetrieve.mockRejectedValue(missing);
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockAuroraUpdateTenantStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not start deletion when a contract customer is confirmed deleted', async () => {
+    mockSubscriptionsRetrieve.mockResolvedValue({
+      items: { data: [{ current_period_start: 1_700_000_000 }] },
+    });
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+    const missing = new Error('No such customer') as Error & { code: string };
+    missing.code = 'resource_missing';
+    mockMeterEventsCreate.mockRejectedValueOnce(missing);
+    mockGetCustomerExistence.mockResolvedValue('deleted');
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+    expect(mockAuroraUpdateTenantStatus).not.toHaveBeenCalled();
+    const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+    expect(item.lockAction).toEqual({ S: 'skipped:contract' });
   });
 
   it('skips Stripe when usage is zero, still writes audit', async () => {

@@ -2,7 +2,7 @@
 // decided from the row the script read. The runner is ../set-manual-billing.ts.
 
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
+import { BillingMode, PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
 import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 
 export type ManualBillingMode = 'set' | 'revert';
@@ -40,12 +40,21 @@ export function planManualBilling({
   mode,
   row,
   now,
+  contract = false,
 }: {
   mode: ManualBillingMode;
-  row: Pick<SubscriptionRecord, 'subscriptionStatus'> | undefined;
+  row: Pick<SubscriptionRecord, 'subscriptionStatus' | 'billingMode'> | undefined;
   now: Date;
+  /**
+   * Mark the row as a contract. The status stays, or becomes, `manual`, so
+   * the account is still never auto-locked and never auto-canceled.
+   */
+  contract?: boolean;
 }): Result<ManualBillingPlan> {
   if (!row) return { ok: false, refusal: 'The org has no billing row.' };
+  if (mode === 'revert' && contract) {
+    return { ok: false, refusal: 'Cannot mark a contract while reverting manual billing.' };
+  }
   const from = row.subscriptionStatus;
   const expected = expectedStatus(from);
 
@@ -61,7 +70,7 @@ export function planManualBilling({
       value: {
         update: {
           UpdateExpression:
-            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now',
+            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
           ConditionExpression: expected.condition,
           ExpressionAttributeValues: {
             ':to': { S: SubscriptionStatus.GracePeriod },
@@ -75,19 +84,42 @@ export function planManualBilling({
     };
   }
 
+  // Already manual: the contract flag is the only change. Status stays manual.
+  if (contract && from === SubscriptionStatus.Manual) {
+    return {
+      ok: true,
+      value: {
+        update: {
+          UpdateExpression: 'SET billingMode = :billingMode, updatedAt = :now',
+          ConditionExpression: expected.condition,
+          ExpressionAttributeValues: {
+            ':billingMode': { S: BillingMode.Contract },
+            ...expected.values,
+            ':now': { S: now.toISOString() },
+          },
+        },
+        warnings: [],
+      },
+    };
+  }
+
   if (from === SubscriptionStatus.Manual) {
     return { ok: false, refusal: 'The org is already billed manually.' };
   }
+
+  const billingModeSet = contract ? ', billingMode = :billingMode' : '';
   return {
     ok: true,
     value: {
       update: {
         UpdateExpression:
-          'SET subscriptionStatus = :to, updatedAt = :now ' +
-          'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+          `SET subscriptionStatus = :to${billingModeSet}, updatedAt = :now ` +
+          'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt' +
+          (contract ? '' : ', billingMode'),
         ConditionExpression: expected.condition,
         ExpressionAttributeValues: {
           ':to': { S: SubscriptionStatus.Manual },
+          ...(contract ? { ':billingMode': { S: BillingMode.Contract } } : {}),
           ...expected.values,
           ':now': { S: now.toISOString() },
         },

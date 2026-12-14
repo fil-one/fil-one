@@ -98,6 +98,8 @@ describe('usage-reporting-orchestrator', () => {
     expect(payload.userId).toBe('user-for-org-1');
     expect(payload.orgName).toBe('Org org-1');
     expect(payload.subscriptionId).toBe('sub_org-1');
+    expect(payload.billingMode).toBeUndefined();
+    expect(payload.currentPeriodStart).toBe('2024-01-01T00:00:00Z');
     // Tenant resolution moved to the worker — no tenant ids in the payload.
     expect(payload.auroraTenantId).toBeUndefined();
     expect(payload.fthTenantId).toBeUndefined();
@@ -258,15 +260,67 @@ describe('usage-reporting-orchestrator', () => {
     expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
   });
 
-  it('leaves orgs billed manually out of the scan, so their usage never reaches Stripe', async () => {
+  it('includes a contract row and still excludes an unmarked manual row', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [] });
 
     await handler();
 
     expect(ddbMock.commandCalls(ScanCommand)[0].args[0].input).toMatchObject({
-      FilterExpression: expect.stringContaining('subscriptionStatus <> :manual'),
-      ExpressionAttributeValues: expect.objectContaining({ ':manual': { S: 'manual' } }),
+      FilterExpression:
+        'sk = :sk AND subscriptionStatus <> :canceled ' +
+        'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt) ' +
+        'AND (subscriptionStatus <> :manual OR billingMode = :contract)',
+      ExpressionAttributeValues: {
+        ':sk': { S: 'SUBSCRIPTION' },
+        ':canceled': { S: 'canceled' },
+        ':manual': { S: 'manual' },
+        ':contract': { S: 'contract' },
+      },
     });
+  });
+
+  it('does not invoke the worker for an unmarked manual row the scan returns', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        subscriptionItem('org-1', {
+          subscriptionStatus: 'manual',
+          currentPeriodStart: undefined,
+        }),
+      ],
+    });
+    lambdaMock.on(InvokeCommand).resolves({});
+
+    await handler();
+
+    expect(lambdaMock.commandCalls(InvokeCommand)).toHaveLength(0);
+  });
+
+  it('invokes the worker for a contract row and leaves the stale stored period off the payload', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        subscriptionItem('org-1', {
+          subscriptionStatus: 'manual',
+          billingMode: 'contract',
+          currentPeriodStart: '2020-01-01T00:00:00.000Z',
+        }),
+      ],
+    });
+    mockOrgNames(['org-1']);
+    lambdaMock.on(InvokeCommand).resolves({});
+
+    await handler();
+
+    const payload = JSON.parse(
+      Buffer.from(
+        lambdaMock.commandCalls(InvokeCommand)[0].args[0].input.Payload as Uint8Array,
+      ).toString(),
+    );
+    expect(payload).toMatchObject({
+      orgId: 'org-1',
+      subscriptionStatus: 'manual',
+      billingMode: 'contract',
+    });
+    expect(payload.currentPeriodStart).toBeUndefined();
   });
 
   it('skips tenant with missing currentPeriodStart', async () => {

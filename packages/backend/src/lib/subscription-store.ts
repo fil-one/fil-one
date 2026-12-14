@@ -20,7 +20,7 @@ import {
   type ReturnValue,
 } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import { Resource } from 'sst';
 import { getDynamoClient } from './ddb-client.ts';
 import type { SubscriptionRecord } from './dynamo-records.ts';
@@ -106,9 +106,15 @@ export async function getSubscription(
 /** The attributes a writer reads to check the row still names the objects its event is about. */
 export const BILLING_IDENTITY_PROJECTION = 'stripeCustomerId, subscriptionId';
 
-/** The attributes a cancellation reads to size the grace period it starts. */
+/**
+ * The attributes a cancellation reads to size the grace period it starts,
+ * plus the contract mark so a contract row alerts instead of entering grace.
+ */
 export const GRACE_STATE_PROJECTION =
-  'subscriptionStatus, canceledAt, gracePeriodEndsAt, trialEndsAt';
+  'subscriptionStatus, billingMode, canceledAt, gracePeriodEndsAt, trialEndsAt';
+
+/** The attributes that say whether a manual row is a contract. */
+export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode';
 
 /**
  * A condition clause, and its value, that refuses a write to an org billed by
@@ -125,10 +131,17 @@ export const NOT_BILLED_MANUALLY = {
 } as const;
 
 /**
- * The scan filter for the subscriptions whose storage is metered to Stripe.
+ * The scan filter for subscriptions whose stored billing period the drift
+ * checker compares with Stripe.
+ *
+ * An org billed manually is left out, including one marked as a contract.
+ * A contract's stored period goes stale, because webhook writes skip a manual
+ * row, so the drift checker would compare the wrong window. Usage reporting
+ * uses {@link USAGE_REPORT_SUBSCRIPTIONS} and reads the period from Stripe
+ * for contract rows.
+ *
  * `attribute_not_exists(deletedAt)` is redundant against the status a scrub
- * writes, and deliberately so: either alone keeps a torn-down org out. An org
- * billed manually is invoiced by hand, so Stripe gets none of its usage.
+ * writes, and deliberately so: either alone keeps a torn-down org out.
  */
 export const METERED_SUBSCRIPTIONS = {
   filterExpression:
@@ -138,6 +151,27 @@ export const METERED_SUBSCRIPTIONS = {
     ':sk': { S: 'SUBSCRIPTION' },
     ':canceled': { S: SubscriptionStatus.Canceled },
     ':manual': { S: SubscriptionStatus.Manual },
+  },
+} as const;
+
+/**
+ * The scan filter for the usage report.
+ *
+ * Self-serve rows are the same set as {@link METERED_SUBSCRIPTIONS}. A manual
+ * row is included only when it is marked `billingMode = contract`. The worker
+ * then reads that subscription's current period from Stripe rather than the
+ * dates stored on the row.
+ */
+export const USAGE_REPORT_SUBSCRIPTIONS = {
+  filterExpression:
+    'sk = :sk AND subscriptionStatus <> :canceled ' +
+    'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt) ' +
+    'AND (subscriptionStatus <> :manual OR billingMode = :contract)',
+  expressionAttributeValues: {
+    ':sk': { S: 'SUBSCRIPTION' },
+    ':canceled': { S: SubscriptionStatus.Canceled },
+    ':manual': { S: SubscriptionStatus.Manual },
+    ':contract': { S: BillingMode.Contract },
   },
 } as const;
 

@@ -1,12 +1,15 @@
 import { ArrowSquareOutIcon, CreditCardIcon, ReceiptIcon } from '@phosphor-icons/react/dist/ssr';
-import { SubscriptionStatus } from '@filone/shared';
 import type { BillingInfo } from '@filone/shared';
 
 import { Button } from '../Button';
 import { Card } from '../Card';
 import { IconBox } from '../IconBox';
 import { CardBrandMark } from './CardBrandMark';
-import { getCardBrandName, paymentPosture } from '../../lib/billing-view.js';
+import {
+  allowsPaymentMethodChange,
+  getCardBrandName,
+  paymentPosture,
+} from '../../lib/billing-view.js';
 import type { PaymentPosture } from '../../lib/billing-view.js';
 
 export type PaymentMethodCardProps = {
@@ -44,6 +47,13 @@ export function PaymentMethodCard({
 }: PaymentMethodCardProps) {
   const posture = paymentPosture(billing);
   const card = billing.paymentMethod;
+  const canChangePayment = allowsPaymentMethodChange(billing.subscription);
+  // A contract with no card is still invoiced. The action is adding a card,
+  // not the portal's Manage, which can cancel a send_invoice subscription.
+  const actionPosture =
+    canChangePayment && billing.subscription.billingMode === 'contract' && posture === 'invoiced'
+      ? 'needs-card'
+      : posture;
 
   return (
     // A column the full height of the grid cell, so the details below the label
@@ -54,9 +64,10 @@ export function PaymentMethodCard({
             plan card's button beside it. */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <h3 className="text-sm font-medium text-zinc-900">Payment method</h3>
-          {/* A manually billed org has nothing in Stripe to manage. */}
-          {mayManage && billing.subscription.status !== SubscriptionStatus.Manual && (
-            <PaymentAction posture={posture} onManage={onManage} onAddCard={onAddCard} />
+          {/* An unmarked manual org has nothing in Stripe to manage. A contract
+              may add or update a card while that flag is on. */}
+          {mayManage && canChangePayment && (
+            <PaymentAction posture={actionPosture} onManage={onManage} onAddCard={onAddCard} />
           )}
         </div>
 

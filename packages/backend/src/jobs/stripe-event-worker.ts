@@ -21,6 +21,18 @@ import {
   mapStripeStatus,
 } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
+import { isStripeContractBillingMode } from '../lib/contract-billing.ts';
+import {
+  alertContractBillingIssue,
+  ContractBillingAlertKind,
+} from '../lib/contract-billing-alert.ts';
+import {
+  alertIfContractCancellation,
+  finishDeletedCustomerSubscription,
+  handleInvoiceOverdue,
+  handlePaymentFailed,
+  isDeletedStripeCustomer,
+} from './contract-stripe-events.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
   assertTenantSyncSucceeded,
@@ -122,7 +134,12 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     }
     case 'invoice.payment_failed': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
-      handlePaymentFailed(invoice);
+      await handlePaymentFailed(invoice);
+      return;
+    }
+    case 'invoice.overdue': {
+      const invoice = stripeEvent.data.object as Stripe.Invoice;
+      await handleInvoiceOverdue(invoice);
       return;
     }
     case 'invoice.finalized': {
@@ -233,6 +250,16 @@ async function updatePaymentMethod(
 async function handleCustomerDeleted(customer: Stripe.Customer): Promise<void> {
   // The customer.deleted payload carries the full pre-deletion Customer, including metadata.
   // We do NOT retrieve from Stripe — the customer no longer exists there.
+  // A contract customer disappearing is an alert, not account teardown.
+  if (isStripeContractBillingMode(customer.metadata)) {
+    alertContractBillingIssue({
+      kind: ContractBillingAlertKind.SubscriptionCanceled,
+      eventType: 'customer.deleted',
+      orgId: resolveOrgId(customer.metadata),
+      customerId: customer.id,
+    });
+    return;
+  }
   const userId = customer.metadata?.userId;
   if (!userId) {
     console.error('[stripe-webhook] customer.deleted has no metadata.userId; cannot resolve it', {
@@ -267,6 +294,16 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const stripe = getStripeClient();
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id);
   const customerId = getCustomerIdString(subscription.customer);
+
+  // A contract stays on its manual row. Writing the Stripe status here would
+  // move it to past_due or canceled, and the access guard would lock it.
+  if (isStripeContractBillingMode(subscription.metadata)) {
+    console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
+      subscriptionId: subscription.id,
+      stripeStatus: subscription.status,
+    });
+    return;
+  }
 
   // The cancellation is customer.subscription.deleted's to write. Writing
   // `canceled` here would drop canceledAt, and that event would then size a
@@ -447,34 +484,25 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   const stripe = getStripeClient();
   const customerId = getCustomerIdString(subscription.customer);
   const customer = await stripe.customers.retrieve(customerId);
-  if ('deleted' in customer && customer.deleted) {
-    // The customer is gone (deleted before/with this cancellation), so there
-    // is no grace period to grant — close out the record the same way
-    // customer.deleted does. This is the fallback when the customer.deleted
-    // event itself was never delivered (e.g. the endpoint was not subscribed
-    // to it at the time).
-    const userId = subscription.metadata?.userId;
-    if (!userId) {
-      console.error(
-        '[stripe-webhook] subscription.deleted for a deleted customer has no metadata.userId',
-        { customerId, subscriptionId: subscription.id },
-      );
-      return;
-    }
-    // A deleted customer carries no metadata, so the subscription's is the only
-    // one there is.
-    await startDeletionFromStripe({
-      userId,
-      customerId,
-      orgId: subscription.metadata?.orgId,
-      caller: 'subscription.deleted',
-    });
-    emitDunningEscalation({ stage: 'canceled', reason: 'customer_deleted', attemptCount: 0 });
+  // The customer is gone, so there is no grace period to grant. A contract is
+  // alerted and left in place. Anything else is torn down the way
+  // customer.deleted does, which covers the case where that event was never
+  // delivered.
+  if (isDeletedStripeCustomer(customer)) {
+    await finishDeletedCustomerSubscription(subscription, customerId);
     return;
   }
 
   const userId = customer.metadata?.userId;
-  if (!userId) return;
+  if (!userId) {
+    alertIfContractCancellation({
+      subscription,
+      customer,
+      customerId,
+      orgId: resolveOrgId(subscription.metadata, customer.metadata),
+    });
+    return;
+  }
 
   // Resolved once: the same org id keys the write below and the tenant
   // write-lock after it.
@@ -498,6 +526,7 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
         consistentRead: true,
       })
     : undefined;
+  if (alertIfContractCancellation({ subscription, customer, customerId, orgId, stored })) return;
   if (stored?.subscriptionStatus === SubscriptionStatus.Manual) {
     console.warn('[stripe-webhook] Skipping a cancellation for an org billed manually', {
       userId,
@@ -574,14 +603,4 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
 function handlePaymentSucceeded(invoice: Stripe.Invoice): void {
   if (!invoice.customer) return;
   emitInvoicePaid();
-}
-
-function handlePaymentFailed(invoice: Stripe.Invoice): void {
-  if (!invoice.customer) return;
-  const attemptCount = invoice.attempt_count ?? 0;
-  emitDunningEscalation({
-    stage: attemptCount <= 1 ? 'entered' : 'retry',
-    reason: invoice.last_finalization_error?.code ?? 'unknown',
-    attemptCount: attemptCount,
-  });
 }

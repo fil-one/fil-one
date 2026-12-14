@@ -7,6 +7,11 @@
 // gives it full access whatever its Stripe customer or leftover trial
 // subscription does next. Nothing in Stripe is changed.
 //
+// --contract marks that manual row as a contract (`billingMode = contract`).
+// The status stays manual, so the account is still never auto-locked and never
+// auto-canceled. Usage reporting then sends the contract's storage to Stripe.
+// On a row that is not manual yet, --contract moves it to manual as well.
+//
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
 // tenants and disables them when it ends, and the customer can pay by card in
@@ -29,11 +34,12 @@ import { parseCli } from './lib/args.ts';
 
 const cli = parseCli({
   script: './bin/set-manual-billing.ts',
-  flags: ['--revert'],
+  flags: ['--revert', '--contract'],
   options: ['--org-id'],
   help: [
     '--org-id <orgId>  Required. The org to move onto manual billing.',
     '--revert          Move the org off manual billing into the paid grace period.',
+    '--contract        Mark the manual row as a contract. Status stays manual.',
   ],
   runbook: 'bin/README.md',
 });
@@ -56,6 +62,11 @@ if (!orgId) {
   process.exit(1);
 }
 const mode = cli.flag('--revert') ? 'revert' : 'set';
+const contract = cli.flag('--contract');
+if (contract && mode === 'revert') {
+  console.error('Refused: --contract cannot be combined with --revert. Nothing was written.');
+  process.exit(1);
+}
 
 const tables = resolveStageTables(cli.stage, { BillingTable: '::BillingTableTable' });
 assertStageResources(cli.stage, tables);
@@ -74,11 +85,13 @@ console.log(`  stage:  ${cli.stage} (${awsRegion})`);
 console.log(`  table:  ${tables.BillingTable}`);
 console.log(`  org:    ${orgId}`);
 console.log(`  status: ${text(row?.subscriptionStatus) ?? '(none)'}`);
+console.log(`  billing mode: ${text(row?.billingMode) ?? '(none)'}`);
 console.log('');
 
 const plan = planManualBilling({
   mode,
-  row: row && { subscriptionStatus: row.subscriptionStatus },
+  contract,
+  row: row && { subscriptionStatus: row.subscriptionStatus, billingMode: row.billingMode },
   now: new Date(),
 });
 if (!plan.ok) {

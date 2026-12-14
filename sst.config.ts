@@ -758,7 +758,7 @@ export default $config({
                 McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.15',
+                Version: '2.16',
               },
             },
           },
@@ -1055,6 +1055,10 @@ export default $config({
     // customer.deleted trigger stays live. Keep in step with
     // packages/website/src/lib/account-deletion.ts.
     const accountDeletionEnabled = 'false';
+
+    // Off until the Stripe portal for a contract can update a card without
+    // letting the customer cancel the subscription. See contract-card-setup-flag.ts.
+    const contractCardSetupEnabled = 'false';
 
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
@@ -1571,6 +1575,10 @@ export default $config({
       // ── Billing ────────────────────────────────────────────────────
       'get-billing': {
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
+      },
+      'create-setup-intent': {
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
       },
       'activate-subscription': {
         extraEnv: orchestratorEnv,
@@ -1578,7 +1586,11 @@ export default $config({
       'create-portal-session': {
         // ALLOWED_REDIRECT_ORIGINS so the Stripe return_url can follow the alias
         // the user is on; resolveOrigin falls back to WEBSITE_URL without it.
-        extraEnv: { WEBSITE_URL: siteUrl, ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins },
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
+          CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled,
+        },
       },
 
       // ── Account deletion and webhooks ──────────────────────────────

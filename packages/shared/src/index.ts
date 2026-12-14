@@ -480,6 +480,7 @@ export type { UsageResponse } from './api/usage.ts';
 
 export {
   PlanId,
+  BillingMode,
   SubscriptionStatus,
   mapStripeStatus,
   ActivateSubscriptionRequestSchema,

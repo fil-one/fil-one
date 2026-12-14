@@ -127,6 +127,9 @@ async function scanGracePeriodCandidates(nowMs: number): Promise<Candidate[]> {
     },
     select: (record, owner) => {
       const subscriptionStatus = record.subscriptionStatus as string;
+      // A manual row, including a contract, is never auto-canceled and never
+      // write-locked. The scan filter already leaves these statuses out.
+      if (subscriptionStatus === SubscriptionStatus.Manual) return undefined;
       if (subscriptionStatus === SubscriptionStatus.Trialing) {
         const trialEndsAt = record.trialEndsAt as string | undefined;
         if (!trialEndsAt || new Date(trialEndsAt).getTime() >= nowMs) return undefined;

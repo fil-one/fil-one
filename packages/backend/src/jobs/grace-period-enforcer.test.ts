@@ -132,6 +132,23 @@ describe('grace-period-enforcer', () => {
   // -----------------------------------------------------------------------
   // No-op
   // -----------------------------------------------------------------------
+  it('does not cancel or write-lock a contract row the scan returns', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        buildBillingItem({
+          subscriptionStatus: SubscriptionStatus.Manual,
+          billingMode: 'contract',
+          gracePeriodEndsAt: pastDate(1),
+        }),
+      ],
+    });
+
+    await handler();
+
+    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+  });
+
   it('does nothing when no records found', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [] });
 

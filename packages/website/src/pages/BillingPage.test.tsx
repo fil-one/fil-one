@@ -32,12 +32,13 @@ vi.mock('../components/Toast', () => ({
   useToast: () => ({ toast: { error: vi.fn(), success: vi.fn() } }),
 }));
 
+const { mockApiRequest } = vi.hoisted(() => ({ mockApiRequest: vi.fn() }));
 const mockGetBilling = vi.fn();
 const mockGetUsage = vi.fn();
 const mockGetInvoices = vi.fn();
 const mockGetMe = vi.fn();
 vi.mock('../lib/api.js', () => ({
-  apiRequest: vi.fn(),
+  apiRequest: (...args: unknown[]) => mockApiRequest(...args),
   getBilling: (...args: unknown[]) => mockGetBilling(...args),
   getUsage: (...args: unknown[]) => mockGetUsage(...args),
   getInvoices: (...args: unknown[]) => mockGetInvoices(...args),
@@ -404,6 +405,31 @@ describe('BillingPage — an organization billed manually', () => {
 
     await screen.findByTestId('billed-by-invoice');
     expect(container.querySelector('#billing-invoiced-manage-button')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Add card' })).not.toBeInTheDocument();
+  });
+
+  it('starts card setup for a contract and does not open the plan chooser', async () => {
+    mockApiRequest.mockResolvedValue({
+      clientSecret: 'seti_secret',
+      stripePublishableKey: 'pk_test',
+    });
+    mockGetBilling.mockResolvedValue({
+      subscription: {
+        planId: PlanId.Manual,
+        status: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+      },
+    });
+    const { container } = renderPage();
+
+    await screen.findByTestId('plan-name');
+    expect(container.querySelector('#billing-manage-plan-button')).toBeNull();
+    expect(screen.queryByTestId('choose-plan-dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Add card' }));
+
+    expect(await screen.findByTestId('add-payment-dialog')).toBeInTheDocument();
+    expect(screen.queryByTestId('choose-plan-dialog')).not.toBeInTheDocument();
+    expect(mockApiRequest).toHaveBeenCalledWith('/billing/setup-intent', { method: 'POST' });
   });
 
   it('says the contract sets the total rather than pointing at Stripe', async () => {
