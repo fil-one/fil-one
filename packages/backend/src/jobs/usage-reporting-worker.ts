@@ -148,7 +148,12 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
   const now = new Date().toISOString();
   const isTrial = subscriptionStatus === 'trialing';
   const currentPeriodStart = isContract
-    ? await resolveContractPeriodStart({ orgId, customerId: stripeCustomerId, subscriptionId })
+    ? await resolveContractPeriodStart({
+        orgId,
+        customerId: stripeCustomerId,
+        subscriptionId,
+        meterEventName,
+      })
     : event.currentPeriodStart;
   if (!currentPeriodStart || !subscriptionId) return;
 
@@ -421,6 +426,8 @@ async function reconcileDeletedCustomer(params: {
  *
  * The id on the row is checked, not trusted: a canceled, untagged, or closed
  * subscription is skipped and alerted. A missing subscription is the same.
+ * The period comes from the one metered item. The event is still
+ * `meterEventName`. A different meter on that item is skipped and alerted.
  * Any other Stripe error is rethrown so the Lambda retries.
  *
  * TODO(sc-1808): a contract with no open period yet, including one whose
@@ -431,13 +438,17 @@ async function resolveContractPeriodStart(input: {
   orgId: string;
   customerId: string;
   subscriptionId: string | undefined;
+  /** `STRIPE_METER_EVENT_NAME`. A contract item on another meter is not reported. */
+  meterEventName: string;
 }): Promise<string | undefined> {
   const stripe = getStripeClient();
   const decision = await decideContractMeter({
     subscriptionId: input.subscriptionId,
     stripeCustomerId: input.customerId,
+    meterEventName: input.meterEventName,
     nowMs: Date.now(),
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
+    retrieveMeter: (meterId) => stripe.billing.meters.retrieve(meterId),
     retrieveCustomer: (id) => stripe.customers.retrieve(id),
     listCustomerSubscriptions: (customerId) =>
       collectSubscriptionPages((startingAfter) =>

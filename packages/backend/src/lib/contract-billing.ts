@@ -150,6 +150,31 @@ function isMeteredSubscriptionItem(item: Stripe.SubscriptionItem): boolean {
   return typeof recurring.meter === 'string' && recurring.meter.length > 0;
 }
 
+/**
+ * The event name of the one metered item's meter.
+ *
+ * The price carries the meter id. That id is not the event name the usage
+ * run sends, so the caller retrieves the meter. No meter, or a meter Stripe
+ * no longer has, is missing: the run must not send the global event anyway.
+ * Any other lookup error is rethrown so the run retries.
+ */
+async function readContractMeterEventName(
+  subscription: Stripe.Subscription,
+  input: {
+    retrieveMeter?: (meterId: string) => Promise<{ event_name: string }>;
+    isResourceMissing: (error: unknown) => boolean;
+  },
+): Promise<string | undefined> {
+  const meter = meteredSubscriptionItem(subscription)?.price?.recurring?.meter;
+  if (typeof meter !== 'string' || meter.length === 0 || !input.retrieveMeter) return undefined;
+  try {
+    return (await input.retrieveMeter(meter)).event_name;
+  } catch (error) {
+    if (input.isResourceMissing(error)) return undefined;
+    throw error;
+  }
+}
+
 /** Why the usage run must not meter this contract row. */
 export const ContractMeterSkipReason = {
   MissingSubscription: 'missing_subscription',
@@ -160,6 +185,12 @@ export const ContractMeterSkipReason = {
   TaggedSibling: 'tagged_contract_sibling',
   WrongCustomer: 'wrong_customer',
   MeteredPriceMissing: 'metered_price_missing',
+  /**
+   * The one metered item bills a different meter than `STRIPE_METER_EVENT_NAME`.
+   * Reporting would send the event to the global meter, which this price does
+   * not use.
+   */
+  MeterMismatch: 'meter_mismatch',
   /** More than one metered item. The configured price does not choose. */
   AmbiguousMeteredPrice: 'ambiguous_metered_price',
   NoOpenPeriod: 'no_open_period',
@@ -182,13 +213,23 @@ export type ContractMeterDecision =
  * does not meter a trialing leftover, or an untagged sibling when another
  * subscription carries the contract tag. The current time has to sit inside
  * the one metered item's period. A different price id is still that item.
- * None, or more than one, is skipped.
+ * None, or more than one, is skipped. When the caller names the meter it
+ * reports to, that item's meter has to be the same one. The event is not
+ * sent to a different meter.
  */
 export async function decideContractMeter(input: {
   subscriptionId: string | undefined;
   /** The billing row's Stripe customer. A subscription for anyone else is skipped. */
   stripeCustomerId?: string;
   nowMs: number;
+  /**
+   * The meter event this run would send (`STRIPE_METER_EVENT_NAME`). When set,
+   * a contract item on any other meter is skipped. Absent when the caller is
+   * not sending a meter event.
+   */
+  meterEventName?: string;
+  /** Stripe's meter, by id. Used when the price names a meter id and not its event name. */
+  retrieveMeter?: (meterId: string) => Promise<{ event_name: string }>;
   retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
   retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
   /**
@@ -212,6 +253,8 @@ function meterRetrievedSubscription(
   input: {
     stripeCustomerId?: string;
     nowMs: number;
+    meterEventName?: string;
+    retrieveMeter?: (meterId: string) => Promise<{ event_name: string }>;
     retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
     listCustomerSubscriptions?: (customerId: string) => Promise<Stripe.Subscription[]>;
     isResourceMissing: (error: unknown) => boolean;
@@ -233,6 +276,8 @@ async function meterOpenSubscription(
   subscription: Stripe.Subscription,
   input: {
     nowMs: number;
+    meterEventName?: string;
+    retrieveMeter?: (meterId: string) => Promise<{ event_name: string }>;
     retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
     listCustomerSubscriptions?: (customerId: string) => Promise<Stripe.Subscription[]>;
     isResourceMissing: (error: unknown) => boolean;
@@ -248,6 +293,15 @@ async function meterOpenSubscription(
   }
   if (!meteredSubscriptionItem(subscription)) {
     return { ok: false, reason: ContractMeterSkipReason.MeteredPriceMissing };
+  }
+  if (input.meterEventName) {
+    const meterEventName = await readContractMeterEventName(subscription, input);
+    if (!meterEventName) {
+      return { ok: false, reason: ContractMeterSkipReason.MeteredPriceMissing };
+    }
+    if (meterEventName !== input.meterEventName) {
+      return { ok: false, reason: ContractMeterSkipReason.MeterMismatch };
+    }
   }
   const period = readContractPeriodStart(subscription, input.nowMs);
   if ('notStarted' in period) return { ok: false, reason: ContractMeterSkipReason.NoOpenPeriod };

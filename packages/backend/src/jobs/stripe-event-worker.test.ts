@@ -1496,6 +1496,7 @@ describe('stripe-event-worker handler', () => {
     ])(
       'writes active when a past_due row is paid and cancel_at is set with the contract tag %s',
       async (_where, subscriptionMetadata) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         setupStripeEvent(
           'customer.subscription.updated',
           mockSubscription({
@@ -1523,10 +1524,25 @@ describe('stripe-event-worker handler', () => {
           ':status': { S: 'active' },
           ':subId': { S: MOCK_SUBSCRIPTION_ID },
         });
+        const cancelAlerts = warn.mock.calls.filter(
+          ([message, alert]) =>
+            message === '[contract-billing] alert' &&
+            (alert as { kind?: string }).kind === 'cancel_scheduled',
+        );
+        expect(cancelAlerts).toHaveLength(1);
+        expect(cancelAlerts[0]?.[1]).toMatchObject({
+          kind: 'cancel_scheduled',
+          orgId: MOCK_ORG_ID,
+          customerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          stripeStatus: 'active',
+        });
+        warn.mockRestore();
       },
     );
 
     it('writes active when a self-serve past_due row is paid and cancel_at is set', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       setupStripeEvent(
         'customer.subscription.updated',
         mockSubscription({ status: 'active', cancel_at: 1_800_000_000 }),
@@ -1545,6 +1561,11 @@ describe('stripe-event-worker handler', () => {
         ':status': { S: 'active' },
         ':subId': { S: MOCK_SUBSCRIPTION_ID },
       });
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'cancel_scheduled' }),
+      );
+      warn.mockRestore();
     });
 
     it.each([
@@ -1580,6 +1601,39 @@ describe('stripe-event-worker handler', () => {
       },
     );
 
+    it('alerts and does not repoint a past_due row when a different tagged subscription becomes active', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'active',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        }),
+      );
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.PastDue,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: 'sub_row',
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()).toStrictEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'replacement_subscription',
+          orgId: MOCK_ORG_ID,
+          customerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          storedSubscriptionId: 'sub_row',
+        }),
+      );
+      warn.mockRestore();
+    });
+
     it('moves a held trial end later so a customer-tagged contract does not expire early', async () => {
       const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
       setupStripeEvent(
@@ -1610,6 +1664,9 @@ describe('stripe-event-worker handler', () => {
             ':subId': { S: MOCK_SUBSCRIPTION_ID },
             ':trialing': { S: SubscriptionStatus.Trialing },
           },
+          ConditionExpression: expect.stringContaining(
+            'attribute_not_exists(trialEndsAt) OR trialEndsAt < :trialEndsAt',
+          ),
         },
       ]);
     });
@@ -1639,6 +1696,72 @@ describe('stripe-event-worker handler', () => {
       await deliver();
 
       expect(updateInputs()).toStrictEqual([]);
+    });
+
+    it('extends a held trial from the customer org when a tagged subscription names none', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'trialing',
+          trial_end: stripeTrialEnd,
+          metadata: { billing_mode: 'contract' },
+        }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { orgId: MOCK_ORG_ID },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2026-01-01T00:00:00.000Z',
+        }),
+      });
+
+      await deliver();
+
+      expect(mockCustomersRetrieve).toHaveBeenCalledWith(MOCK_CUSTOMER_ID);
+      expect(updateInputs()).toMatchObject([
+        {
+          Key: ORG_KEY,
+          ExpressionAttributeValues: {
+            ':trialEndsAt': { S: '2027-01-06T08:51:30.000Z' },
+          },
+        },
+      ]);
+    });
+
+    it('leaves the held trial date when a concurrent delivery already moved it forward', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'trialing', trial_end: stripeTrialEnd }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2026-01-01T00:00:00.000Z',
+        }),
+      });
+      ddbMock
+        .on(UpdateItemCommand)
+        .rejects(new ConditionalCheckFailedException({ message: 'later', $metadata: {} }));
+
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(updateInputs()[0]?.ConditionExpression).toEqual(
+        expect.stringContaining('trialEndsAt < :trialEndsAt'),
+      );
     });
 
     it('does not write a trialing update when the customer is a contract and the row is still self-serve', async () => {

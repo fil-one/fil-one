@@ -430,7 +430,9 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
  * and this update would reduce access. When the update is not held,
  * `customer` is the one this call already retrieved, so the caller does not
  * retrieve it again. A past-due row that this subscription has just paid
- * is not held, and this call has not retrieved the customer yet. A failed
+ * is not held. A cancel date on that recovery reads the customer when the
+ * subscription itself is not tagged, and returns that customer. With no
+ * cancel date, this call has not retrieved the customer yet. A failed
  * retrieve throws.
  */
 export async function holdCustomerTaggedSubscriptionUpdate(
@@ -439,9 +441,11 @@ export async function holdCustomerTaggedSubscriptionUpdate(
   { held: true } | { held: false; customer: Stripe.Customer | Stripe.DeletedCustomer | undefined }
 > {
   // An active subscription has been paid. A cancel date still reads the
-  // customer, and that read must not leave a past-due row locked.
+  // customer, and that read must not leave a past-due row locked. The same
+  // pass alerts that the recovered subscription is set to cancel.
   if (await unconvertedPastDueCanRecover(subscription)) {
-    return { held: false, customer: undefined };
+    const customer = await alertCancelScheduledOnContractRecovery(subscription);
+    return { held: false, customer };
   }
   const customerId = customerIdOf(subscription.customer);
   if (!customerId) return { held: false, customer: undefined };
@@ -460,6 +464,35 @@ export async function holdCustomerTaggedSubscriptionUpdate(
 function isCancellationScheduled(subscription: Stripe.Subscription): boolean {
   if (subscription.cancel_at_period_end === true) return true;
   return typeof subscription.cancel_at === 'number' && subscription.cancel_at > 0;
+}
+
+/**
+ * A recovery that writes the row active while a cancel date is set.
+ *
+ * The row has to leave past_due or the account stays read-only. The cancel
+ * date is still a contract alert. A subscription that is not a contract,
+ * including a self-serve row paid with `cancel_at` set, is not alerted. When
+ * the subscription itself is not tagged, the customer is read to see the tag
+ * and returned so the caller does not retrieve it again.
+ */
+export async function alertCancelScheduledOnContractRecovery(
+  subscription: Stripe.Subscription,
+): Promise<Stripe.Customer | Stripe.DeletedCustomer | undefined> {
+  if (!isCancellationScheduled(subscription)) return undefined;
+  if (isStripeContractBillingMode(subscription.metadata)) {
+    await alertScheduledCancellation(subscription);
+    return undefined;
+  }
+  const customerId = customerIdOf(subscription.customer);
+  if (!customerId) return undefined;
+  const customer = await getStripeClient().customers.retrieve(customerId);
+  if (!isDeletedStripeCustomer(customer) && isStripeContractBillingMode(metadataOf(customer))) {
+    await alertScheduledCancellation(
+      subscription,
+      resolveOrgId(subscription.metadata, metadataOf(customer)),
+    );
+  }
+  return customer;
 }
 
 async function alertScheduledCancellation(

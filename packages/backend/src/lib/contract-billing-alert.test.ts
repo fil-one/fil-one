@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { alertContractBillingIssue, ContractBillingAlertKind } from './contract-billing-alert.ts';
+import {
+  alertContractBillingIssue,
+  ContractBillingAlertKind,
+  formatContractBillingAlert,
+} from './contract-billing-alert.ts';
 
 function textBody(body: BodyInit | null | undefined): string {
   if (typeof body === 'string') return body;
@@ -16,6 +20,31 @@ const alert = {
   orgId: 'any-org',
   invoiceId: 'in_any',
 };
+
+describe('formatContractBillingAlert', () => {
+  it('names the billing row, both subscription ids, and the customer', () => {
+    expect(
+      formatContractBillingAlert({
+        kind: ContractBillingAlertKind.ReplacementSubscription,
+        eventType: 'customer.subscription.updated',
+        orgId: 'org-row',
+        customerId: 'cus_row',
+        subscriptionId: 'sub_new',
+        storedSubscriptionId: 'sub_old',
+      }),
+    ).toBe(
+      [
+        'Contract billing alert',
+        'Kind: replacement_subscription',
+        'Event: customer.subscription.updated',
+        'Org: org-row',
+        'Customer: cus_row',
+        'Subscription: sub_new',
+        'Row subscription: sub_old',
+      ].join('\n'),
+    );
+  });
+});
 
 describe('alertContractBillingIssue', () => {
   afterEach(() => {

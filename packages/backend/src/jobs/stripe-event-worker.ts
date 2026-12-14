@@ -37,7 +37,10 @@ import {
   keepAccountOnCustomerDeleted,
   noteUnchangedContractSubscription,
 } from './contract-stripe-events.ts';
-import { unconvertedPastDueCanRecover } from './contract-account-guard.ts';
+import {
+  alertPastDueReplacementSubscription,
+  unconvertedPastDueCanRecover,
+} from './contract-account-guard.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
   assertTenantSyncSucceeded,
@@ -301,6 +304,9 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
     isStripeContractBillingMode(subscription.metadata) &&
     !(await unconvertedPastDueCanRecover(subscription))
   ) {
+    // A different active subscription does not recover this row. Sales still
+    // has to hear which two ids are involved.
+    await alertPastDueReplacementSubscription(subscription);
     await noteUnchangedContractSubscription(subscription);
     return;
   }

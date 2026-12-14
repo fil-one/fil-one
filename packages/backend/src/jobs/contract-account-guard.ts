@@ -42,6 +42,47 @@ export async function unconvertedPastDueCanRecover(
   return pastDueRowMatchesSubscription(subscription, stored);
 }
 
+/**
+ * A tagged subscription became active for a past_due row that names another one.
+ *
+ * The ids still have to match before the row is written active, so this does
+ * not repoint it. The alert names the row, both subscription ids, and the
+ * customer, and sales converts it. A different customer is not this case.
+ */
+export async function alertPastDueReplacementSubscription(
+  subscription: Stripe.Subscription,
+): Promise<void> {
+  if (subscription.status !== 'active') return;
+  if (!isStripeContractBillingMode(subscription.metadata)) return;
+  const orgId = resolveOrgId(subscription.metadata) ?? (await orgIdFromCustomer(subscription));
+  if (!orgId) return;
+  const stored = await getSubscription(orgId, {
+    projectionExpression: CONTRACT_MARK_PROJECTION,
+    consistentRead: true,
+  });
+  if (stored?.subscriptionStatus !== SubscriptionStatus.PastDue) return;
+  if (!stored.subscriptionId || stored.subscriptionId === subscription.id) return;
+  const customerId = stripeCustomerIdOf(subscription.customer);
+  if (stored.stripeCustomerId && customerId && stored.stripeCustomerId !== customerId) return;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.ReplacementSubscription,
+    eventType: 'customer.subscription.updated',
+    orgId,
+    customerId,
+    subscriptionId: subscription.id,
+    storedSubscriptionId: stored.subscriptionId,
+  });
+}
+
+/** The org on the customer, when the subscription metadata does not name one. */
+async function orgIdFromCustomer(subscription: Stripe.Subscription): Promise<string | undefined> {
+  const customerId = stripeCustomerIdOf(subscription.customer);
+  if (!customerId) return undefined;
+  const customer = await getStripeClient().customers.retrieve(customerId);
+  if ('deleted' in customer && customer.deleted) return undefined;
+  return resolveOrgId(customer.metadata);
+}
+
 function pastDueRowMatchesSubscription(
   subscription: Stripe.Subscription,
   stored:
@@ -68,6 +109,8 @@ function pastDueRowMatchesSubscription(
  * from the date on the row, so an extension Stripe already made has to land
  * or the account locks on the old date. A shorter date is left alone. A row
  * that is not trialing, or that names another subscription, is left alone.
+ * A subscription-tagged contract may name the org only on the customer.
+ * That org is used before giving up, so the extension is not dropped.
  */
 export async function extendHeldContractTrial(
   subscription: Stripe.Subscription,
@@ -75,8 +118,9 @@ export async function extendHeldContractTrial(
 ): Promise<void> {
   if (subscription.status !== 'trialing') return;
   if (typeof subscription.trial_end !== 'number' || subscription.trial_end <= 0) return;
-  if (!orgId) return;
-  const stored = await getSubscription(orgId, {
+  const resolvedOrgId = orgId ?? (await orgIdFromCustomer(subscription));
+  if (!resolvedOrgId) return;
+  const stored = await getSubscription(resolvedOrgId, {
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
@@ -95,7 +139,7 @@ export async function extendHeldContractTrial(
   if (stored.trialEndsAt >= trialEndsAt) return;
   try {
     await updateSubscription(
-      { orgId },
+      { orgId: resolvedOrgId },
       {
         UpdateExpression: 'SET trialEndsAt = :trialEndsAt, updatedAt = :now',
         ExpressionAttributeValues: {
@@ -104,7 +148,11 @@ export async function extendHeldContractTrial(
           ':trialing': { S: SubscriptionStatus.Trialing },
           ':subId': { S: subscription.id },
         },
-        ConditionExpression: 'subscriptionStatus = :trialing AND subscriptionId = :subId',
+        // The read above already refuses a date that is not later. This
+        // condition is the same rule at write time: a delivery that lands
+        // second must not move the date back to the one it read.
+        ConditionExpression:
+          'subscriptionStatus = :trialing AND subscriptionId = :subId AND (attribute_not_exists(trialEndsAt) OR trialEndsAt < :trialEndsAt)',
       },
     );
   } catch (error) {

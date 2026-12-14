@@ -24,6 +24,7 @@ vi.mock('sst', () => ({
 }));
 
 const mockMeterEventsCreate = vi.fn().mockResolvedValue({});
+const mockMetersRetrieve = vi.fn();
 const mockCustomersUpdate = vi.fn().mockResolvedValue({});
 const mockCustomersRetrieve = vi.fn();
 const mockSubscriptionsRetrieve = vi.fn();
@@ -33,6 +34,7 @@ vi.mock('../lib/stripe-client.ts', () => ({
   getStripeClient: () => ({
     billing: {
       meterEvents: { create: mockMeterEventsCreate },
+      meters: { retrieve: mockMetersRetrieve },
     },
     customers: { update: mockCustomersUpdate, retrieve: mockCustomersRetrieve },
     subscriptions: { retrieve: mockSubscriptionsRetrieve, list: mockSubscriptionsList },
@@ -153,6 +155,10 @@ describe('usage-reporting-worker', () => {
     mockGetCustomerExistence.mockResolvedValue('deleted');
     mockCustomersRetrieve.mockResolvedValue({ id: 'cus_123', metadata: {} });
     mockSubscriptionsList.mockResolvedValue({ data: [] });
+    mockMetersRetrieve.mockImplementation(async (id: string) => ({
+      id,
+      event_name: process.env.STRIPE_METER_EVENT_NAME,
+    }));
     Resource.StripePriceId.value = '';
     delete process.env.SLACK_BOT_TOKEN;
     delete process.env.SLACK_ALERTS_DM_USER_ID;
@@ -205,6 +211,7 @@ describe('usage-reporting-worker', () => {
     await handler(basePayload);
 
     expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockMetersRetrieve).not.toHaveBeenCalled();
     expect(mockMeterEventsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         event_name: 'storage_usage',
@@ -282,6 +289,7 @@ describe('usage-reporting-worker', () => {
       'aurora-tenant-123',
       expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
     );
+    expect(mockMetersRetrieve).toHaveBeenCalledWith('mtr_gb');
     expect(mockMeterEventsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         event_name: 'gb_month_meter',
@@ -542,8 +550,50 @@ describe('usage-reporting-worker', () => {
     warn.mockRestore();
   });
 
+  it('does not report a contract whose metered item uses a different meter', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockMetersRetrieve.mockResolvedValue({ id: 'mtr_contract', event_name: 'contract_storage' });
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: {
+                id: 'price_contract',
+                recurring: { usage_type: 'metered', meter: 'mtr_contract' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockGetTenantUsageMetrics).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({
+        kind: 'usage_skipped',
+        reason: 'meter_mismatch',
+        orgId: 'org-1',
+        subscriptionId: 'sub_123',
+      }),
+    );
+    warn.mockRestore();
+  });
+
   it('meters the only metered item when its price is not the configured Stripe price', async () => {
     Resource.StripePriceId.value = 'price_configured';
+    mockMetersRetrieve.mockResolvedValue({ id: 'mtr_contract', event_name: 'storage_usage' });
     const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
     mockSubscriptionsRetrieve.mockResolvedValue(
       openContractSubscription({
