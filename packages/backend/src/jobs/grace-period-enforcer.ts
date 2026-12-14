@@ -8,6 +8,10 @@ import {
 } from '../lib/region-helpers.ts';
 import { getStripeClient, isStripeResourceMissing } from '../lib/stripe-client.ts';
 import { stripeCustomerIdOf } from '../lib/contract-billing.ts';
+import {
+  alertContractBillingIssue,
+  ContractBillingAlertKind,
+} from '../lib/contract-billing-alert.ts';
 import { keepAccountWhenSubscriptionMissing } from './contract-account-guard.ts';
 import { contractSubscriptionMustNotBeCanceled } from './contract-stripe-events.ts';
 import {
@@ -177,14 +181,16 @@ async function cancelSubscriptionAndDisableTenant(
   candidate: Candidate,
   now: Date,
 ): Promise<CandidateOutcome> {
-  const subscription = subscriptionForThisAccount(
-    candidate.subscriptionId ? await retrieveIfExists(candidate.subscriptionId) : undefined,
-    candidate,
-  );
+  const resolved = await resolveAccountSubscription(candidate);
+  if (resolved.kind === 'wrong_customer') {
+    await alertForeignSubscription(resolved.subscription, candidate, resolved.customerId);
+    return 'skipped';
+  }
+  const subscription = resolved.kind === 'present' ? resolved.subscription : undefined;
 
-  // The id on the row is gone, or it names another customer's subscription.
-  // A manual row and a contract customer stay. A self-serve grace period
-  // whose own subscription is gone still ends.
+  // The id on the row is gone. A manual row and a contract customer stay.
+  // A self-serve grace period whose own subscription is gone still ends.
+  // A subscription that belongs to someone else never reaches this branch.
   if (
     !subscription &&
     (await keepAccountWhenSubscriptionMissing({
@@ -276,24 +282,64 @@ function skipLiveSubscription(
 /**
  * The subscription this billing row may cancel or follow.
  *
- * A subscription whose customer is not the one on the row is left alone.
- * The caller then treats the row as having no subscription of its own.
+ * A subscription whose customer is not the one on the row is not treated as
+ * missing: missing is what ends a self-serve grace period. The caller alerts
+ * and skips, and does not disable or cancel.
  */
-function subscriptionForThisAccount(
-  subscription: Stripe.Subscription | undefined,
+async function resolveAccountSubscription(
   candidate: Candidate,
-): Stripe.Subscription | undefined {
-  if (!subscription || !candidate.stripeCustomerId) return subscription;
-  if (stripeCustomerIdOf(subscription.customer) === candidate.stripeCustomerId) return subscription;
+): Promise<
+  | { kind: 'present'; subscription: Stripe.Subscription }
+  | { kind: 'absent' }
+  | { kind: 'wrong_customer'; subscription: Stripe.Subscription; customerId: string }
+> {
+  if (!candidate.subscriptionId) return { kind: 'absent' };
+  const subscription = await retrieveIfExists(candidate.subscriptionId);
+  if (!subscription) return { kind: 'absent' };
+  const customerId = await customerIdOnRecord(candidate);
+  const subscriptionCustomerId = stripeCustomerIdOf(subscription.customer);
+  if (!customerId || subscriptionCustomerId === customerId) {
+    return { kind: 'present', subscription };
+  }
+  return { kind: 'wrong_customer', subscription, customerId };
+}
+
+/**
+ * The customer id the next decision trusts.
+ *
+ * A consistent read of the row wins over the id the scan copied. The scan
+ * can still name the customer this account had when the run started.
+ */
+async function customerIdOnRecord(candidate: Candidate): Promise<string | undefined> {
+  const stored = await getSubscription(candidate.orgId, {
+    projectionExpression: 'stripeCustomerId',
+    consistentRead: true,
+  });
+  return stored?.stripeCustomerId ?? candidate.stripeCustomerId;
+}
+
+async function alertForeignSubscription(
+  subscription: Stripe.Subscription,
+  candidate: Candidate,
+  customerId: string,
+): Promise<void> {
   console.warn(
     '[grace-period-enforcer] Not acting on a subscription that belongs to another customer',
     {
       orgId: candidate.orgId,
       subscriptionId: subscription.id,
-      stripeCustomerId: candidate.stripeCustomerId,
+      stripeCustomerId: customerId,
     },
   );
-  return undefined;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.CancelSkipped,
+    eventType: 'grace-period-enforcer',
+    orgId: candidate.orgId,
+    customerId,
+    subscriptionId: subscription.id,
+    stripeStatus: subscription.status,
+    reason: 'wrong_customer',
+  });
 }
 
 async function retrieveIfExists(subscriptionId: string): Promise<Stripe.Subscription | undefined> {
@@ -312,10 +358,12 @@ async function startTrialGrace(candidate: Candidate, now: Date): Promise<Candida
   // An expired trial row can still name a contract subscription. Moving it
   // into grace would let a later run cancel that subscription. A missing
   // subscription is the same when the row is manual or the customer is tagged.
-  const subscription = subscriptionForThisAccount(
-    candidate.subscriptionId ? await retrieveIfExists(candidate.subscriptionId) : undefined,
-    candidate,
-  );
+  const resolved = await resolveAccountSubscription(candidate);
+  if (resolved.kind === 'wrong_customer') {
+    await alertForeignSubscription(resolved.subscription, candidate, resolved.customerId);
+    return 'skipped';
+  }
+  const subscription = resolved.kind === 'present' ? resolved.subscription : undefined;
   if (
     subscription &&
     (await contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId))

@@ -93,11 +93,10 @@ export type ContractPeriod = OpenContractPeriod | ContractPeriodNotStarted;
 export function readContractPeriodStart(
   subscription: Stripe.Subscription,
   nowMs: number,
-  priceId?: string,
 ): ContractPeriod {
-  // The metered price, not whichever item Stripe lists first. A licensed
+  // The one metered item, not whichever item Stripe lists first. A licensed
   // base fee on the same subscription has its own period.
-  const item = meteredSubscriptionItem(subscription, priceId);
+  const item = meteredSubscriptionItem(subscription);
   const start = item?.current_period_start;
   const end = item?.current_period_end;
   // The end is exclusive: a period that ends at this instant is already closed.
@@ -115,35 +114,28 @@ export function readContractPeriodStart(
 }
 
 /**
- * The subscription item that reports usage.
+ * The subscription item that reports contract usage.
  *
- * A configured price id matches only that price. Another metered item is not
- * a stand-in when the configured price is absent. With no price id, the one
- * metered item is that price. More than one is not a choice this code can
- * make, so it returns nothing rather than the first.
+ * The one metered item on the contract's own subscription, whatever its
+ * price id. The configured Stripe price is how self-serve checkout is priced;
+ * it does not choose this item. More than one metered item is not a choice
+ * this code can make, so it returns nothing rather than the first.
  */
 export function meteredSubscriptionItem(
   subscription: Stripe.Subscription,
-  priceId?: string,
 ): Stripe.SubscriptionItem | undefined {
   const metered = meteredItems(subscription);
-  if (priceId) return metered.find((item) => item.price?.id === priceId);
   if (metered.length === 1) return metered[0];
   return undefined;
 }
 
 /**
- * More than one metered item, and no configured price to pick between them.
+ * More than one metered item on the contract subscription.
  *
- * A configured price is never ambiguous: it matches that price or it is
- * missing. The caller skips metering instead of reporting against whichever
- * item Stripe listed first.
+ * The configured Stripe price does not pick between them. The caller skips
+ * metering instead of reporting against whichever item Stripe listed first.
  */
-export function hasAmbiguousMeteredPrice(
-  subscription: Stripe.Subscription,
-  priceId?: string,
-): boolean {
-  if (priceId) return false;
+export function hasAmbiguousMeteredPrice(subscription: Stripe.Subscription): boolean {
   return meteredItems(subscription).length > 1;
 }
 
@@ -168,7 +160,7 @@ export const ContractMeterSkipReason = {
   TaggedSibling: 'tagged_contract_sibling',
   WrongCustomer: 'wrong_customer',
   MeteredPriceMissing: 'metered_price_missing',
-  /** More than one metered item, and no configured price to choose. */
+  /** More than one metered item. The configured price does not choose. */
   AmbiguousMeteredPrice: 'ambiguous_metered_price',
   NoOpenPeriod: 'no_open_period',
 } as const;
@@ -189,14 +181,13 @@ export type ContractMeterDecision =
  * subscription. A customer tag meters `active`, `past_due`, and `unpaid`. It
  * does not meter a trialing leftover, or an untagged sibling when another
  * subscription carries the contract tag. The current time has to sit inside
- * the configured metered price's period.
+ * the one metered item's period. A different price id is still that item.
+ * None, or more than one, is skipped.
  */
 export async function decideContractMeter(input: {
   subscriptionId: string | undefined;
   /** The billing row's Stripe customer. A subscription for anyone else is skipped. */
   stripeCustomerId?: string;
-  /** The usage price. When it is set and missing from the subscription, metering is skipped. */
-  priceId?: string;
   nowMs: number;
   retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
   retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
@@ -220,7 +211,6 @@ function meterRetrievedSubscription(
   subscription: Stripe.Subscription,
   input: {
     stripeCustomerId?: string;
-    priceId?: string;
     nowMs: number;
     retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
     listCustomerSubscriptions?: (customerId: string) => Promise<Stripe.Subscription[]>;
@@ -242,7 +232,6 @@ function meterRetrievedSubscription(
 async function meterOpenSubscription(
   subscription: Stripe.Subscription,
   input: {
-    priceId?: string;
     nowMs: number;
     retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
     listCustomerSubscriptions?: (customerId: string) => Promise<Stripe.Subscription[]>;
@@ -254,13 +243,13 @@ async function meterOpenSubscription(
   if (contract === 'tagged_sibling') {
     return { ok: false, reason: ContractMeterSkipReason.TaggedSibling };
   }
-  if (hasAmbiguousMeteredPrice(subscription, input.priceId)) {
+  if (hasAmbiguousMeteredPrice(subscription)) {
     return { ok: false, reason: ContractMeterSkipReason.AmbiguousMeteredPrice };
   }
-  if (input.priceId && !meteredSubscriptionItem(subscription, input.priceId)) {
+  if (!meteredSubscriptionItem(subscription)) {
     return { ok: false, reason: ContractMeterSkipReason.MeteredPriceMissing };
   }
-  const period = readContractPeriodStart(subscription, input.nowMs, input.priceId);
+  const period = readContractPeriodStart(subscription, input.nowMs);
   if ('notStarted' in period) return { ok: false, reason: ContractMeterSkipReason.NoOpenPeriod };
   return { ok: true, periodStart: period.periodStart };
 }
@@ -446,9 +435,9 @@ export function subscriptionUpdateMustReadContractCustomer(subscription: {
  *
  * Decided from the invoice payload alone. A contract tag on the invoice or
  * its subscription snapshot, and an invoice Stripe emails (`send_invoice`),
- * are not that metric. The caller emits after a successful lookup when the
- * invoice is not a contract, and also when that lookup fails, so a failure
- * that never recovers is still counted once.
+ * are not that metric. The caller emits only after the lookups say it is not
+ * a contract. A failed lookup is not counted: the customer or the billing
+ * row may still show a contract this payload does not carry.
  */
 export function isSelfServeCardFailure(invoice: Stripe.Invoice): boolean {
   if (invoice.collection_method === 'send_invoice') return false;

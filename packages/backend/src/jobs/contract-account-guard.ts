@@ -1,5 +1,5 @@
 import type Stripe from 'stripe';
-import { SubscriptionStatus } from '@filone/shared';
+import { SubscriptionStatus, TRIAL_GRACE_DAYS } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import { isStripeContractBillingMode, stripeCustomerIdOf } from '../lib/contract-billing.ts';
 import {
@@ -7,14 +7,20 @@ import {
   ContractBillingAlertKind,
 } from '../lib/contract-billing-alert.ts';
 import { getStripeClient, isStripeResourceMissing } from '../lib/stripe-client.ts';
-import { CONTRACT_MARK_PROJECTION, getSubscription } from '../lib/subscription-store.ts';
+import {
+  CONTRACT_MARK_PROJECTION,
+  getSubscription,
+  isConditionalCheckFailure,
+  updateSubscription,
+} from '../lib/subscription-store.ts';
 
 /**
- * A tagged contract subscription may still write when the row was never converted.
+ * A past-due row that was never converted may be written active again.
  *
- * The row is `past_due` and Stripe now says `active`: the customer paid. Leaving
- * the row past_due keeps the access guard read-only. A manual row is not this
- * case, and neither is a subscription for a different customer.
+ * Stripe says `active`: the customer paid. Leaving the row past_due keeps the
+ * access guard read-only, including when a cancel date is also set. A manual
+ * row is not this case. A subscription for a different customer, or a sibling
+ * of the same customer, is not the subscription this row is billing.
  */
 export async function unconvertedPastDueCanRecover(
   subscription: Stripe.Subscription,
@@ -33,13 +39,77 @@ export async function unconvertedPastDueCanRecover(
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
+  return pastDueRowMatchesSubscription(subscription, stored);
+}
+
+function pastDueRowMatchesSubscription(
+  subscription: Stripe.Subscription,
+  stored:
+    | {
+        subscriptionStatus?: string;
+        stripeCustomerId?: string;
+        subscriptionId?: string;
+      }
+    | undefined,
+): boolean {
+  if (stored?.subscriptionStatus !== SubscriptionStatus.PastDue) return false;
+  if (!stored.subscriptionId || stored.subscriptionId !== subscription.id) return false;
+  return (
+    !stored.stripeCustomerId ||
+    stored.stripeCustomerId === stripeCustomerIdOf(subscription.customer)
+  );
+}
+
+/**
+ * A held trial update must not leave an earlier `trialEndsAt` on a trialing row.
+ *
+ * The status stays where it is: writing `trialing` over a contract is what the
+ * hold refused. The access guard and the grace enforcer both expire the trial
+ * from the date on the row, so an extension Stripe already made has to land
+ * or the account locks on the old date. A shorter date is left alone. A row
+ * that is not trialing, or that names another subscription, is left alone.
+ */
+export async function extendHeldContractTrial(
+  subscription: Stripe.Subscription,
+  orgId: string | undefined,
+): Promise<void> {
+  if (subscription.status !== 'trialing') return;
+  if (typeof subscription.trial_end !== 'number' || subscription.trial_end <= 0) return;
+  if (!orgId) return;
+  const stored = await getSubscription(orgId, {
+    projectionExpression: CONTRACT_MARK_PROJECTION,
+    consistentRead: true,
+  });
+  if (stored?.subscriptionStatus !== SubscriptionStatus.Trialing) return;
+  if (stored.subscriptionId !== subscription.id) return;
   if (
-    stored?.stripeCustomerId &&
-    stripeCustomerIdOf(subscription.customer) !== stored.stripeCustomerId
+    stored.stripeCustomerId &&
+    stored.stripeCustomerId !== stripeCustomerIdOf(subscription.customer)
   ) {
-    return false;
+    return;
   }
-  return stored?.subscriptionStatus === SubscriptionStatus.PastDue;
+  if (!stored.trialEndsAt) return;
+  const trialEndsAt = new Date(
+    (subscription.trial_end - TRIAL_GRACE_DAYS * 24 * 60 * 60) * 1000,
+  ).toISOString();
+  if (stored.trialEndsAt >= trialEndsAt) return;
+  try {
+    await updateSubscription(
+      { orgId },
+      {
+        UpdateExpression: 'SET trialEndsAt = :trialEndsAt, updatedAt = :now',
+        ExpressionAttributeValues: {
+          ':trialEndsAt': { S: trialEndsAt },
+          ':now': { S: new Date().toISOString() },
+          ':trialing': { S: SubscriptionStatus.Trialing },
+          ':subId': { S: subscription.id },
+        },
+        ConditionExpression: 'subscriptionStatus = :trialing AND subscriptionId = :subId',
+      },
+    );
+  } catch (error) {
+    if (!isConditionalCheckFailure(error)) throw error;
+  }
 }
 
 /**
@@ -65,7 +135,9 @@ export async function keepAccountWhenSubscriptionMissing(input: {
     });
     return true;
   }
-  const customerId = input.stripeCustomerId ?? stored?.stripeCustomerId;
+  // The scan can still name the customer this row had a moment ago. The
+  // consistent read is the one the next decision has to trust.
+  const customerId = stored?.stripeCustomerId ?? input.stripeCustomerId;
   if (!customerId) return false;
   try {
     const customer = await getStripeClient().customers.retrieve(customerId);

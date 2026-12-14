@@ -427,13 +427,6 @@ async function reconcileDeletedCustomer(params: {
  * first period is still in the future, is not metered. The billing-modes PRD
  * leaves that schedule open. Stored dates on the row are not a fallback.
  */
-function configuredStripePriceId(): string | undefined {
-  // The worker links this secret. A test mock that omits it selects the
-  // metered item by usage type and meter instead.
-  const price = Resource.StripePriceId?.value;
-  return typeof price === 'string' && price.length > 0 ? price : undefined;
-}
-
 async function resolveContractPeriodStart(input: {
   orgId: string;
   customerId: string;
@@ -443,7 +436,6 @@ async function resolveContractPeriodStart(input: {
   const decision = await decideContractMeter({
     subscriptionId: input.subscriptionId,
     stripeCustomerId: input.customerId,
-    priceId: configuredStripePriceId(),
     nowMs: Date.now(),
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
     retrieveCustomer: (id) => stripe.customers.retrieve(id),

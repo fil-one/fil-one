@@ -224,6 +224,23 @@ describe('usage-reporting-worker', () => {
     expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
   });
 
+  it('reports a self-serve org from the stored period when a Stripe price is configured', async () => {
+    Resource.StripePriceId.value = 'price_configured';
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler(basePayload);
+
+    expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: basePayload.currentPeriodStart }),
+    );
+  });
+
   function meteredItem(start: number, end: number) {
     return {
       price: { id: 'price_gb', recurring: { usage_type: 'metered', meter: 'mtr_gb' } },
@@ -525,10 +542,87 @@ describe('usage-reporting-worker', () => {
     warn.mockRestore();
   });
 
-  it('alerts and does not meter when the configured price is not on the subscription', async () => {
+  it('meters the only metered item when its price is not the configured Stripe price', async () => {
+    Resource.StripePriceId.value = 'price_configured';
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: {
+                id: 'price_contract',
+                recurring: { usage_type: 'metered', meter: 'mtr_contract' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
+    );
+  });
+
+  it('does not meter two metered items even when one is the configured Stripe price', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    Resource.StripePriceId.value = 'price_missing';
-    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription());
+    Resource.StripePriceId.value = 'price_gb';
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            meteredItem(1_700_000_000, periodEnd),
+            {
+              price: {
+                id: 'price_other',
+                recurring: { usage_type: 'metered', meter: 'mtr_other' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'ambiguous_metered_price' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a contract subscription that has no metered item', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Resource.StripePriceId.value = 'price_configured';
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: { id: 'price_seat', recurring: { usage_type: 'licensed', meter: null } },
+              current_period_start: 1_700_000_000,
+              current_period_end: Math.floor(Date.now() / 1000) + 86_400,
+            },
+          ],
+        },
+      }),
+    );
 
     await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
 

@@ -114,12 +114,16 @@ export const GRACE_STATE_PROJECTION =
   'subscriptionStatus, billingMode, subscriptionId, canceledAt, gracePeriodEndsAt, trialEndsAt';
 
 /**
- * Whether a manual row is a contract, and which Stripe customer the row names.
+ * Whether a manual row is a contract, and which Stripe customer and
+ * subscription the row names.
  *
  * The customer id is how a subscription update refuses a subscription that
- * belongs to someone else. A row with no customer id cannot answer that.
+ * belongs to someone else. The subscription id is how a past-due recovery
+ * refuses a sibling of that customer. `trialEndsAt` is how a held trial
+ * extension moves the end later, so the old date cannot expire the trial.
  */
-export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode, stripeCustomerId';
+export const CONTRACT_MARK_PROJECTION =
+  'subscriptionStatus, billingMode, stripeCustomerId, subscriptionId, trialEndsAt';
 
 /**
  * The billing row whose `stripeCustomerId` is this customer, if there is one.
