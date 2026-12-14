@@ -125,7 +125,7 @@ export function BucketDrawer({ bucket: rowBucket, onClose, onStopIndexing }: Buc
         role="dialog"
         aria-modal="true"
         aria-label={`RAG query playground for ${bucket.name}`}
-        className={`fixed inset-y-0 right-0 z-40 flex ${engine.isEngine ? 'w-[560px] max-w-full' : 'w-[460px]'} flex-col bg-white shadow-xl transition-transform duration-200 motion-reduce:duration-0 ${shown ? 'translate-x-0 ease-out' : 'translate-x-full ease-in'}`}
+        className={`fixed inset-y-0 right-0 z-40 flex ${engine.isEngine ? 'w-[560px]' : 'w-[460px]'} max-w-full flex-col bg-white shadow-xl transition-transform duration-200 motion-reduce:duration-0 ${shown ? 'translate-x-0 ease-out' : 'translate-x-full ease-in'}`}
       >
         <DrawerHeader bucket={bucket} onClose={handleClose} />
         <StatsBar bucket={bucket} engine={engine.isEngine} />
@@ -219,8 +219,12 @@ function DrawerHeader({ bucket, onClose }: DrawerHeaderProps) {
       data-testid="bucket-drawer-header"
       className="flex flex-shrink-0 items-center justify-between border-b border-zinc-100 px-5 py-4"
     >
-      <div className="flex items-center gap-3 text-xs">
-        <span data-testid="bucket-drawer-title" className="text-sm font-medium text-zinc-900">
+      <div className="flex min-w-0 items-center gap-3 text-xs">
+        <span
+          data-testid="bucket-drawer-title"
+          className="truncate text-sm font-medium text-zinc-900"
+          title={bucket.name}
+        >
           {bucket.name}
         </span>
         {/* Same component as the bucket row, so the drawer cannot claim a
@@ -228,10 +232,11 @@ function DrawerHeader({ bucket, onClose }: DrawerHeaderProps) {
         <BucketStatus bucket={bucket} />
       </div>
       <button
+        type="button"
         data-testid="bucket-drawer-close"
         onClick={onClose}
         aria-label="Close"
-        className="rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700"
+        className="rounded-md p-1.5 text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline"
       >
         <XIcon size={16} weight="bold" />
       </button>
@@ -269,8 +274,10 @@ function StatsBar({ bucket, engine }: StatsBarProps) {
   return (
     <div data-testid="bucket-drawer-stats" className={wrapper}>
       <span data-testid="bucket-drawer-stat-files">
-        <span className="font-medium text-zinc-800">{bucket.filesIndexed.toLocaleString()}</span>{' '}
-        files
+        <span className="font-medium tabular-nums text-zinc-800">
+          {bucket.filesIndexed.toLocaleString()}
+        </span>{' '}
+        {bucket.filesIndexed === 1 ? 'file' : 'files'}
       </span>
       <span className="text-zinc-300">·</span>
       <span data-testid="bucket-drawer-stat-size" className="font-medium text-zinc-800">

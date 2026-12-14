@@ -33,7 +33,7 @@ export function BulkActionsBar({
 }: BulkActionsBarProps) {
   return (
     <div className="mb-3 flex flex-col gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-      <span className="text-sm text-zinc-600">{count} selected</span>
+      <span className="text-sm tabular-nums text-zinc-600">{count} selected</span>
       <div className="flex items-center gap-2">
         <Button variant="ghost" size="sm" onClick={onClear}>
           Clear

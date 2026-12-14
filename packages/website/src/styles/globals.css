@@ -131,6 +131,26 @@
   /* Tinted background marking a table row as selected or current. Kept low
      enough that row text and badges keep their contrast on top of it. */
   --color-row-selected: theme('colors.brand.50 / 40%');
+
+  /* Control depth (DESIGN.md §9): just enough relief that a control reads as
+     something to press, never as a floating surface. A filled button's hairline
+     border carries the light: a faint highlight along the top, a touch darker at
+     the bottom. Under it sits a tight drop shadow. Pressing swaps the shadow for
+     an inner one and darkens the top edge, so the light appears to come from the
+     other side. Raised controls (ghost buttons, the selected segment) get the
+     drop shadow alone, and fields get a faint inner shadow so they read as
+     recessed. Values sit alongside --shadow-xs, which is 3% opacity. */
+  --control-edge-top: rgb(255 255 255 / 0.14);
+  --control-edge-bottom: rgb(20 24 31 / 0.14);
+  --control-edge-pressed: rgb(20 24 31 / 0.12);
+  --control-shadow-filled: 0 1px 2px 0 rgb(20 24 31 / 0.1);
+  --control-shadow-filled-pressed: inset 0 1px 2px 0 rgb(20 24 31 / 0.18);
+  --control-shadow-raised: 0 1px 2px 0 rgb(20 24 31 / 0.05);
+  --control-shadow-raised-pressed: inset 0 1px 1px 0 rgb(20 24 31 / 0.05);
+  --control-shadow-recessed: inset 0 1px 1px 0 rgb(20 24 31 / 0.03);
+  /* Laid over a filled button's background colour, so hover and press keep it
+     without restating it: a few percent lighter at the top, fading to nothing. */
+  --control-sheen: linear-gradient(to bottom, rgb(255 255 255 / 0.06), rgb(255 255 255 / 0));
 }
 
 .dark-section {
@@ -152,4 +172,16 @@
   --color-card-heading-hover: theme('colors.brand.500');
 
   --color-row-selected: theme('colors.brand.950 / 60%');
+
+  /* On a dark ground a drop shadow barely registers and the top highlight does
+     the work, so the balance tips the other way. */
+  --control-edge-top: rgb(255 255 255 / 0.2);
+  --control-edge-bottom: rgb(0 0 0 / 0.16);
+  --control-edge-pressed: rgb(0 0 0 / 0.2);
+  --control-shadow-filled: 0 1px 1px 0 rgb(0 0 0 / 0.12);
+  --control-shadow-filled-pressed: inset 0 1px 2px 0 rgb(0 0 0 / 0.24);
+  --control-shadow-raised: inset 0 1px 0 0 rgb(255 255 255 / 0.06), 0 1px 1px 0 rgb(0 0 0 / 0.1);
+  --control-shadow-raised-pressed: inset 0 1px 1px 0 rgb(0 0 0 / 0.16);
+  --control-shadow-recessed: inset 0 1px 1px 0 rgb(0 0 0 / 0.12);
+  --control-sheen: linear-gradient(to bottom, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0));
 }

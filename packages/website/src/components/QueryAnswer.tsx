@@ -38,8 +38,8 @@ export function QueryAnswer({
       className="mt-4 rounded-lg border border-zinc-100 bg-zinc-50/50 p-4"
     >
       {question && (
-        <p data-testid="query-answer-question" className="mb-3 text-xs italic text-zinc-400">
-          "{question}"
+        <p data-testid="query-answer-question" className="mb-3 text-xs italic text-zinc-500">
+          “{question}”
         </p>
       )}
       {isPending ? (

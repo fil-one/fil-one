@@ -300,7 +300,7 @@ function NameCell({
       {hasMultipleVersions ? (
         <button
           type="button"
-          className="shrink-0 rounded-md text-zinc-400 hover:text-zinc-700 focus-visible:brand-outline"
+          className="inline-flex size-4 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors duration-150 hover:text-zinc-700 focus-visible:brand-outline"
           // Named for its object: every row has one, and a name shared by all
           // of them would not say whose versions it opens.
           aria-label={`Older versions of ${name}`}
@@ -323,7 +323,7 @@ function NameCell({
       {hasMultipleVersions && (
         // Below `sm` the expand caret alone says there is history, so the
         // name keeps the room.
-        <span className="ml-1 hidden shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-meta font-medium text-zinc-600 sm:inline">
+        <span className="ml-1 hidden shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-meta font-medium tabular-nums text-zinc-600 sm:inline">
           {group.versionCount} versions
         </span>
       )}

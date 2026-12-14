@@ -34,4 +34,36 @@ describe('CodeBlock', () => {
 
     expect(screen.getByText('any-text').closest('pre')).toHaveClass(className);
   });
+
+  // jsdom does no layout, so the test reads where the <wbr> break points sit.
+  it.each([
+    [
+      'a URL after its slashes but never between two',
+      'https://any.host/any',
+      ['https://', 'any.host/'],
+    ],
+    ['JSON after its commas', '{"any":"a","other":"b"}', ['{"any":"a",']],
+  ])('lets wrapped code break %s, keeping its text', (_case, code, breaksAfter) => {
+    const { container } = renderWithProviders(<CodeBlock minimal wrap code={code} />);
+    const element = container.querySelector('code');
+
+    expect({
+      text: element?.textContent,
+      breaksAfter: Array.from(element?.querySelectorAll('wbr') ?? []).map(
+        (wbr) => wbr.previousSibling?.textContent,
+      ),
+    }).toStrictEqual({ text: code, breaksAfter });
+  });
+
+  it('keeps a command flag on one line when wrapping', () => {
+    const { container } = renderWithProviders(
+      <CodeBlock minimal wrap code="any --any-flag value" />,
+    );
+
+    expect(
+      Array.from(container.querySelectorAll('code .whitespace-nowrap')).map(
+        (span) => span.textContent,
+      ),
+    ).toStrictEqual(['--any-flag']);
+  });
 });
