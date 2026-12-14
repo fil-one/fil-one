@@ -447,6 +447,14 @@ async function resolveContractPeriodStart(input: {
     nowMs: Date.now(),
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
     retrieveCustomer: (id) => stripe.customers.retrieve(id),
+    listCustomerSubscriptions: async (customerId) => {
+      const page = await stripe.subscriptions.list({
+        customer: customerId,
+        status: 'all',
+        limit: 100,
+      });
+      return page.data;
+    },
     isResourceMissing: isStripeResourceMissing,
   });
   if (!decision.ok) {

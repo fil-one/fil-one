@@ -8,6 +8,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
+import { Resource } from 'sst';
 import type { UsageReportingWorkerPayload } from './usage-reporting-worker.ts';
 
 // ---------------------------------------------------------------------------
@@ -18,6 +19,7 @@ vi.mock('sst', () => ({
   Resource: {
     BillingTable: { name: 'BillingTable' },
     UserInfoTable: { name: 'UserInfoTable' },
+    StripePriceId: { value: '' },
   },
 }));
 
@@ -25,6 +27,7 @@ const mockMeterEventsCreate = vi.fn().mockResolvedValue({});
 const mockCustomersUpdate = vi.fn().mockResolvedValue({});
 const mockCustomersRetrieve = vi.fn();
 const mockSubscriptionsRetrieve = vi.fn();
+const mockSubscriptionsList = vi.fn();
 const mockGetCustomerExistence = vi.hoisted(() => vi.fn());
 vi.mock('../lib/stripe-client.ts', () => ({
   getStripeClient: () => ({
@@ -32,7 +35,7 @@ vi.mock('../lib/stripe-client.ts', () => ({
       meterEvents: { create: mockMeterEventsCreate },
     },
     customers: { update: mockCustomersUpdate, retrieve: mockCustomersRetrieve },
-    subscriptions: { retrieve: mockSubscriptionsRetrieve },
+    subscriptions: { retrieve: mockSubscriptionsRetrieve, list: mockSubscriptionsList },
   }),
   updateCustomerMetadata: (customerId: string, metadata: Record<string, string>) =>
     mockCustomersUpdate(customerId, { metadata }),
@@ -149,6 +152,8 @@ describe('usage-reporting-worker', () => {
       .resolves({ Item: marshall({ stripeCustomerId: basePayload.stripeCustomerId }) });
     mockGetCustomerExistence.mockResolvedValue('deleted');
     mockCustomersRetrieve.mockResolvedValue({ id: 'cus_123', metadata: {} });
+    mockSubscriptionsList.mockResolvedValue({ data: [] });
+    Resource.StripePriceId.value = '';
     mockGetTenantUsageMetrics.mockResolvedValue({ storage: [], egress: [] });
     // Default: org provisioned in Aurora only (mirrors the previous Aurora-only basePayload).
     mockAuroraIsTenantReady.mockReturnValue('aurora-tenant-123');
@@ -348,7 +353,30 @@ describe('usage-reporting-worker', () => {
     warn.mockRestore();
   });
 
-  it('meters a contract when the tag is on the customer and the period contains now', async () => {
+  it.each(['active', 'past_due', 'unpaid'] as const)(
+    'meters a %s contract when the tag is on the customer and the period contains now',
+    async (status) => {
+      mockSubscriptionsRetrieve.mockResolvedValue(
+        openContractSubscription({ metadata: {}, status }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: 'cus_123',
+        metadata: { billing_mode: 'contract' },
+      });
+      mockGetTenantUsageMetrics.mockResolvedValue({
+        storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+        egress: [],
+      });
+
+      await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+      expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not meter an untagged subscription when a tagged contract subscription exists', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     mockSubscriptionsRetrieve.mockResolvedValue(
       openContractSubscription({ metadata: {}, status: 'active' }),
     );
@@ -356,15 +384,33 @@ describe('usage-reporting-worker', () => {
       id: 'cus_123',
       metadata: { billing_mode: 'contract' },
     });
-    mockGetTenantUsageMetrics.mockResolvedValue({
-      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
-      egress: [],
+    mockSubscriptionsList.mockResolvedValue({
+      data: [{ id: 'sub_contract', status: 'past_due', metadata: { billing_mode: 'contract' } }],
     });
 
     await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
 
-    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
-    expect(mockStartDeletion).not.toHaveBeenCalled();
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'tagged_contract_sibling' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('alerts and does not meter when the configured price is not on the subscription', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Resource.StripePriceId.value = 'price_missing';
+    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription());
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'metered_price_missing' }),
+    );
+    warn.mockRestore();
   });
 
   it('does not meter a trialing leftover when only the customer is tagged', async () => {

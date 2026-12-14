@@ -133,7 +133,7 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     }
     case 'invoice.payment_failed': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
-      await handlePaymentFailed(invoice);
+      await handlePaymentFailed(invoice, stripeEvent.id);
       return;
     }
     case 'invoice.overdue': {

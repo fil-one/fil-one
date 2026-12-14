@@ -703,6 +703,27 @@ describe('grace-period-enforcer', () => {
       expect(canceledUpdates()).toHaveLength(0);
     });
 
+    it('does not cancel a manual billing row that has a card', async () => {
+      ddbMock.on(GetItemCommand).resolves({
+        Item: buildBillingItem({
+          subscriptionStatus: SubscriptionStatus.Manual,
+          paymentMethodId: 'pm_card',
+        }),
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_any',
+        status: 'past_due',
+        customer: 'cus_any',
+        metadata: {},
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+      expect(canceledUpdates()).toHaveLength(0);
+    });
+
     it('does not cancel when the billing row is manual and has no card', async () => {
       ddbMock.on(GetItemCommand).resolves({
         Item: buildBillingItem({ subscriptionStatus: SubscriptionStatus.Manual }),

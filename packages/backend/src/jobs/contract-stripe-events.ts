@@ -1,4 +1,7 @@
+import { PutItemCommand } from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
 import type Stripe from 'stripe';
+import { Resource } from 'sst';
 import { SubscriptionStatus } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
@@ -6,12 +9,14 @@ import {
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
+  isTaggedContractSibling,
 } from '../lib/contract-billing.ts';
 import {
   alertContractBillingIssue,
   ContractBillingAlertKind,
 } from '../lib/contract-billing-alert.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
+import { getDynamoClient } from '../lib/ddb-client.ts';
 import { emitDunningEscalation } from '../lib/stripe-webhook-metrics.ts';
 import { getStripeClient, isStripeResourceMissing } from '../lib/stripe-client.ts';
 import {
@@ -19,6 +24,7 @@ import {
   findSubscriptionByStripeCustomerId,
   GRACE_STATE_PROJECTION,
   getSubscription,
+  isConditionalCheckFailure,
 } from '../lib/subscription-store.ts';
 import type { SubscriptionRecord } from '../lib/dynamo-records.ts';
 
@@ -35,9 +41,10 @@ export function isDeletedStripeCustomer(
  * A `billing_mode=contract` tag on the subscription always wins, including
  * when the billing row names a different id: that deletion is the contract
  * ending, so it alerts and must not start teardown. A tag on the customer,
- * or a contract row, does the same unless the customer still has another
- * active contract-tagged subscription. That other subscription is what makes
- * a leftover trial recognizable. The id stored on the row is not used.
+ * or a contract row, does the same unless another open subscription carries
+ * the contract tag (`active`, `past_due`, `unpaid`, or `trialing`). That
+ * sibling is what makes a leftover trial recognizable, including on the live
+ * path before a row would enter grace. The id stored on the row is not used.
  *
  * Returns whether the caller must stop. Only the contract's own ending alerts.
  */
@@ -71,10 +78,12 @@ async function classifyContractDeletion(input: {
   stored?: SubscriptionRecord;
 }): Promise<ContractDeletion> {
   if (isStripeContractBillingMode(input.subscription.metadata)) return 'canceled';
-  if (!accountLooksLikeContract(input)) return 'ignore';
+  // Before the grace write, including when neither the customer nor the row
+  // is marked as a contract. A tagged sibling means this ending is a leftover.
   if (await customerKeepsAnotherContractSubscription(input.customerId, input.subscription.id)) {
     return 'keep';
   }
+  if (!accountLooksLikeContract(input)) return 'ignore';
   return 'canceled';
 }
 
@@ -88,9 +97,9 @@ function accountLooksLikeContract(input: {
 }
 
 /**
- * One page is enough: a customer has a handful of subscriptions. An active
- * one that carries the contract tag, other than the subscription that just
- * ended, means this deletion is a leftover trial.
+ * One page is enough: a customer has a handful of subscriptions. Another
+ * subscription that carries the contract tag and is `active`, `past_due`,
+ * `unpaid`, or `trialing` means this deletion is a leftover trial.
  */
 async function customerKeepsAnotherContractSubscription(
   customerId: string,
@@ -99,13 +108,11 @@ async function customerKeepsAnotherContractSubscription(
   try {
     const page = await getStripeClient().subscriptions.list({
       customer: customerId,
-      status: 'active',
+      status: 'all',
       limit: 100,
     });
-    return page.data.some(
-      (subscription) =>
-        subscription.id !== endedSubscriptionId &&
-        isStripeContractBillingMode(subscription.metadata),
+    return page.data.some((subscription) =>
+      isTaggedContractSibling(subscription, endedSubscriptionId),
     );
   } catch (error) {
     if (isStripeResourceMissing(error)) return false;
@@ -158,24 +165,34 @@ export async function finishDeletedCustomerSubscription(
   emitDunningEscalation({ stage: 'canceled', reason: 'customer_deleted', attemptCount: 0 });
 }
 
-export async function handlePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
-  // After the lookups succeed, so a retry of a failed lookup does not count
-  // the same card twice. Contract and send_invoice invoices are left out.
+export async function handlePaymentFailed(
+  invoice: Stripe.Invoice,
+  eventId?: string,
+): Promise<void> {
+  // A payload that is already a contract or an emailed invoice never counts.
+  // A self-serve card counts after the lookups, and also when they fail, so a
+  // failure that never recovers is not dropped. The event id claims the count
+  // once, so the retry does not count it again.
   const selfServeCard = isSelfServeCardFailure(invoice);
-  let contract = false;
-  await handleContractInvoice(invoice, async (classified) => {
-    contract = classified !== undefined;
-    if (!classified) return;
-    await alertContractBillingIssue({
-      kind: ContractBillingAlertKind.PaymentFailed,
-      eventType: 'invoice.payment_failed',
-      orgId: classified.orgId,
-      customerId: classified.customerId,
-      subscriptionId: classified.subscriptionId,
-      invoiceId: invoice.id,
+  try {
+    let contract = false;
+    await handleContractInvoice(invoice, async (classified) => {
+      contract = classified !== undefined;
+      if (!classified) return;
+      await alertContractBillingIssue({
+        kind: ContractBillingAlertKind.PaymentFailed,
+        eventType: 'invoice.payment_failed',
+        orgId: classified.orgId,
+        customerId: classified.customerId,
+        subscriptionId: classified.subscriptionId,
+        invoiceId: invoice.id,
+      });
     });
-  });
-  if (selfServeCard && !contract) emitSelfServeCardFailure(invoice);
+    if (selfServeCard && !contract) await emitSelfServeCardFailureOnce(eventId, invoice);
+  } catch (error) {
+    if (selfServeCard) await emitSelfServeCardFailureOnce(eventId, invoice);
+    throw error;
+  }
 }
 
 export function handleInvoiceOverdue(invoice: Stripe.Invoice): Promise<void> {
@@ -228,6 +245,36 @@ function emitSelfServeCardFailure(invoice: Stripe.Invoice): void {
     reason: invoice.last_finalization_error?.code ?? 'unknown',
     attemptCount: attemptCount,
   });
+}
+
+async function emitSelfServeCardFailureOnce(
+  eventId: string | undefined,
+  invoice: Stripe.Invoice,
+): Promise<void> {
+  if (eventId && !(await claimCardFailureMetric(eventId))) return;
+  emitSelfServeCardFailure(invoice);
+}
+
+/** True when this delivery is the first to count the card. A repeat returns false. */
+async function claimCardFailureMetric(eventId: string): Promise<boolean> {
+  try {
+    await getDynamoClient().send(
+      new PutItemCommand({
+        TableName: Resource.BillingTable.name,
+        Item: marshall({
+          pk: `WEBHOOK#${eventId}`,
+          sk: 'CARD_FAILURE_METRIC',
+          ttl: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
+        }),
+        ConditionExpression: 'attribute_not_exists(pk)',
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (isConditionalCheckFailure(error)) return false;
+    console.error('[stripe-webhook] card failure metric marker failed', eventId, error);
+    return true;
+  }
 }
 
 function metadataOf(
@@ -291,24 +338,27 @@ export async function alertIfManualPastDueWriteRefused(input: {
   });
   if (stored?.subscriptionStatus !== SubscriptionStatus.Manual) return;
   if (pastDue) await alertPastDueSubscription(input.subscription, input.orgId);
-  // A leftover trial on a manual row is not the contract being canceled.
-  if (scheduled && (await scheduledCancelIsTheContract(input.subscription))) {
+  if (scheduled && (await scheduledCancelShouldAlert(input.subscription, stored))) {
     await alertScheduledCancellation(input.subscription, input.orgId);
   }
 }
 
 /**
- * The subscription set to cancel is the contract when it carries the tag, or
- * when it is the customer's active contract subscription. A trialing leftover
- * is neither, so a repeated cancel on that trial does not alert.
+ * Alert a scheduled cancel for the contract subscription, for a row marked
+ * contract, and for a customer tag when this subscription is not active.
+ * An active untagged sibling of a tagged contract subscription does not alert.
  */
-async function scheduledCancelIsTheContract(subscription: Stripe.Subscription): Promise<boolean> {
+async function scheduledCancelShouldAlert(
+  subscription: Stripe.Subscription,
+  stored: { subscriptionStatus?: string; billingMode?: string } | undefined,
+): Promise<boolean> {
   if (isStripeContractBillingMode(subscription.metadata)) return true;
-  if (subscription.status !== 'active') return false;
+  if (isContractBillingRow(stored)) return true;
   const customerId = customerIdOf(subscription.customer);
   if (!customerId) return false;
   const customer = await getStripeClient().customers.retrieve(customerId);
   if (!isStripeContractBillingMode(metadataOf(customer))) return false;
+  if (subscription.status !== 'active') return true;
   return !(await customerKeepsAnotherContractSubscription(customerId, subscription.id));
 }
 
@@ -380,8 +430,8 @@ export async function keepAccountOnCustomerDeleted(customer: Stripe.Customer): P
  * Whether the grace enforcer must leave this subscription in place.
  *
  * A contract tag alerts and stays. An invoiced subscription
- * (`collection_method=send_invoice`) and a manual row with no card stay too,
- * with or without that tag. Neither is auto-canceled.
+ * (`collection_method=send_invoice`) and any manual row stay too, with or
+ * without a card and with or without that tag. Neither is auto-canceled.
  */
 export async function contractSubscriptionMustNotBeCanceled(
   subscription: Stripe.Subscription,
@@ -398,10 +448,10 @@ export async function contractSubscriptionMustNotBeCanceled(
     });
     return true;
   }
-  return invoicedOrManualWithoutCard(subscription, orgId);
+  return invoicedOrManualAccount(subscription, orgId);
 }
 
-async function invoicedOrManualWithoutCard(
+async function invoicedOrManualAccount(
   subscription: Stripe.Subscription,
   orgId: string,
 ): Promise<boolean> {
@@ -413,11 +463,11 @@ async function invoicedOrManualWithoutCard(
     return true;
   }
   const row = await getSubscription(orgId, {
-    projectionExpression: 'subscriptionStatus, paymentMethodId',
+    projectionExpression: 'subscriptionStatus',
     consistentRead: true,
   });
-  if (row?.subscriptionStatus !== SubscriptionStatus.Manual || row.paymentMethodId) return false;
-  console.info('[grace-period-enforcer] Not canceling a manual account with no card', {
+  if (row?.subscriptionStatus !== SubscriptionStatus.Manual) return false;
+  console.info('[grace-period-enforcer] Not canceling a manual account', {
     orgId,
     subscriptionId: subscription.id,
   });

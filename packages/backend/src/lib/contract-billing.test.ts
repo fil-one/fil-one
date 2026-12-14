@@ -206,32 +206,161 @@ describe('decideContractMeter', () => {
     expect(retrieveCustomer).not.toHaveBeenCalled();
   });
 
-  it('meters when the contract tag is on the customer', async () => {
-    const retrieveSubscription = vi.fn(
+  it.each(['active', 'past_due', 'unpaid'] as const)(
+    'meters a %s subscription when the contract tag is on the customer',
+    async (status) => {
+      const retrieveSubscription = vi.fn(
+        async () =>
+          ({
+            id: 'sub_contract',
+            status,
+            customer: 'cus_any',
+            metadata: {},
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+      );
+      const retrieveCustomer = vi.fn(
+        async () =>
+          ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
+      );
+
+      await expect(
+        decideContractMeter({
+          subscriptionId: 'sub_contract',
+          nowMs: NOW,
+          retrieveSubscription,
+          retrieveCustomer,
+          isResourceMissing,
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(retrieveCustomer).toHaveBeenCalledWith('cus_any');
+    },
+  );
+
+  it('does not meter an untagged subscription when a tagged contract subscription exists', async () => {
+    const listCustomerSubscriptions = vi.fn(
       async () =>
-        ({
-          id: 'sub_contract',
-          status: 'active',
-          customer: 'cus_any',
-          metadata: {},
-          items: { data: [openItem] },
-        }) as unknown as Stripe.Subscription,
+        [
+          {
+            id: 'sub_contract',
+            status: 'past_due',
+            metadata: { billing_mode: 'contract' },
+          },
+        ] as unknown as Stripe.Subscription[],
     );
-    const retrieveCustomer = vi.fn(
-      async () =>
-        ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
-    );
+
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_leftover',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_leftover',
+            status: 'active',
+            customer: 'cus_any',
+            metadata: {},
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
+        listCustomerSubscriptions,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.TaggedSibling,
+    });
+  });
+
+  it('meters the untagged subscription the billing row points to when no tagged sibling exists', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'unpaid',
+            customer: 'cus_any',
+            metadata: {},
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
+        listCustomerSubscriptions: async () =>
+          [
+            {
+              id: 'sub_contract',
+              status: 'unpaid',
+              metadata: {},
+            },
+            {
+              id: 'sub_canceled',
+              status: 'canceled',
+              metadata: { billing_mode: 'contract' },
+            },
+          ] as unknown as Stripe.Subscription[],
+        isResourceMissing,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
+  it('meters a tagged subscription even when another tagged subscription exists', async () => {
+    const listCustomerSubscriptions = vi.fn(async () => [] as Stripe.Subscription[]);
 
     await expect(
       decideContractMeter({
         subscriptionId: 'sub_contract',
         nowMs: NOW,
-        retrieveSubscription,
-        retrieveCustomer,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            customer: 'cus_any',
+            metadata: { billing_mode: 'contract' },
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        listCustomerSubscriptions,
         isResourceMissing,
       }),
     ).resolves.toMatchObject({ ok: true });
-    expect(retrieveCustomer).toHaveBeenCalledWith('cus_any');
+    expect(listCustomerSubscriptions).not.toHaveBeenCalled();
+  });
+
+  it('does not meter another item when the configured price is missing', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        priceId: 'price_gb',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_other',
+                    recurring: { usage_type: 'metered', meter: 'mtr_other' },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.MeteredPriceMissing,
+    });
   });
 
   it('does not meter a trialing subscription just because the customer is tagged', async () => {
