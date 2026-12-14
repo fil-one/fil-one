@@ -185,6 +185,8 @@ export const ContractMeterSkipReason = {
   TaggedSibling: 'tagged_contract_sibling',
   WrongCustomer: 'wrong_customer',
   MeteredPriceMissing: 'metered_price_missing',
+  /** The metered item has no meter, or Stripe no longer has that meter. */
+  MeterMissing: 'meter_missing',
   /**
    * The one metered item bills a different meter than `STRIPE_METER_EVENT_NAME`.
    * Reporting would send the event to the global meter, which this price does
@@ -297,7 +299,7 @@ async function meterOpenSubscription(
   if (input.meterEventName) {
     const meterEventName = await readContractMeterEventName(subscription, input);
     if (!meterEventName) {
-      return { ok: false, reason: ContractMeterSkipReason.MeteredPriceMissing };
+      return { ok: false, reason: ContractMeterSkipReason.MeterMissing };
     }
     if (meterEventName !== input.meterEventName) {
       return { ok: false, reason: ContractMeterSkipReason.MeterMismatch };

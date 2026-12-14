@@ -555,6 +555,48 @@ describe('decideContractMeter', () => {
     });
   });
 
+  it.each([
+    ['the metered item has no meter', null],
+    ['Stripe has deleted the meter', 'mtr_gone'],
+  ] as const)('skips with meter_missing when %s', async (_case, meterId) => {
+    const missing = Object.assign(new Error('missing'), { code: 'resource_missing' });
+
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        meterEventName: 'storage_usage',
+        nowMs: NOW,
+        retrieveMeter: async () => {
+          throw missing;
+        },
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_contract',
+                    recurring: { usage_type: 'metered', meter: meterId },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.MeterMissing,
+    });
+  });
+
   it('retries when the meter lookup fails for a reason other than a missing meter', async () => {
     await expect(
       decideContractMeter({
