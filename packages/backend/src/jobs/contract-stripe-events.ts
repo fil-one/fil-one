@@ -7,12 +7,14 @@ import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   classifyContractInvoice,
   billingRowCouldBeContract,
+  collectSubscriptionPages,
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
   isTaggedContractSibling,
+  stripeCustomerIdOf,
   subscriptionStatusWouldReduceAccess,
-  subscriptionUpdateWouldReduceAccess,
+  subscriptionUpdateMustReadContractCustomer,
 } from '../lib/contract-billing.ts';
 import {
   alertContractBillingIssue,
@@ -100,21 +102,26 @@ function accountLooksLikeContract(input: {
 }
 
 /**
- * One page is enough: a customer has a handful of subscriptions. Another
- * subscription that carries the contract tag and is `active`, `past_due`,
- * `unpaid`, or `trialing` means this deletion is a leftover trial.
+ * Another subscription that carries the contract tag and is still open,
+ * including `paused` and `incomplete`, means this deletion is a leftover.
+ *
+ * Every page is read. A contract subscription past the first 100 is still
+ * the one to keep.
  */
 async function customerKeepsAnotherContractSubscription(
   customerId: string,
   endedSubscriptionId: string,
 ): Promise<boolean> {
   try {
-    const page = await getStripeClient().subscriptions.list({
-      customer: customerId,
-      status: 'all',
-      limit: 100,
-    });
-    return page.data.some((subscription) =>
+    const subscriptions = await collectSubscriptionPages((startingAfter) =>
+      getStripeClient().subscriptions.list({
+        customer: customerId,
+        status: 'all',
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    return subscriptions.some((subscription) =>
       isTaggedContractSibling(subscription, endedSubscriptionId),
     );
   } catch (error) {
@@ -237,6 +244,8 @@ async function handleContractInvoice(
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
     readBillingRow: (orgId) =>
       getSubscription(orgId, { projectionExpression: GRACE_STATE_PROJECTION }),
+    findBillingRowByCustomer: findSubscriptionByStripeCustomerId,
+    isResourceMissing: isStripeResourceMissing,
   });
   await then(classified.contract ? classified : undefined);
 }
@@ -387,7 +396,23 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
-  if (!billingRowCouldBeContract(stored) && !subscriptionUpdateWouldReduceAccess(subscription)) {
+  // The subscription id on the event is not enough. A subscription for a
+  // different Stripe customer must not change this row.
+  if (
+    stored?.stripeCustomerId &&
+    stripeCustomerIdOf(subscription.customer) !== stored.stripeCustomerId
+  ) {
+    console.warn('[stripe-webhook] Subscription does not belong to the billing row customer', {
+      orgId,
+      subscriptionId: subscription.id,
+      stripeCustomerId: stored.stripeCustomerId,
+    });
+    return true;
+  }
+  if (
+    !billingRowCouldBeContract(stored) &&
+    !subscriptionUpdateMustReadContractCustomer(subscription)
+  ) {
     return false;
   }
   return (await holdCustomerTaggedSubscriptionUpdate(subscription)).held;

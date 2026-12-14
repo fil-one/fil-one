@@ -459,6 +459,72 @@ describe('usage-reporting-worker', () => {
     warn.mockRestore();
   });
 
+  it('does not meter the first of two metered items when no price is configured', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            meteredItem(1_700_000_000, periodEnd),
+            {
+              price: {
+                id: 'price_other',
+                recurring: { usage_type: 'metered', meter: 'mtr_other' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'ambiguous_metered_price' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a leftover when the tagged contract subscription is on the next page', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ metadata: {}, status: 'active' }),
+    );
+    mockCustomersRetrieve.mockResolvedValue({
+      id: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+    });
+    mockSubscriptionsList
+      .mockResolvedValueOnce({
+        data: [{ id: 'sub_old', status: 'canceled', metadata: {} }],
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        data: [
+          { id: 'sub_contract', status: 'incomplete', metadata: { billing_mode: 'contract' } },
+        ],
+        has_more: false,
+      });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockSubscriptionsList).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ starting_after: 'sub_old' }),
+    );
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'tagged_contract_sibling' }),
+    );
+    warn.mockRestore();
+  });
+
   it('alerts and does not meter when the configured price is not on the subscription', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     Resource.StripePriceId.value = 'price_missing';

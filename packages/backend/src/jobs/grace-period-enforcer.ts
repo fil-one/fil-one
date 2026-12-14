@@ -7,6 +7,8 @@ import {
   syncTenantStatusInProvisionedNetworks,
 } from '../lib/region-helpers.ts';
 import { getStripeClient, isStripeResourceMissing } from '../lib/stripe-client.ts';
+import { stripeCustomerIdOf } from '../lib/contract-billing.ts';
+import { keepAccountWhenSubscriptionMissing } from './contract-account-guard.ts';
 import { contractSubscriptionMustNotBeCanceled } from './contract-stripe-events.ts';
 import {
   getSubscription,
@@ -22,6 +24,8 @@ interface Candidate {
   userId?: string;
   orgId: string;
   subscriptionId?: string;
+  /** The customer the billing row names. Absent when the row has not stored one. */
+  stripeCustomerId?: string;
   subscriptionStatus: string;
   gracePeriodEndsAt?: string;
   action: Action;
@@ -131,11 +135,14 @@ async function scanGracePeriodCandidates(nowMs: number): Promise<Candidate[]> {
       // A manual row, including a contract, is never auto-canceled and never
       // write-locked. The scan filter already leaves these statuses out.
       if (subscriptionStatus === SubscriptionStatus.Manual) return undefined;
+      const stripeCustomerId =
+        typeof record.stripeCustomerId === 'string' ? record.stripeCustomerId : undefined;
       if (subscriptionStatus === SubscriptionStatus.Trialing) {
         const trialEndsAt = record.trialEndsAt as string | undefined;
         if (!trialEndsAt || new Date(trialEndsAt).getTime() >= nowMs) return undefined;
         return {
           ...owner,
+          stripeCustomerId,
           subscriptionStatus,
           gracePeriodEndsAt: new Date(
             new Date(trialEndsAt).getTime() + TRIAL_GRACE_DAYS * 24 * 60 * 60 * 1000,
@@ -146,6 +153,7 @@ async function scanGracePeriodCandidates(nowMs: number): Promise<Candidate[]> {
       const gracePeriodEndsAt = record.gracePeriodEndsAt as string | undefined;
       return {
         ...owner,
+        stripeCustomerId,
         subscriptionStatus,
         gracePeriodEndsAt,
         // Grace period expired → cancel + DISABLE. Still active → ensure WRITE_LOCKED.
@@ -169,9 +177,23 @@ async function cancelSubscriptionAndDisableTenant(
   candidate: Candidate,
   now: Date,
 ): Promise<CandidateOutcome> {
-  const subscription = candidate.subscriptionId
-    ? await retrieveIfExists(candidate.subscriptionId)
-    : undefined;
+  const subscription = subscriptionForThisAccount(
+    candidate.subscriptionId ? await retrieveIfExists(candidate.subscriptionId) : undefined,
+    candidate,
+  );
+
+  // The id on the row is gone, or it names another customer's subscription.
+  // A manual row and a contract customer stay. A self-serve grace period
+  // whose own subscription is gone still ends.
+  if (
+    !subscription &&
+    (await keepAccountWhenSubscriptionMissing({
+      orgId: candidate.orgId,
+      stripeCustomerId: candidate.stripeCustomerId,
+    }))
+  ) {
+    return 'skipped';
+  }
 
   // A contract, an invoiced subscription, or a manual row stays,
   // even when this row is still grace_period. Canceling it here would end the
@@ -251,11 +273,27 @@ function skipLiveSubscription(
   return 'skipped';
 }
 
-async function expiredTrialNamesContract(candidate: Candidate): Promise<boolean> {
-  if (!candidate.subscriptionId) return false;
-  const subscription = await retrieveIfExists(candidate.subscriptionId);
-  if (!subscription) return false;
-  return contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId);
+/**
+ * The subscription this billing row may cancel or follow.
+ *
+ * A subscription whose customer is not the one on the row is left alone.
+ * The caller then treats the row as having no subscription of its own.
+ */
+function subscriptionForThisAccount(
+  subscription: Stripe.Subscription | undefined,
+  candidate: Candidate,
+): Stripe.Subscription | undefined {
+  if (!subscription || !candidate.stripeCustomerId) return subscription;
+  if (stripeCustomerIdOf(subscription.customer) === candidate.stripeCustomerId) return subscription;
+  console.warn(
+    '[grace-period-enforcer] Not acting on a subscription that belongs to another customer',
+    {
+      orgId: candidate.orgId,
+      subscriptionId: subscription.id,
+      stripeCustomerId: candidate.stripeCustomerId,
+    },
+  );
+  return undefined;
 }
 
 async function retrieveIfExists(subscriptionId: string): Promise<Stripe.Subscription | undefined> {
@@ -272,8 +310,27 @@ async function retrieveIfExists(subscriptionId: string): Promise<Stripe.Subscrip
 // row is still trialing: a card added since the scan has ended the trial.
 async function startTrialGrace(candidate: Candidate, now: Date): Promise<CandidateOutcome> {
   // An expired trial row can still name a contract subscription. Moving it
-  // into grace would let a later run cancel that subscription.
-  if (await expiredTrialNamesContract(candidate)) return 'skipped';
+  // into grace would let a later run cancel that subscription. A missing
+  // subscription is the same when the row is manual or the customer is tagged.
+  const subscription = subscriptionForThisAccount(
+    candidate.subscriptionId ? await retrieveIfExists(candidate.subscriptionId) : undefined,
+    candidate,
+  );
+  if (
+    subscription &&
+    (await contractSubscriptionMustNotBeCanceled(subscription, candidate.orgId))
+  ) {
+    return 'skipped';
+  }
+  if (
+    !subscription &&
+    (await keepAccountWhenSubscriptionMissing({
+      orgId: candidate.orgId,
+      stripeCustomerId: candidate.stripeCustomerId,
+    }))
+  ) {
+    return 'skipped';
+  }
   try {
     await updateSubscriptionByUser(candidate, {
       UpdateExpression:

@@ -794,6 +794,80 @@ describe('grace-period-enforcer', () => {
       expect(order).toStrictEqual(['disable', 'write']);
     });
 
+    it('does not disable a manual account when Stripe no longer has the subscription', async () => {
+      mockSubscriptionsRetrieve.mockRejectedValue(
+        Object.assign(new Error('No such subscription'), { code: 'resource_missing' }),
+      );
+      ddbMock.on(GetItemCommand).resolves({
+        Item: buildBillingItem({ subscriptionStatus: SubscriptionStatus.Manual }),
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+      expect(canceledUpdates()).toHaveLength(0);
+    });
+
+    it('does not disable an unconverted contract when Stripe no longer has the subscription', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      mockSubscriptionsRetrieve.mockRejectedValue(
+        Object.assign(new Error('No such subscription'), { code: 'resource_missing' }),
+      );
+      ddbMock.on(ScanCommand).resolves({
+        Items: [
+          buildBillingItem({
+            subscriptionId: 'sub_any',
+            stripeCustomerId: 'cus_contract',
+            subscriptionStatus: SubscriptionStatus.GracePeriod,
+            gracePeriodEndsAt: pastDate(1),
+          }),
+        ],
+      });
+      mockCustomersRetrieve.mockResolvedValue({
+        id: 'cus_contract',
+        deleted: false,
+        metadata: { billing_mode: 'contract' },
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+      expect(aurora.updateTenantStatus).not.toHaveBeenCalled();
+      expect(canceledUpdates()).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'cancel_skipped',
+          customerId: 'cus_contract',
+          orgId: MOCK_ORG_ID,
+        }),
+      );
+      warn.mockRestore();
+    });
+
+    it('does not cancel a subscription that belongs to another customer', async () => {
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_any',
+        status: 'past_due',
+        customer: 'cus_other',
+      });
+      ddbMock.on(ScanCommand).resolves({
+        Items: [
+          buildBillingItem({
+            subscriptionId: 'sub_any',
+            stripeCustomerId: 'cus_row',
+            subscriptionStatus: SubscriptionStatus.GracePeriod,
+            gracePeriodEndsAt: pastDate(1),
+          }),
+        ],
+      });
+
+      await handler();
+
+      expect(mockSubscriptionsCancel).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['active', null],
       ['trialing with a trial that outlasts the grace period', futureDate(3)],

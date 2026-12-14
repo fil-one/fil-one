@@ -113,8 +113,13 @@ export const BILLING_IDENTITY_PROJECTION = 'stripeCustomerId, subscriptionId';
 export const GRACE_STATE_PROJECTION =
   'subscriptionStatus, billingMode, subscriptionId, canceledAt, gracePeriodEndsAt, trialEndsAt';
 
-/** The attributes that say whether a manual row is a contract. */
-export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode';
+/**
+ * Whether a manual row is a contract, and which Stripe customer the row names.
+ *
+ * The customer id is how a subscription update refuses a subscription that
+ * belongs to someone else. A row with no customer id cannot answer that.
+ */
+export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode, stripeCustomerId';
 
 /**
  * The billing row whose `stripeCustomerId` is this customer, if there is one.

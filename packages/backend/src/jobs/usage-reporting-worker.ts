@@ -9,7 +9,7 @@ import {
   type TenantStatus,
   type TrialCapOverrides,
 } from '@filone/shared';
-import { decideContractMeter } from '../lib/contract-billing.ts';
+import { collectSubscriptionPages, decideContractMeter } from '../lib/contract-billing.ts';
 import {
   alertContractBillingIssue,
   ContractBillingAlertKind,
@@ -447,14 +447,15 @@ async function resolveContractPeriodStart(input: {
     nowMs: Date.now(),
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
     retrieveCustomer: (id) => stripe.customers.retrieve(id),
-    listCustomerSubscriptions: async (customerId) => {
-      const page = await stripe.subscriptions.list({
-        customer: customerId,
-        status: 'all',
-        limit: 100,
-      });
-      return page.data;
-    },
+    listCustomerSubscriptions: (customerId) =>
+      collectSubscriptionPages((startingAfter) =>
+        stripe.subscriptions.list({
+          customer: customerId,
+          status: 'all',
+          limit: 100,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        }),
+      ),
     isResourceMissing: isStripeResourceMissing,
   });
   if (!decision.ok) {
