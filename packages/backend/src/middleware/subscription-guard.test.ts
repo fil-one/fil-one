@@ -190,6 +190,25 @@ describe('subscriptionGuardMiddleware', () => {
     expect(result).toBeUndefined();
   });
 
+  it('allows write access when a manual row is marked as a contract', async () => {
+    ddbMock.on(GetItemCommand).resolves(
+      billingItem({
+        pk: `ORG#${ORG_ID}`,
+        sk: 'SUBSCRIPTION',
+        orgId: ORG_ID,
+        subscriptionStatus: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+      }),
+    );
+
+    const { before } = subscriptionGuardMiddleware(AccessLevel.Write);
+    const result = await before(
+      buildMiddyRequest(buildEvent({ userInfo: { userId: USER_ID, orgId: ORG_ID } })),
+    );
+
+    expect(result).toBeUndefined();
+  });
+
   it('allows write access when the org is billed manually', async () => {
     ddbMock.on(GetItemCommand).resolves(
       billingItem({

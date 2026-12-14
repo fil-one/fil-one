@@ -1,9 +1,8 @@
 // The billing-row write that moves an org onto manual billing, or back off it,
 // decided from the row the script read. The runner is ../set-manual-billing.ts.
 
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
-import { PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
-import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
+import { ConditionalCheckFailedException, type AttributeValue } from '@aws-sdk/client-dynamodb';
+import { BillingMode, PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
 
 export type ManualBillingMode = 'set' | 'revert';
 
@@ -15,6 +14,12 @@ export interface ManualBillingPlan {
   };
   /** What the operator has to do by hand after the write. */
   warnings: string[];
+  /**
+   * After the row write, set every provisioned tenant active. A contract
+   * conversion does this: the row no longer asks a job to lock the account,
+   * and a lock left from grace or a trial would keep the customer out.
+   */
+  unlockTenants: boolean;
 }
 
 /** The plan, or why there is none. */
@@ -34,57 +39,50 @@ const LOCKING_STATUSES: ReadonlySet<string> = new Set([
  *
  * Reverting starts the paid grace period a lapsed subscription gets: the
  * enforcer then write-locks the tenants and disables them when it ends, and the
- * customer can pay by card to keep the account in the meantime.
+ * customer can pay by card to keep the account in the meantime. A row marked
+ * `billingMode=contract` is refused, so a contract is never moved into grace.
  */
 export function planManualBilling({
   mode,
   row,
   now,
+  contract = false,
+  subscriptionId,
 }: {
   mode: ManualBillingMode;
-  row: Pick<SubscriptionRecord, 'subscriptionStatus'> | undefined;
+  row: { subscriptionStatus?: SubscriptionStatus; billingMode?: string } | undefined;
   now: Date;
+  /**
+   * Mark the row as a contract. The status stays, or becomes, `manual`, so
+   * the account is still never auto-locked and never auto-canceled. The
+   * contract subscription id is written on the row so usage reporting meters
+   * that subscription.
+   */
+  contract?: boolean;
+  /** The Stripe subscription that carries the contract. Required with `contract`. */
+  subscriptionId?: string;
 }): Result<ManualBillingPlan> {
   if (!row) return { ok: false, refusal: 'The org has no billing row.' };
+  if (mode === 'revert') return planRevert(row, now, contract);
+  if (subscriptionId && !contract) {
+    return { ok: false, refusal: '--subscription-id is only used with --contract.' };
+  }
   const from = row.subscriptionStatus;
   const expected = expectedStatus(from);
 
-  if (mode === 'revert') {
-    if (from !== SubscriptionStatus.Manual) {
-      return {
-        ok: false,
-        refusal: `The org is not billed manually (it is ${from ?? 'without a status'}).`,
-      };
-    }
-    return {
-      ok: true,
-      value: {
-        update: {
-          UpdateExpression:
-            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now',
-          ConditionExpression: expected.condition,
-          ExpressionAttributeValues: {
-            ':to': { S: SubscriptionStatus.GracePeriod },
-            ...expected.values,
-            ':now': { S: now.toISOString() },
-            ':grace': { S: new Date(now.getTime() + PAID_GRACE_DAYS * DAY_MS).toISOString() },
-          },
-        },
-        warnings: [],
-      },
-    };
-  }
+  if (contract) return planContract(from, expected, now, subscriptionId);
 
   if (from === SubscriptionStatus.Manual) {
     return { ok: false, refusal: 'The org is already billed manually.' };
   }
+
   return {
     ok: true,
     value: {
       update: {
         UpdateExpression:
           'SET subscriptionStatus = :to, updatedAt = :now ' +
-          'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+          'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt, billingMode',
         ConditionExpression: expected.condition,
         ExpressionAttributeValues: {
           ':to': { S: SubscriptionStatus.Manual },
@@ -99,7 +97,173 @@ export function planManualBilling({
                 'This script does not unlock them.',
             ]
           : [],
+      unlockTenants: false,
     },
+  };
+}
+
+/**
+ * The contract write. Status becomes, or stays, `manual`. The subscription id
+ * replaces a leftover trial id, and grace markers are cleared so a job does
+ * not lock the account again.
+ */
+function planContract(
+  from: SubscriptionStatus | undefined,
+  expected: { condition: string; values: Record<string, AttributeValue> },
+  now: Date,
+  subscriptionId: string | undefined,
+): Result<ManualBillingPlan> {
+  if (!isContractSubscriptionId(subscriptionId)) {
+    return {
+      ok: false,
+      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
+    };
+  }
+  const statusSet = from === SubscriptionStatus.Manual ? '' : 'subscriptionStatus = :to, ';
+  return {
+    ok: true,
+    value: {
+      update: {
+        UpdateExpression:
+          `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ` +
+          'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
+        ConditionExpression: expected.condition,
+        ExpressionAttributeValues: {
+          ...(from === SubscriptionStatus.Manual
+            ? {}
+            : { ':to': { S: SubscriptionStatus.Manual } }),
+          ':billingMode': { S: BillingMode.Contract },
+          ':subscriptionId': { S: subscriptionId },
+          ...expected.values,
+          ':now': { S: now.toISOString() },
+        },
+      },
+      warnings: [],
+      unlockTenants: true,
+    },
+  };
+}
+
+/** Stripe subscription ids. Anything else is not the contract subscription to meter. */
+function isContractSubscriptionId(id: string | undefined): id is string {
+  return typeof id === 'string' && /^sub_[A-Za-z0-9]+$/.test(id);
+}
+
+/**
+ * Apply a plan. A dry run writes nothing. A contract conversion unlocks
+ * tenants only after the row write, so a refused write leaves the lock as it was.
+ */
+/**
+ * What to print when `--execute` throws.
+ *
+ * A failure before the billing write is the old refusal: nothing was written.
+ * Any failure after that write, including a conditional check or an AWS error
+ * while unlocking, says the row was written, that tenants may still be locked,
+ * and the exact command that finishes the unlock.
+ */
+export function manualBillingExecuteFailure(
+  err: unknown,
+  input: { stage: string; orgId: string; rowWritten: boolean; mode: ManualBillingMode },
+): string[] | undefined {
+  if (input.rowWritten) {
+    const detail =
+      err instanceof Error && err.message !== '' ? err.message : 'Tenant unlock failed.';
+    return [detail, billingRowWrittenMessage(input.stage, input.orgId)];
+  }
+  if (!(err instanceof ConditionalCheckFailedException)) return undefined;
+  return [
+    input.mode === 'revert'
+      ? 'Refused: the billing row changed since it was read. A contract mark may have been added, or account teardown may have scrubbed it. Nothing was written.'
+      : 'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.',
+  ];
+}
+
+function billingRowWrittenMessage(stage: string, orgId: string): string {
+  return (
+    'The billing row was updated. Tenants may still be locked. ' +
+    `Re-run ./bin/unlock-tenants.ts --stage ${stage} --org-id ${orgId} --execute.`
+  );
+}
+
+export async function runManualBillingUpdate({
+  execute,
+  plan,
+  write,
+  unlockTenants,
+}: {
+  execute: boolean;
+  plan: ManualBillingPlan;
+  write: () => Promise<void>;
+  unlockTenants: () => Promise<void>;
+}): Promise<void> {
+  if (!execute) return;
+  await write();
+  if (plan.unlockTenants) await unlockTenants();
+}
+
+function planRevert(
+  row: { subscriptionStatus?: SubscriptionStatus; billingMode?: string },
+  now: Date,
+  contract: boolean,
+): Result<ManualBillingPlan> {
+  if (row.billingMode === BillingMode.Contract) {
+    return {
+      ok: false,
+      refusal:
+        'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
+    };
+  }
+  if (contract) {
+    return { ok: false, refusal: 'Cannot mark a contract while reverting manual billing.' };
+  }
+  const from = row.subscriptionStatus;
+  if (from !== SubscriptionStatus.Manual) {
+    return {
+      ok: false,
+      refusal: `The org is not billed manually (it is ${from ?? 'without a status'}).`,
+    };
+  }
+  const expected = expectedStatus(from);
+  const mark = unchangedContractMark(row.billingMode);
+  return {
+    ok: true,
+    value: {
+      update: {
+        UpdateExpression:
+          'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
+        ConditionExpression: `${expected.condition} AND ${mark.condition}`,
+        ExpressionAttributeValues: {
+          ':to': { S: SubscriptionStatus.GracePeriod },
+          ...expected.values,
+          ...mark.values,
+          ':now': { S: now.toISOString() },
+          ':grace': { S: new Date(now.getTime() + PAID_GRACE_DAYS * DAY_MS).toISOString() },
+        },
+      },
+      warnings: [],
+      unlockTenants: false,
+    },
+  };
+}
+
+/**
+ * The contract mark must still be what this run read.
+ *
+ * A concurrent `--contract` otherwise matches `subscriptionStatus = manual`
+ * and this revert would clear the mark and start grace. No mark on the read
+ * requires the attribute to still be absent. A mark that was read must still
+ * be that value, or already gone.
+ */
+function unchangedContractMark(billingMode: string | undefined): {
+  condition: string;
+  values: Record<string, AttributeValue>;
+} {
+  if (!billingMode) {
+    return { condition: 'attribute_not_exists(billingMode)', values: {} };
+  }
+  return {
+    condition: '(attribute_not_exists(billingMode) OR billingMode = :seenBillingMode)',
+    values: { ':seenBillingMode': { S: billingMode } },
   };
 }
 

@@ -21,6 +21,22 @@ import {
   mapStripeStatus,
 } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
+import {
+  isStripeContractBillingMode,
+  subscriptionUpdateWouldReduceAccess,
+} from '../lib/contract-billing.ts';
+import {
+  alertIfContractCancellation,
+  alertIfManualPastDueWriteRefused,
+  finishDeletedCustomerSubscription,
+  handleInvoiceOverdue,
+  handlePaymentFailed,
+  holdCustomerTaggedSubscriptionUpdate,
+  holdUpdateWhenBillingRowCouldBeContract,
+  isDeletedStripeCustomer,
+  keepAccountOnCustomerDeleted,
+  noteUnchangedContractSubscription,
+} from './contract-stripe-events.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
   assertTenantSyncSucceeded,
@@ -122,7 +138,12 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     }
     case 'invoice.payment_failed': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
-      handlePaymentFailed(invoice);
+      await handlePaymentFailed(invoice, stripeEvent.id);
+      return;
+    }
+    case 'invoice.overdue': {
+      const invoice = stripeEvent.data.object as Stripe.Invoice;
+      await handleInvoiceOverdue(invoice);
       return;
     }
     case 'invoice.finalized': {
@@ -233,6 +254,8 @@ async function updatePaymentMethod(
 async function handleCustomerDeleted(customer: Stripe.Customer): Promise<void> {
   // The customer.deleted payload carries the full pre-deletion Customer, including metadata.
   // We do NOT retrieve from Stripe — the customer no longer exists there.
+  // A contract or manual row is an alert, not account teardown.
+  if (await keepAccountOnCustomerDeleted(customer)) return;
   const userId = customer.metadata?.userId;
   if (!userId) {
     console.error('[stripe-webhook] customer.deleted has no metadata.userId; cannot resolve it', {
@@ -268,6 +291,14 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id);
   const customerId = getCustomerIdString(subscription.customer);
 
+  // A contract stays on its manual row. Writing the Stripe status here would
+  // move it to past_due or canceled, and the access guard would lock it.
+  // past_due and unpaid alert instead of writing.
+  if (isStripeContractBillingMode(subscription.metadata)) {
+    await noteUnchangedContractSubscription(subscription);
+    return;
+  }
+
   // The cancellation is customer.subscription.deleted's to write. Writing
   // `canceled` here would drop canceledAt, and that event would then size a
   // paying org's grace period as a trial's.
@@ -295,9 +326,11 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const eventUserId = subscription.metadata?.userId || undefined;
   const eventOrgId = resolveOrgId(subscription.metadata);
 
-  // The subscription already names the org the row is keyed by, so it
-  // addresses the write on its own and the customer lookup is skipped.
+  // The subscription already names the org the row is keyed by. A manual row,
+  // and a self-serve row whose update would reduce access, read the customer
+  // before writing. An active or trialing update with no cancel date does not.
   if (eventUserId && eventOrgId) {
+    if (await holdUpdateWhenBillingRowCouldBeContract(subscription, eventOrgId)) return;
     await updateBillingRecord({
       userId: eventUserId,
       subscription,
@@ -307,12 +340,16 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
     return;
   }
 
-  // Whatever the subscription is missing, the customer may still carry: a
-  // subscription created before the metadata stamped an orgId names none, and
-  // the org is the key the row is written under. Fetch the customer and resolve
-  // against both — writing with no org resolves nothing and throws
-  // MissingOrgIdError, which no retry can fix.
-  const customer = await stripe.customers.retrieve(customerId);
+  // The subscription does not name the org, so the customer has to be read
+  // for the write. An update that would reduce access applies a customer-only
+  // contract tag first, and a failed read retries instead of writing.
+  // Writing with no org resolves nothing and throws MissingOrgIdError, which
+  // no retry can fix.
+  const held = subscriptionUpdateWouldReduceAccess(subscription)
+    ? await holdCustomerTaggedSubscriptionUpdate(subscription)
+    : { held: false as const, customer: undefined };
+  if (held.held) return;
+  const customer = held.customer ?? (await stripe.customers.retrieve(customerId));
   if ('deleted' in customer && customer.deleted) {
     console.warn('[stripe-webhook] Customer deleted, skipping subscription update', {
       customerId,
@@ -353,7 +390,7 @@ async function updateBillingRecord({
     mappedStatus === SubscriptionStatus.Trialing && subscription.trial_end
       ? new Date((subscription.trial_end - TRIAL_GRACE_DAYS * 24 * 60 * 60) * 1000).toISOString()
       : undefined;
-  await updateSubscriptionByUser(
+  const { refused } = await updateSubscriptionByUser(
     { userId, orgId },
     {
       UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${trialEndsAt ? ', trialEndsAt = :trialEndsAt' : ''}${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
@@ -377,6 +414,11 @@ async function updateBillingRecord({
       guardAgainstScrub: { caller: 'subscription.updated' },
     },
   );
+  await alertIfManualPastDueWriteRefused({
+    refused: refused === true,
+    subscription,
+    orgId,
+  });
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -447,38 +489,38 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   const stripe = getStripeClient();
   const customerId = getCustomerIdString(subscription.customer);
   const customer = await stripe.customers.retrieve(customerId);
-  if ('deleted' in customer && customer.deleted) {
-    // The customer is gone (deleted before/with this cancellation), so there
-    // is no grace period to grant — close out the record the same way
-    // customer.deleted does. This is the fallback when the customer.deleted
-    // event itself was never delivered (e.g. the endpoint was not subscribed
-    // to it at the time).
-    const userId = subscription.metadata?.userId;
-    if (!userId) {
-      console.error(
-        '[stripe-webhook] subscription.deleted for a deleted customer has no metadata.userId',
-        { customerId, subscriptionId: subscription.id },
-      );
-      return;
-    }
-    // A deleted customer carries no metadata, so the subscription's is the only
-    // one there is.
-    await startDeletionFromStripe({
-      userId,
-      customerId,
-      orgId: subscription.metadata?.orgId,
-      caller: 'subscription.deleted',
-    });
-    emitDunningEscalation({ stage: 'canceled', reason: 'customer_deleted', attemptCount: 0 });
+  // The customer is gone, so there is no grace period to grant. A contract is
+  // alerted and left in place. Anything else is torn down the way
+  // customer.deleted does, which covers the case where that event was never
+  // delivered.
+  if (isDeletedStripeCustomer(customer)) {
+    await finishDeletedCustomerSubscription(subscription, customerId);
     return;
   }
 
   const userId = customer.metadata?.userId;
-  if (!userId) return;
+  if (!userId) {
+    await alertIfContractCancellation({
+      subscription,
+      customer,
+      customerId,
+      orgId: resolveOrgId(subscription.metadata, customer.metadata),
+    });
+    return;
+  }
 
   // Resolved once: the same org id keys the write below and the tenant
-  // write-lock after it.
+  // write-lock after it. Read before the superseded check so a contract tag
+  // on this subscription still alerts when the row names another id.
   const orgId = resolveOrgId(subscription.metadata, customer.metadata);
+  const stored = orgId
+    ? await getSubscription(orgId, {
+        projectionExpression: GRACE_STATE_PROJECTION,
+        consistentRead: true,
+      })
+    : undefined;
+  if (await alertIfContractCancellation({ subscription, customer, customerId, orgId, stored }))
+    return;
   if (
     await subscriptionSuperseded({
       source: 'customer.subscription.deleted',
@@ -489,15 +531,6 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   ) {
     return;
   }
-
-  // Consistent: an upgrade written a moment earlier has to be what this sees,
-  // or a paying org reads as `trialing`.
-  const stored = orgId
-    ? await getSubscription(orgId, {
-        projectionExpression: GRACE_STATE_PROJECTION,
-        consistentRead: true,
-      })
-    : undefined;
   if (stored?.subscriptionStatus === SubscriptionStatus.Manual) {
     console.warn('[stripe-webhook] Skipping a cancellation for an org billed manually', {
       userId,
@@ -574,14 +607,4 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
 function handlePaymentSucceeded(invoice: Stripe.Invoice): void {
   if (!invoice.customer) return;
   emitInvoicePaid();
-}
-
-function handlePaymentFailed(invoice: Stripe.Invoice): void {
-  if (!invoice.customer) return;
-  const attemptCount = invoice.attempt_count ?? 0;
-  emitDunningEscalation({
-    stage: attemptCount <= 1 ? 'entered' : 'retry',
-    reason: invoice.last_finalization_error?.code ?? 'unknown',
-    attemptCount: attemptCount,
-  });
 }
