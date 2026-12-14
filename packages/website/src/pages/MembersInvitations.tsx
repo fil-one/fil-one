@@ -329,13 +329,15 @@ export function MembersInvitations({
                 description={`The invitation to ${undelivered.invite.email} exists, but delivery failed.`}
                 action={
                   <Button
+                    loading={create.isPending}
+                    loadingLabel="Sending invitation"
                     type="button"
                     variant="ghost"
                     size="sm"
                     disabled={create.isPending}
                     onClick={() => create.mutate(undelivered.invite!)}
                   >
-                    {create.isPending ? 'Sending...' : 'Send again'}
+                    Send again
                   </Button>
                 }
               />

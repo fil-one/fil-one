@@ -52,8 +52,33 @@
 
     /* Filled variants darken on hover and press rather than lighten: the
        lighter shades drop white text below WCAG AA (4.5:1). */
+    /* Depth (DESIGN.md §9): filled variants sit slightly raised and press in.
+       The shadows draw no outline, so every focus ring below is unchanged. */
+    &.button--primary,
+    &.button--destructive,
+    &.button--warning {
+      /* The border's colour lies over the background, so these tints lighten
+         and darken the button's own edge rather than drawing a new line. The
+         sides take the bottom's tint so the corners blend into it. */
+      border-color: var(--control-edge-bottom);
+      border-top-color: var(--control-edge-top);
+      box-shadow: var(--control-shadow-filled);
+
+      &:not(:disabled):active {
+        border-color: var(--control-edge-pressed);
+        box-shadow: var(--control-shadow-filled-pressed);
+      }
+
+      &:disabled:not(.button--loading) {
+        border-color: transparent;
+        box-shadow: none;
+      }
+    }
+
     &.button--primary {
-      @apply border border-transparent bg-brand-600 text-white;
+      @apply border bg-brand-600 text-white;
+      background-image: var(--control-sheen);
+      background-origin: border-box;
 
       &:not(:disabled) {
         &:hover {
@@ -66,16 +91,18 @@
 
         &:active {
           @apply bg-brand-800;
+          background-image: none;
         }
       }
 
       &:disabled:not(.button--loading) {
         @apply bg-zinc-300 text-zinc-500;
+        background-image: none;
       }
     }
 
     &.button--destructive {
-      @apply border border-transparent bg-red-600 text-white;
+      @apply border bg-red-600 text-white;
 
       &:not(:disabled) {
         &:hover {
@@ -97,7 +124,7 @@
     }
 
     &.button--warning {
-      @apply bg-amber-700 text-white;
+      @apply border bg-amber-700 text-white;
 
       &:not(:disabled) {
         &:hover {
@@ -120,6 +147,7 @@
 
     &.button--ghost {
       @apply border border-zinc-200 bg-white text-zinc-700;
+      box-shadow: var(--control-shadow-raised);
 
       &:focus-visible {
         @apply outline-2 outline-offset-0 outline-brand-600;
@@ -133,11 +161,13 @@
 
         &:active {
           @apply bg-zinc-100;
+          box-shadow: var(--control-shadow-raised-pressed);
         }
       }
 
       &:disabled:not(.button--loading) {
         @apply text-zinc-400;
+        box-shadow: none;
       }
     }
 
@@ -158,8 +188,10 @@
           }
         }
 
+        /* Flat at rest and on hover; only the press shows depth. */
         &:active {
           @apply bg-zinc-200;
+          box-shadow: var(--control-shadow-raised-pressed);
         }
       }
 
@@ -176,15 +208,34 @@
 
 @layer components {
   .split-button {
-    @apply inline-flex items-stretch rounded-md font-medium;
+    @apply inline-flex items-stretch rounded-md font-medium whitespace-nowrap;
 
     &.split-button--primary {
-      @apply bg-brand-600 text-white;
+      @apply relative bg-brand-600 text-white;
+      background-image: var(--control-sheen);
+      box-shadow: var(--control-shadow-filled);
+
+      /* The edge Button's filled variants draw with their border, drawn here
+         over both halves instead: a border on the wrapper would sit under the
+         halves' hover colour and widen the control by 2px. */
+      &::after {
+        @apply pointer-events-none absolute inset-0 rounded-md border;
+        content: '';
+        border-color: var(--control-edge-bottom);
+        border-top-color: var(--control-edge-top);
+      }
+
+      & .split-button__main:not(:disabled):active,
+      & .split-button__caret:not(:disabled):active {
+        background-image: none;
+        box-shadow: var(--control-shadow-filled-pressed);
+      }
 
       /* Darkens like Button's primary: brand-500 fails AA with white text. */
       & .split-button__main:not(:disabled):hover,
       & .split-button__caret:not(:disabled):hover {
         @apply bg-brand-700;
+        background-image: var(--control-sheen);
       }
 
       & .split-button__main:not(:disabled):focus-visible,
@@ -204,6 +255,7 @@
 
     &.split-button--ghost {
       @apply border border-zinc-200 bg-white text-zinc-700;
+      box-shadow: var(--control-shadow-raised);
 
       & .split-button__main:not(:disabled):hover,
       & .split-button__caret:not(:disabled):hover {
@@ -220,6 +272,7 @@
       & .split-button__main:not(:disabled):active,
       & .split-button__caret:not(:disabled):active {
         @apply bg-zinc-100;
+        box-shadow: var(--control-shadow-raised-pressed);
       }
 
       & .split-button__divider {
@@ -228,8 +281,15 @@
     }
 
     &.split-button--disabled {
+      box-shadow: none;
+
       &.split-button--primary {
         @apply bg-zinc-300 text-zinc-500;
+        background-image: none;
+
+        &::after {
+          @apply hidden;
+        }
       }
 
       &.split-button--ghost {
@@ -294,12 +354,17 @@
 }
 
 @layer components {
+  /* Sized like BucketActionMenu, the console's canonical dropdown (DESIGN.md §7). */
   .split-button__menu {
-    @apply z-[9999] min-w-[160px] overflow-hidden rounded-md border border-zinc-200 bg-white py-1 shadow-md [--anchor-gap:4px];
+    @apply z-[9999] min-w-36 overflow-hidden rounded-lg border border-zinc-200 bg-white py-1 shadow-md [--anchor-gap:4px];
   }
 
   .split-button__item {
-    @apply flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-sm text-zinc-700 transition-colors;
+    @apply flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150;
+
+    & svg {
+      @apply text-zinc-400;
+    }
 
     &:hover,
     &[data-focus] {
