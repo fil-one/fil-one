@@ -22,6 +22,7 @@ import { AuditKeys, commitAudited } from './audit.ts';
 import { getDynamoClient } from './ddb-client.ts';
 import { collectPages } from './ddb-paging.ts';
 import { RAGKeys } from './dynamo-records.ts';
+import { TRIAL_CHANGE_SK_PREFIX } from './extend-trial-rows.ts';
 import { cancelledLabels } from './membership-changes.ts';
 import { OrgKeys } from './org-membership.ts';
 import { isGuardRejection, orgNotDeletingCheck } from './org-profile.ts';
@@ -53,8 +54,9 @@ type Item = Record<string, AttributeValue>;
  * that no longer exists, and leaving a membership behind would leave the member
  * able to act in it. They go last, after every step that reads a member has run.
  *
- * The audit partition is destroyed too, which is the one place this file removes
- * a row it could have emptied instead. See {@link destroyAuditPartition}.
+ * The audit partition and the trial-change history are destroyed too. Both hold
+ * personal data in the row body, so emptying them would rewrite stored history.
+ * See {@link destroyAuditPartition} and {@link destroyTrialChangeRows}.
  */
 export async function scrubOrgRecords(orgId: string, members: DeletionMember[]): Promise<void> {
   const orgRows = await readOrgPartition(orgId);
@@ -169,6 +171,12 @@ async function purgeRagBucket(
   await vectorStore.dropIndex(orgId, region, bucketName);
 }
 
+/** Stamps the subscription row, then removes the trial-change history. */
+async function scrubBilling(orgId: string): Promise<void> {
+  await scrubSubscriptionRow(SubscriptionKeys.orgPk(orgId));
+  await destroyTrialChangeRows(orgId);
+}
+
 /**
  * The card fields are the only personal data on the row. `canceled` is written
  * here rather than left to the cancellation webhook, so the row and Stripe cannot
@@ -180,10 +188,6 @@ async function purgeRagBucket(
  *
  * `stripeCustomerId` and `subscriptionId` are system identifiers and stay.
  */
-async function scrubBilling(orgId: string): Promise<void> {
-  await scrubSubscriptionRow(SubscriptionKeys.orgPk(orgId));
-}
-
 async function scrubSubscriptionRow(pk: string): Promise<void> {
   await scrubRow({
     tableName: Resource.BillingTable.name,
@@ -194,6 +198,44 @@ async function scrubSubscriptionRow(pk: string): Promise<void> {
       'paymentMethodExpMonth, paymentMethodExpYear, gracePeriodEndsAt',
     values: { ':canceled': SubscriptionStatus.Canceled },
   });
+}
+
+/**
+ * Every trial-change history row for the org, destroyed rather than emptied.
+ *
+ * The row stores the actor's email and the reason they gave, in the body, so
+ * emptying it would mean rewriting stored history — the same reason the audit
+ * partition is destroyed. The subscription row stays: it is the billing fence.
+ * `USAGE_REPORT#` stays: a financial record with no personal data, on its own TTL.
+ *
+ * The query names the sort-key prefix and is paged, so a long history is removed
+ * in full. A row of any other shape is skipped, even if a page contains one.
+ * DeleteItem carries no condition: a missing row is success, and a re-driven
+ * pass deletes whatever the previous one left.
+ */
+async function destroyTrialChangeRows(orgId: string): Promise<void> {
+  const tableName = Resource.BillingTable.name;
+  const rows = await collectPages((cursor) =>
+    getDynamoClient().send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+        ExpressionAttributeValues: marshall({
+          ':pk': SubscriptionKeys.orgPk(orgId),
+          ':prefix': TRIAL_CHANGE_SK_PREFIX,
+        }),
+        ConsistentRead: true,
+        ProjectionExpression: 'pk, sk',
+        ...(cursor ? { ExclusiveStartKey: cursor } : {}),
+      }),
+    ),
+  );
+
+  for (const row of rows) {
+    const sk = row.sk?.S;
+    if (!sk?.startsWith(TRIAL_CHANGE_SK_PREFIX)) continue;
+    await deleteRow(tableName, { pk: SubscriptionKeys.orgPk(orgId), sk });
+  }
 }
 
 /**
