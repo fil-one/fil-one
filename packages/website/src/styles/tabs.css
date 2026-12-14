@@ -8,9 +8,12 @@
   }
 
   .tab-item {
-    @apply relative -mb-px cursor-pointer border-b-2 border-transparent px-4 py-2.5 text-sm font-medium text-zinc-500 transition-colors hover:text-zinc-700;
+    @apply relative -mb-px cursor-pointer border-b-2 border-transparent px-4 py-2.5 outline-none text-sm font-medium text-zinc-500 transition-colors hover:text-zinc-700;
 
-    &:focus-visible {
+    /* Headless UI keyboard focus. Not :focus-visible: Headless UI focuses a
+       tab in code when it is clicked, which browsers then treat as needing a
+       visible ring, so a tapped tab would keep a box around it. */
+    &[data-focus] {
       @apply brand-outline outline-offset-[-2px];
     }
 
