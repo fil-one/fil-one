@@ -158,11 +158,11 @@ describe('billingPeriodRange', () => {
     expect(
       billingPeriodRange(
         subscription({
-          currentPeriodStart: daysFromNow(-11),
-          currentPeriodEnd: daysFromNow(20),
+          currentPeriodStart: '2026-03-15T12:00:00Z',
+          currentPeriodEnd: '2026-04-14T12:00:00Z',
         }),
       ),
-    ).toMatch(/^\w{3} \d+ – \w{3} \d+, \d{4}$/);
+    ).toMatch(/^\w{3} \d+ – \w{3} \d+, 2026$/);
   });
 
   it('keeps both years when the period crosses one', () => {
