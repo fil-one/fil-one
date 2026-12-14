@@ -126,6 +126,8 @@ export function TransferOwnershipDialog({
           Cancel
         </Button>
         <Button
+          loading={pending}
+          loadingLabel="Transferring ownership"
           id="transfer-confirm-button"
           variant="destructive"
           size="md"
@@ -134,7 +136,7 @@ export function TransferOwnershipDialog({
           // transfer revokes must not be confirmable before it has.
           disabled={pending || !confirmed || previewLoading}
         >
-          {pending ? 'Transferring...' : 'Transfer ownership'}
+          Transfer ownership
         </Button>
       </ModalFooter>
     </Modal>

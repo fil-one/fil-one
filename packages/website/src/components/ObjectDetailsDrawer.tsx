@@ -121,9 +121,9 @@ export function ObjectDetailsDrawer(props: ObjectDetailsDrawerProps) {
         <div className="fixed inset-y-0 right-0 flex w-full sm:w-120">
           <TransitionChild
             as={Fragment}
-            enter="transition-transform duration-200 ease-out"
+            enter="transition-transform duration-200 ease-out motion-reduce:duration-0"
             enterFrom="translate-x-full"
-            leave="transition-transform duration-200 ease-in"
+            leave="transition-transform duration-200 ease-in motion-reduce:duration-0"
             leaveTo="translate-x-full"
           >
             <DialogPanel
@@ -394,7 +394,6 @@ function DrawerHeader({
           icon={XIcon}
           data-testid="object-details-drawer-close"
           aria-label="Close"
-          className="focus-visible:brand-outline"
           onClick={onClose}
         />
       </div>
@@ -452,7 +451,7 @@ function ObjectDrawerActions({
           data-testid="object-details-drawer-delete"
           aria-label={deleteLabel}
           tooltip={deleteLabel}
-          className="hover:bg-red-50 hover:text-red-600 focus-visible:brand-outline"
+          className="hover:bg-red-50 hover:text-red-600"
           onClick={onDelete}
         />
       )}
@@ -461,7 +460,6 @@ function ObjectDrawerActions({
         data-testid="object-details-drawer-copy-link"
         aria-label="Copy console link"
         tooltip="Copy console link"
-        className="focus-visible:brand-outline"
         onClick={() => void copyConsoleLink()}
       />
       <div className="ml-auto flex items-center gap-2">

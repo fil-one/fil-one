@@ -276,22 +276,22 @@ function AuditDetails({ event }: { event: AuditEvent }) {
 
   return (
     <>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
         <div className="contents">
           <dt className="text-zinc-500">Subject</dt>
           {/* An id (`kind:id`), set like the correlation id below it. */}
-          <dd className="font-mono text-zinc-900">{event.subject}</dd>
+          <dd className="font-mono break-all text-zinc-900">{event.subject}</dd>
         </div>
         {fields.map(([field, value]) => (
           <div key={field} className="contents">
             <dt className="text-zinc-500">{humanizeField(field)}</dt>
-            <dd className="text-zinc-900">{formatDetailValue(value)}</dd>
+            <dd className="break-words text-zinc-900">{formatDetailValue(value)}</dd>
           </div>
         ))}
         {event.correlationId && (
           <div className="contents">
             <dt className="text-zinc-500">Correlation</dt>
-            <dd className="font-mono text-zinc-900">{event.correlationId}</dd>
+            <dd className="font-mono break-all text-zinc-900">{event.correlationId}</dd>
           </div>
         )}
       </dl>

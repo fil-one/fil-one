@@ -144,12 +144,24 @@ export function DeleteAccountModal({ open, onClose, orgName, onDeleted }: Delete
           Cancel
         </Button>
         {step === 'warn' ? (
-          <Button variant="destructive" onClick={() => void sendCode()} disabled={busy}>
-            {busy ? 'Sending code...' : 'Send verification code'}
+          <Button
+            loading={busy}
+            loadingLabel="Sending verification code"
+            variant="destructive"
+            onClick={() => void sendCode()}
+            disabled={busy}
+          >
+            Send verification code
           </Button>
         ) : (
-          <Button variant="destructive" onClick={() => void confirm()} disabled={!canConfirm}>
-            {busy ? 'Deleting...' : 'Delete organization'}
+          <Button
+            loading={busy}
+            loadingLabel="Deleting organization"
+            variant="destructive"
+            onClick={() => void confirm()}
+            disabled={!canConfirm}
+          >
+            Delete organization
           </Button>
         )}
       </ModalFooter>

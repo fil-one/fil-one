@@ -57,7 +57,7 @@ describe('AccessKeyFormFields — reserved key name', () => {
   it('shows the error when the name starts with the reserved prefix', async () => {
     renderForm((form) => form.setKeyName('filone-console-v2'));
     expect(
-      await screen.findByText('Names starting with "filone-console" are reserved for FilOne.'),
+      await screen.findByText('Names starting with "filone-console" are reserved for Fil One.'),
     ).toBeInTheDocument();
   });
 });

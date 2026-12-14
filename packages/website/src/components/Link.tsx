@@ -36,7 +36,7 @@ export function Link({
     <BaseLink
       href={href}
       className={clsx(
-        'inline-flex items-center gap-1 font-medium',
+        'inline-flex items-center gap-1 rounded-md font-medium transition-colors duration-150 focus-visible:brand-outline',
         variantClasses[variant],
         className,
       )}

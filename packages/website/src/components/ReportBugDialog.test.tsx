@@ -128,9 +128,11 @@ describe('ReportBugDialog', () => {
     fireEvent.change(await screen.findByLabelText('Describe the issue'), {
       target: { value: 'The upload button does nothing' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Send report' }));
+    const send = screen.getByRole('button', { name: 'Send report' });
+    fireEvent.click(send);
 
-    expect(await screen.findByRole('button', { name: 'Sending...' })).toBeDisabled();
+    await waitFor(() => expect(send).toHaveAttribute('aria-busy', 'true'));
+    expect(send).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     fireEvent.keyDown(screen.getByLabelText('Describe the issue'), { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
