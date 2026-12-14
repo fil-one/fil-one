@@ -1011,7 +1011,7 @@ describe('stripe-event-worker handler', () => {
       warn.mockRestore();
     });
 
-    it.each(['active', 'past_due', 'unpaid', 'trialing'] as const)(
+    it.each(['active', 'past_due', 'unpaid', 'trialing', 'paused', 'incomplete'] as const)(
       'does not alert or tear down when a leftover trial ends beside a %s contract subscription',
       async (status) => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1054,6 +1054,50 @@ describe('stripe-event-worker handler', () => {
         warn.mockRestore();
       },
     );
+
+    it('does not tear down a leftover when the contract subscription is on the next page', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          id: 'sub_trial',
+          status: 'canceled',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID },
+        }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      setupStoredGraceState({
+        subscriptionStatus: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+        subscriptionId: 'sub_trial',
+      });
+      mockSubscriptionsList
+        .mockResolvedValueOnce({
+          data: [{ id: 'sub_old', status: 'canceled', metadata: {} }],
+          has_more: true,
+        })
+        .mockResolvedValueOnce({
+          data: [{ id: 'sub_contract', status: 'paused', metadata: { billing_mode: 'contract' } }],
+          has_more: false,
+        });
+
+      await deliver();
+
+      expect(mockSubscriptionsList).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ starting_after: 'sub_old' }),
+      );
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled' }),
+      );
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
 
     it('alerts when the only other tagged subscription is already canceled', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1420,6 +1464,350 @@ describe('stripe-event-worker handler', () => {
         }),
       );
       warn.mockRestore();
+    });
+
+    it('writes active when a tagged contract subscription pays a past_due row that was never converted', async () => {
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'active',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        }),
+      );
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.PastDue,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()[0].ExpressionAttributeValues).toMatchObject({
+        ':status': { S: 'active' },
+        ':subId': { S: MOCK_SUBSCRIPTION_ID },
+      });
+    });
+
+    it.each([
+      ['on the subscription', { billing_mode: 'contract' }],
+      ['only on the customer', {}],
+    ])(
+      'writes active when a past_due row is paid and cancel_at is set with the contract tag %s',
+      async (_where, subscriptionMetadata) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        setupStripeEvent(
+          'customer.subscription.updated',
+          mockSubscription({
+            status: 'active',
+            cancel_at: 1_800_000_000,
+            metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, ...subscriptionMetadata },
+          }),
+        );
+        mockCustomersRetrieve.mockResolvedValue({
+          id: MOCK_CUSTOMER_ID,
+          deleted: false,
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        });
+        ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+          Item: marshall({
+            subscriptionStatus: SubscriptionStatus.PastDue,
+            stripeCustomerId: MOCK_CUSTOMER_ID,
+            subscriptionId: MOCK_SUBSCRIPTION_ID,
+          }),
+        });
+
+        await deliver();
+
+        expect(updateInputs()[0].ExpressionAttributeValues).toMatchObject({
+          ':status': { S: 'active' },
+          ':subId': { S: MOCK_SUBSCRIPTION_ID },
+        });
+        const cancelAlerts = warn.mock.calls.filter(
+          ([message, alert]) =>
+            message === '[contract-billing] alert' &&
+            (alert as { kind?: string }).kind === 'cancel_scheduled',
+        );
+        expect(cancelAlerts).toHaveLength(1);
+        expect(cancelAlerts[0]?.[1]).toMatchObject({
+          kind: 'cancel_scheduled',
+          orgId: MOCK_ORG_ID,
+          customerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          stripeStatus: 'active',
+        });
+        warn.mockRestore();
+      },
+    );
+
+    it('writes active when a self-serve past_due row is paid and cancel_at is set', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'active', cancel_at: 1_800_000_000 }),
+      );
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.PastDue,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()[0].ExpressionAttributeValues).toMatchObject({
+        ':status': { S: 'active' },
+        ':subId': { S: MOCK_SUBSCRIPTION_ID },
+      });
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'cancel_scheduled' }),
+      );
+      warn.mockRestore();
+    });
+
+    it.each([
+      ['on the subscription', { billing_mode: 'contract' }],
+      ['only on the customer', {}],
+    ])(
+      'does not recover a past_due row from a different subscription with the contract tag %s',
+      async (_where, subscriptionMetadata) => {
+        setupStripeEvent(
+          'customer.subscription.updated',
+          mockSubscription({
+            status: 'active',
+            cancel_at: 1_800_000_000,
+            metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, ...subscriptionMetadata },
+          }),
+        );
+        mockCustomersRetrieve.mockResolvedValue({
+          id: MOCK_CUSTOMER_ID,
+          deleted: false,
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        });
+        ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+          Item: marshall({
+            subscriptionStatus: SubscriptionStatus.PastDue,
+            stripeCustomerId: MOCK_CUSTOMER_ID,
+            subscriptionId: 'sub_other',
+          }),
+        });
+
+        await deliver();
+
+        expect(updateInputs()).toStrictEqual([]);
+      },
+    );
+
+    it('alerts and does not repoint a past_due row when a different tagged subscription becomes active', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'active',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        }),
+      );
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.PastDue,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: 'sub_row',
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()).toStrictEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'replacement_subscription',
+          orgId: MOCK_ORG_ID,
+          customerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          storedSubscriptionId: 'sub_row',
+        }),
+      );
+      warn.mockRestore();
+    });
+
+    it('moves a held trial end later so a customer-tagged contract does not expire early', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'trialing', trial_end: stripeTrialEnd }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2026-01-01T00:00:00.000Z',
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()).toMatchObject([
+        {
+          UpdateExpression: 'SET trialEndsAt = :trialEndsAt, updatedAt = :now',
+          ExpressionAttributeValues: {
+            ':trialEndsAt': { S: '2027-01-06T08:51:30.000Z' },
+            ':subId': { S: MOCK_SUBSCRIPTION_ID },
+            ':trialing': { S: SubscriptionStatus.Trialing },
+          },
+          ConditionExpression: expect.stringContaining(
+            'attribute_not_exists(trialEndsAt) OR trialEndsAt < :trialEndsAt',
+          ),
+        },
+      ]);
+    });
+
+    it('does not move a held trial end earlier', async () => {
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'trialing',
+          trial_end: Date.parse('2026-02-01T00:00:00Z') / 1000,
+        }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2027-06-01T00:00:00.000Z',
+        }),
+      });
+
+      await deliver();
+
+      expect(updateInputs()).toStrictEqual([]);
+    });
+
+    it('extends a held trial from the customer org when a tagged subscription names none', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'trialing',
+          trial_end: stripeTrialEnd,
+          metadata: { billing_mode: 'contract' },
+        }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { orgId: MOCK_ORG_ID },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2026-01-01T00:00:00.000Z',
+        }),
+      });
+
+      await deliver();
+
+      expect(mockCustomersRetrieve).toHaveBeenCalledWith(MOCK_CUSTOMER_ID);
+      expect(updateInputs()).toMatchObject([
+        {
+          Key: ORG_KEY,
+          ExpressionAttributeValues: {
+            ':trialEndsAt': { S: '2027-01-06T08:51:30.000Z' },
+          },
+        },
+      ]);
+    });
+
+    it('leaves the held trial date when a concurrent delivery already moved it forward', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'trialing', trial_end: stripeTrialEnd }),
+      );
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Trialing,
+          stripeCustomerId: MOCK_CUSTOMER_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          trialEndsAt: '2026-01-01T00:00:00.000Z',
+        }),
+      });
+      ddbMock
+        .on(UpdateItemCommand)
+        .rejects(new ConditionalCheckFailedException({ message: 'later', $metadata: {} }));
+
+      await expect(deliver()).resolves.toBeUndefined();
+      expect(updateInputs()[0]?.ConditionExpression).toEqual(
+        expect.stringContaining('trialEndsAt < :trialEndsAt'),
+      );
+    });
+
+    it('does not write a trialing update when the customer is a contract and the row is still self-serve', async () => {
+      setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'trialing' }));
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Active }),
+      });
+
+      await deliver();
+
+      expect(mockCustomersRetrieve).toHaveBeenCalledTimes(1);
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    });
+
+    it('writes a trialing update and reads the customer once when the customer is not a contract', async () => {
+      setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'trialing' }));
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Trialing }),
+      });
+
+      await deliver();
+
+      expect(mockCustomersRetrieve).toHaveBeenCalledTimes(1);
+      expect(updateInputs()[0].ExpressionAttributeValues).toMatchObject({
+        ':status': { S: 'trialing' },
+      });
+    });
+
+    it('does not write a subscription that belongs to another customer', async () => {
+      setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'active' }));
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({
+          subscriptionStatus: SubscriptionStatus.Active,
+          stripeCustomerId: 'cus_other',
+        }),
+      });
+
+      await deliver();
+
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(mockCustomersRetrieve).not.toHaveBeenCalled();
     });
 
     it('does not retrieve the customer when a tagged customer’s self-serve row stays active', async () => {
@@ -2389,6 +2777,63 @@ describe('stripe-event-worker handler', () => {
       warn.mockRestore();
     });
 
+    it('does not count a failed card when the contract row is found by customer id', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'invoice.payment_failed',
+        mockInvoice({ attempt_count: 1, last_finalization_error: { code: 'card_declined' } }),
+      );
+      setupCustomerRetrieveWithoutOrg();
+      ddbMock.on(ScanCommand).resolves({
+        Items: [
+          marshall({
+            pk: `ORG#${MOCK_ORG_ID}`,
+            sk: 'SUBSCRIPTION',
+            orgId: MOCK_ORG_ID,
+            userId: MOCK_USER_ID,
+            stripeCustomerId: MOCK_CUSTOMER_ID,
+            subscriptionStatus: SubscriptionStatus.Manual,
+            billingMode: 'contract',
+          }),
+        ],
+      });
+
+      await deliver();
+
+      expect(dunningEmissions()).toHaveLength(0);
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'payment_failed',
+          orgId: MOCK_ORG_ID,
+          customerId: MOCK_CUSTOMER_ID,
+        }),
+      );
+      warn.mockRestore();
+    });
+
+    it('still counts a failed card when only another customer’s subscription is a contract', async () => {
+      setupStripeEvent(
+        'invoice.payment_failed',
+        mockInvoice({
+          attempt_count: 1,
+          last_finalization_error: { code: 'card_declined' },
+          parent: { subscription_details: { subscription: 'sub_other' } },
+        }),
+      );
+      mockSubscriptionsRetrieve.mockResolvedValue({
+        id: 'sub_other',
+        customer: 'cus_other',
+        metadata: { billing_mode: 'contract' },
+      });
+
+      await deliver();
+
+      expect(dunningEmissions()).toMatchObject([
+        { stage: 'entered', reason: 'card_declined', attemptBucket: '1' },
+      ]);
+    });
+
     it('does not count a send_invoice failure as a failed card', async () => {
       setupStripeEvent(
         'invoice.payment_failed',
@@ -2400,7 +2845,7 @@ describe('stripe-event-worker handler', () => {
       expect(dunningEmissions()).toHaveLength(0);
     });
 
-    it('counts a failed card when the lookup fails and does not count the retry again', async () => {
+    it('does not count a card when the lookup fails, and counts once the invoice is known not to be a contract', async () => {
       const claimed = new Set<string>();
       ddbMock.on(PutItemCommand).callsFake((input) => {
         if (input.Item?.sk?.S !== 'CARD_FAILURE_METRIC') return {};
@@ -2421,13 +2866,13 @@ describe('stripe-event-worker handler', () => {
       mockCustomersRetrieve.mockRejectedValueOnce(new Error('stripe down'));
 
       await expect(deliver()).rejects.toThrow('stripe down');
-      expect(dunningEmissions()).toMatchObject([
-        { stage: 'entered', reason: 'card_declined', attemptBucket: '1' },
-      ]);
+      expect(dunningEmissions()).toHaveLength(0);
 
       await deliver();
 
-      expect(dunningEmissions()).toHaveLength(1);
+      expect(dunningEmissions()).toMatchObject([
+        { stage: 'entered', reason: 'card_declined', attemptBucket: '1' },
+      ]);
     });
 
     it('does not count a contract invoice when the customer lookup fails', async () => {

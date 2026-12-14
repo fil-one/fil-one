@@ -23,7 +23,7 @@ import {
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   isStripeContractBillingMode,
-  subscriptionUpdateWouldReduceAccess,
+  subscriptionUpdateMustReadContractCustomer,
 } from '../lib/contract-billing.ts';
 import {
   alertIfContractCancellation,
@@ -37,6 +37,10 @@ import {
   keepAccountOnCustomerDeleted,
   noteUnchangedContractSubscription,
 } from './contract-stripe-events.ts';
+import {
+  alertPastDueReplacementSubscription,
+  unconvertedPastDueCanRecover,
+} from './contract-account-guard.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
   assertTenantSyncSucceeded,
@@ -293,8 +297,16 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
 
   // A contract stays on its manual row. Writing the Stripe status here would
   // move it to past_due or canceled, and the access guard would lock it.
-  // past_due and unpaid alert instead of writing.
-  if (isStripeContractBillingMode(subscription.metadata)) {
+  // past_due and unpaid alert instead of writing. A past_due row that was
+  // never converted is the exception: an active subscription means they paid,
+  // and the row has to leave past_due or the account stays read-only.
+  if (
+    isStripeContractBillingMode(subscription.metadata) &&
+    !(await unconvertedPastDueCanRecover(subscription))
+  ) {
+    // A different active subscription does not recover this row. Sales still
+    // has to hear which two ids are involved.
+    await alertPastDueReplacementSubscription(subscription);
     await noteUnchangedContractSubscription(subscription);
     return;
   }
@@ -327,8 +339,9 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const eventOrgId = resolveOrgId(subscription.metadata);
 
   // The subscription already names the org the row is keyed by. A manual row,
-  // and a self-serve row whose update would reduce access, read the customer
-  // before writing. An active or trialing update with no cancel date does not.
+  // a trialing update, and a self-serve row whose update would reduce access
+  // read the customer before writing. An active update with no cancel date
+  // does not: that is how a past-due row recovers when the invoice is paid.
   if (eventUserId && eventOrgId) {
     if (await holdUpdateWhenBillingRowCouldBeContract(subscription, eventOrgId)) return;
     await updateBillingRecord({
@@ -345,7 +358,7 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   // contract tag first, and a failed read retries instead of writing.
   // Writing with no org resolves nothing and throws MissingOrgIdError, which
   // no retry can fix.
-  const held = subscriptionUpdateWouldReduceAccess(subscription)
+  const held = subscriptionUpdateMustReadContractCustomer(subscription)
     ? await holdCustomerTaggedSubscriptionUpdate(subscription)
     : { held: false as const, customer: undefined };
   if (held.held) return;

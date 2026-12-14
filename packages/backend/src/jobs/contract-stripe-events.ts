@@ -7,12 +7,14 @@ import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   classifyContractInvoice,
   billingRowCouldBeContract,
+  collectSubscriptionPages,
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
   isTaggedContractSibling,
+  stripeCustomerIdOf,
   subscriptionStatusWouldReduceAccess,
-  subscriptionUpdateWouldReduceAccess,
+  subscriptionUpdateMustReadContractCustomer,
 } from '../lib/contract-billing.ts';
 import {
   alertContractBillingIssue,
@@ -29,6 +31,7 @@ import {
   getSubscription,
   isConditionalCheckFailure,
 } from '../lib/subscription-store.ts';
+import { extendHeldContractTrial, unconvertedPastDueCanRecover } from './contract-account-guard.ts';
 import type { SubscriptionRecord } from '../lib/dynamo-records.ts';
 
 export function isDeletedStripeCustomer(
@@ -100,21 +103,26 @@ function accountLooksLikeContract(input: {
 }
 
 /**
- * One page is enough: a customer has a handful of subscriptions. Another
- * subscription that carries the contract tag and is `active`, `past_due`,
- * `unpaid`, or `trialing` means this deletion is a leftover trial.
+ * Another subscription that carries the contract tag and is still open,
+ * including `paused` and `incomplete`, means this deletion is a leftover.
+ *
+ * Every page is read. A contract subscription past the first 100 is still
+ * the one to keep.
  */
 async function customerKeepsAnotherContractSubscription(
   customerId: string,
   endedSubscriptionId: string,
 ): Promise<boolean> {
   try {
-    const page = await getStripeClient().subscriptions.list({
-      customer: customerId,
-      status: 'all',
-      limit: 100,
-    });
-    return page.data.some((subscription) =>
+    const subscriptions = await collectSubscriptionPages((startingAfter) =>
+      getStripeClient().subscriptions.list({
+        customer: customerId,
+        status: 'all',
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    return subscriptions.some((subscription) =>
       isTaggedContractSibling(subscription, endedSubscriptionId),
     );
   } catch (error) {
@@ -173,29 +181,25 @@ export async function handlePaymentFailed(
   eventId?: string,
 ): Promise<void> {
   // A payload that is already a contract or an emailed invoice never counts.
-  // A self-serve card counts after the lookups, and also when they fail, so a
-  // failure that never recovers is not dropped. The event id claims the count
-  // once, so the retry does not count it again.
+  // A self-serve card counts only after the lookups say it is not a contract.
+  // A lookup that fails might still be a contract known only from the customer
+  // or the billing row, so it is not counted. The event retries, and the event
+  // id claims a later count once.
   const selfServeCard = isSelfServeCardFailure(invoice);
-  try {
-    let contract = false;
-    await handleContractInvoice(invoice, async (classified) => {
-      contract = classified !== undefined;
-      if (!classified) return;
-      await alertContractBillingIssue({
-        kind: ContractBillingAlertKind.PaymentFailed,
-        eventType: 'invoice.payment_failed',
-        orgId: classified.orgId,
-        customerId: classified.customerId,
-        subscriptionId: classified.subscriptionId,
-        invoiceId: invoice.id,
-      });
+  let contract = false;
+  await handleContractInvoice(invoice, async (classified) => {
+    contract = classified !== undefined;
+    if (!classified) return;
+    await alertContractBillingIssue({
+      kind: ContractBillingAlertKind.PaymentFailed,
+      eventType: 'invoice.payment_failed',
+      orgId: classified.orgId,
+      customerId: classified.customerId,
+      subscriptionId: classified.subscriptionId,
+      invoiceId: invoice.id,
     });
-    if (selfServeCard && !contract) await emitSelfServeCardFailureOnce(eventId, invoice);
-  } catch (error) {
-    if (selfServeCard) await emitSelfServeCardFailureOnce(eventId, invoice);
-    throw error;
-  }
+  });
+  if (selfServeCard && !contract) await emitSelfServeCardFailureOnce(eventId, invoice);
 }
 
 export function handleInvoiceOverdue(invoice: Stripe.Invoice): Promise<void> {
@@ -237,6 +241,8 @@ async function handleContractInvoice(
     retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
     readBillingRow: (orgId) =>
       getSubscription(orgId, { projectionExpression: GRACE_STATE_PROJECTION }),
+    findBillingRowByCustomer: findSubscriptionByStripeCustomerId,
+    isResourceMissing: isStripeResourceMissing,
   });
   await then(classified.contract ? classified : undefined);
 }
@@ -299,16 +305,18 @@ function customerIdOf(
 }
 
 /**
- * A contract subscription update does not write the row.
+ * A contract subscription update does not write the row's status.
  *
  * past_due and unpaid raise an alert. A subscription set to cancel at period
  * end, or with cancel_at set, raises one too. Any other status is left as it
- * is, with a log line and no alert.
+ * is, with a log line and no alert. A trialing update may move `trialEndsAt`
+ * later, so the date already on a trialing row cannot expire the trial early.
  */
 export async function noteUnchangedContractSubscription(
   subscription: Stripe.Subscription,
   orgId = resolveOrgId(subscription.metadata),
 ): Promise<void> {
+  await extendHeldContractTrial(subscription, orgId);
   if (subscriptionStatusWouldReduceAccess(subscription.status)) {
     await alertPastDueSubscription(subscription, orgId);
     return;
@@ -387,7 +395,23 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
-  if (!billingRowCouldBeContract(stored) && !subscriptionUpdateWouldReduceAccess(subscription)) {
+  // The subscription id on the event is not enough. A subscription for a
+  // different Stripe customer must not change this row.
+  if (
+    stored?.stripeCustomerId &&
+    stripeCustomerIdOf(subscription.customer) !== stored.stripeCustomerId
+  ) {
+    console.warn('[stripe-webhook] Subscription does not belong to the billing row customer', {
+      orgId,
+      subscriptionId: subscription.id,
+      stripeCustomerId: stored.stripeCustomerId,
+    });
+    return true;
+  }
+  if (
+    !billingRowCouldBeContract(stored) &&
+    !subscriptionUpdateMustReadContractCustomer(subscription)
+  ) {
     return false;
   }
   return (await holdCustomerTaggedSubscriptionUpdate(subscription)).held;
@@ -405,13 +429,24 @@ export async function holdUpdateWhenBillingRowCouldBeContract(
  * update would reduce access, or when the subscription does not name its org
  * and this update would reduce access. When the update is not held,
  * `customer` is the one this call already retrieved, so the caller does not
- * retrieve it again. A failed retrieve throws.
+ * retrieve it again. A past-due row that this subscription has just paid
+ * is not held. A cancel date on that recovery reads the customer when the
+ * subscription itself is not tagged, and returns that customer. With no
+ * cancel date, this call has not retrieved the customer yet. A failed
+ * retrieve throws.
  */
 export async function holdCustomerTaggedSubscriptionUpdate(
   subscription: Stripe.Subscription,
 ): Promise<
   { held: true } | { held: false; customer: Stripe.Customer | Stripe.DeletedCustomer | undefined }
 > {
+  // An active subscription has been paid. A cancel date still reads the
+  // customer, and that read must not leave a past-due row locked. The same
+  // pass alerts that the recovered subscription is set to cancel.
+  if (await unconvertedPastDueCanRecover(subscription)) {
+    const customer = await alertCancelScheduledOnContractRecovery(subscription);
+    return { held: false, customer };
+  }
   const customerId = customerIdOf(subscription.customer);
   if (!customerId) return { held: false, customer: undefined };
   const customer = await getStripeClient().customers.retrieve(customerId);
@@ -429,6 +464,35 @@ export async function holdCustomerTaggedSubscriptionUpdate(
 function isCancellationScheduled(subscription: Stripe.Subscription): boolean {
   if (subscription.cancel_at_period_end === true) return true;
   return typeof subscription.cancel_at === 'number' && subscription.cancel_at > 0;
+}
+
+/**
+ * A recovery that writes the row active while a cancel date is set.
+ *
+ * The row has to leave past_due or the account stays read-only. The cancel
+ * date is still a contract alert. A subscription that is not a contract,
+ * including a self-serve row paid with `cancel_at` set, is not alerted. When
+ * the subscription itself is not tagged, the customer is read to see the tag
+ * and returned so the caller does not retrieve it again.
+ */
+export async function alertCancelScheduledOnContractRecovery(
+  subscription: Stripe.Subscription,
+): Promise<Stripe.Customer | Stripe.DeletedCustomer | undefined> {
+  if (!isCancellationScheduled(subscription)) return undefined;
+  if (isStripeContractBillingMode(subscription.metadata)) {
+    await alertScheduledCancellation(subscription);
+    return undefined;
+  }
+  const customerId = customerIdOf(subscription.customer);
+  if (!customerId) return undefined;
+  const customer = await getStripeClient().customers.retrieve(customerId);
+  if (!isDeletedStripeCustomer(customer) && isStripeContractBillingMode(metadataOf(customer))) {
+    await alertScheduledCancellation(
+      subscription,
+      resolveOrgId(subscription.metadata, metadataOf(customer)),
+    );
+  }
+  return customer;
 }
 
 async function alertScheduledCancellation(

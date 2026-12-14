@@ -24,6 +24,7 @@ vi.mock('sst', () => ({
 }));
 
 const mockMeterEventsCreate = vi.fn().mockResolvedValue({});
+const mockMetersRetrieve = vi.fn();
 const mockCustomersUpdate = vi.fn().mockResolvedValue({});
 const mockCustomersRetrieve = vi.fn();
 const mockSubscriptionsRetrieve = vi.fn();
@@ -33,6 +34,7 @@ vi.mock('../lib/stripe-client.ts', () => ({
   getStripeClient: () => ({
     billing: {
       meterEvents: { create: mockMeterEventsCreate },
+      meters: { retrieve: mockMetersRetrieve },
     },
     customers: { update: mockCustomersUpdate, retrieve: mockCustomersRetrieve },
     subscriptions: { retrieve: mockSubscriptionsRetrieve, list: mockSubscriptionsList },
@@ -153,6 +155,10 @@ describe('usage-reporting-worker', () => {
     mockGetCustomerExistence.mockResolvedValue('deleted');
     mockCustomersRetrieve.mockResolvedValue({ id: 'cus_123', metadata: {} });
     mockSubscriptionsList.mockResolvedValue({ data: [] });
+    mockMetersRetrieve.mockImplementation(async (id: string) => ({
+      id,
+      event_name: process.env.STRIPE_METER_EVENT_NAME,
+    }));
     Resource.StripePriceId.value = '';
     delete process.env.SLACK_BOT_TOKEN;
     delete process.env.SLACK_ALERTS_DM_USER_ID;
@@ -205,6 +211,7 @@ describe('usage-reporting-worker', () => {
     await handler(basePayload);
 
     expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockMetersRetrieve).not.toHaveBeenCalled();
     expect(mockMeterEventsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         event_name: 'storage_usage',
@@ -222,6 +229,23 @@ describe('usage-reporting-worker', () => {
     expect(item.sk).toEqual({ S: 'USAGE_REPORT#2024-01-15' });
     expect(item.reportedToStripe).toEqual({ BOOL: true });
     expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+  });
+
+  it('reports a self-serve org from the stored period when a Stripe price is configured', async () => {
+    Resource.StripePriceId.value = 'price_configured';
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2024-01-01T00:00:00Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler(basePayload);
+
+    expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: basePayload.currentPeriodStart }),
+    );
   });
 
   function meteredItem(start: number, end: number) {
@@ -265,6 +289,7 @@ describe('usage-reporting-worker', () => {
       'aurora-tenant-123',
       expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
     );
+    expect(mockMetersRetrieve).toHaveBeenCalledWith('mtr_gb');
     expect(mockMeterEventsCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         event_name: 'gb_month_meter',
@@ -459,10 +484,195 @@ describe('usage-reporting-worker', () => {
     warn.mockRestore();
   });
 
-  it('alerts and does not meter when the configured price is not on the subscription', async () => {
+  it('does not meter the first of two metered items when no price is configured', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    Resource.StripePriceId.value = 'price_missing';
-    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription());
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            meteredItem(1_700_000_000, periodEnd),
+            {
+              price: {
+                id: 'price_other',
+                recurring: { usage_type: 'metered', meter: 'mtr_other' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'ambiguous_metered_price' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a leftover when the tagged contract subscription is on the next page', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ metadata: {}, status: 'active' }),
+    );
+    mockCustomersRetrieve.mockResolvedValue({
+      id: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+    });
+    mockSubscriptionsList
+      .mockResolvedValueOnce({
+        data: [{ id: 'sub_old', status: 'canceled', metadata: {} }],
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        data: [
+          { id: 'sub_contract', status: 'incomplete', metadata: { billing_mode: 'contract' } },
+        ],
+        has_more: false,
+      });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockSubscriptionsList).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ starting_after: 'sub_old' }),
+    );
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'tagged_contract_sibling' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not report a contract whose metered item uses a different meter', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockMetersRetrieve.mockResolvedValue({ id: 'mtr_contract', event_name: 'contract_storage' });
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: {
+                id: 'price_contract',
+                recurring: { usage_type: 'metered', meter: 'mtr_contract' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockGetTenantUsageMetrics).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({
+        kind: 'usage_skipped',
+        reason: 'meter_mismatch',
+        orgId: 'org-1',
+        subscriptionId: 'sub_123',
+      }),
+    );
+    warn.mockRestore();
+  });
+
+  it('meters the only metered item when its price is not the configured Stripe price', async () => {
+    Resource.StripePriceId.value = 'price_configured';
+    mockMetersRetrieve.mockResolvedValue({ id: 'mtr_contract', event_name: 'storage_usage' });
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: {
+                id: 'price_contract',
+                recurring: { usage_type: 'metered', meter: 'mtr_contract' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockGetTenantUsageMetrics).toHaveBeenCalledWith(
+      'aurora-tenant-123',
+      expect.objectContaining({ from: '2023-11-14T22:13:20.000Z' }),
+    );
+  });
+
+  it('does not meter two metered items even when one is the configured Stripe price', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Resource.StripePriceId.value = 'price_gb';
+    const periodEnd = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            meteredItem(1_700_000_000, periodEnd),
+            {
+              price: {
+                id: 'price_other',
+                recurring: { usage_type: 'metered', meter: 'mtr_other' },
+              },
+              current_period_start: 1_700_000_000,
+              current_period_end: periodEnd,
+            },
+          ],
+        },
+      }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'ambiguous_metered_price' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('does not meter a contract subscription that has no metered item', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    Resource.StripePriceId.value = 'price_configured';
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [
+            {
+              price: { id: 'price_seat', recurring: { usage_type: 'licensed', meter: null } },
+              current_period_start: 1_700_000_000,
+              current_period_end: Math.floor(Date.now() / 1000) + 86_400,
+            },
+          ],
+        },
+      }),
+    );
 
     await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
 

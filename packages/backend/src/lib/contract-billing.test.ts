@@ -4,10 +4,13 @@ import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import {
   classifyContractInvoice,
+  collectSubscriptionPages,
   ContractMeterSkipReason,
   decideContractMeter,
   billingRowCouldBeContract,
   isContractBillingRow,
+  isTaggedContractSibling,
+  subscriptionUpdateMustReadContractCustomer,
   subscriptionUpdateWouldReduceAccess,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
@@ -110,6 +113,16 @@ describe('subscriptionUpdateWouldReduceAccess', () => {
   });
 });
 
+describe('subscriptionUpdateMustReadContractCustomer', () => {
+  it('reads the customer for a trialing update', () => {
+    expect(subscriptionUpdateMustReadContractCustomer({ status: 'trialing' })).toBe(true);
+  });
+
+  it('does not read the customer for an active update with no cancel date', () => {
+    expect(subscriptionUpdateMustReadContractCustomer({ status: 'active' })).toBe(false);
+  });
+});
+
 describe('isStripeContractBillingMode', () => {
   it('reads billing_mode=contract off Stripe metadata', () => {
     expect(isStripeContractBillingMode({ billing_mode: 'contract' })).toBe(true);
@@ -166,7 +179,7 @@ describe('readContractPeriodStart', () => {
     });
   });
 
-  it('uses the configured price when more than one item is metered', () => {
+  it('has no open period when more than one item is metered', () => {
     const subscription = {
       items: {
         data: [
@@ -184,9 +197,7 @@ describe('readContractPeriodStart', () => {
       },
     } as unknown as Stripe.Subscription;
 
-    expect(readContractPeriodStart(subscription, NOW, 'price_gb')).toStrictEqual({
-      periodStart: '2026-05-01T00:00:00.000Z',
-    });
+    expect(readContractPeriodStart(subscription, NOW)).toStrictEqual({ notStarted: true });
   });
 
   it('has no open period when no item is a metered price', () => {
@@ -369,11 +380,10 @@ describe('decideContractMeter', () => {
     expect(listCustomerSubscriptions).not.toHaveBeenCalled();
   });
 
-  it('does not meter another item when the configured price is missing', async () => {
+  it('does not meter the first metered item when no price is configured', async () => {
     await expect(
       decideContractMeter({
         subscriptionId: 'sub_contract',
-        priceId: 'price_gb',
         nowMs: NOW,
         retrieveSubscription: async () =>
           ({
@@ -387,6 +397,243 @@ describe('decideContractMeter', () => {
                     id: 'price_other',
                     recurring: { usage_type: 'metered', meter: 'mtr_other' },
                   },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+                {
+                  price: METERED_PRICE,
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.AmbiguousMeteredPrice,
+    });
+  });
+
+  it('does not meter an untagged subscription beside a paused tagged contract', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_leftover',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_leftover',
+            status: 'active',
+            customer: 'cus_any',
+            metadata: {},
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: { billing_mode: 'contract' } }) as unknown as Stripe.Customer,
+        listCustomerSubscriptions: async () =>
+          [
+            {
+              id: 'sub_contract',
+              status: 'paused',
+              metadata: { billing_mode: 'contract' },
+            },
+          ] as unknown as Stripe.Subscription[],
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.TaggedSibling,
+    });
+  });
+
+  it('meters the only metered item when its price is not the configured Stripe price', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_other',
+                    recurring: { usage_type: 'metered', meter: 'mtr_other' },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: true,
+      periodStart: '2026-05-01T00:00:00.000Z',
+    });
+  });
+
+  it('meters the item when its meter event name is the one the run would send', async () => {
+    const retrieveMeter = vi.fn(async () => ({ event_name: 'storage_usage' }));
+
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        meterEventName: 'storage_usage',
+        nowMs: NOW,
+        retrieveMeter,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_other',
+                    recurring: { usage_type: 'metered', meter: 'mtr_other' },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: true,
+      periodStart: '2026-05-01T00:00:00.000Z',
+    });
+    expect(retrieveMeter).toHaveBeenCalledWith('mtr_other');
+  });
+
+  it('does not meter a contract item whose meter event name differs from the one the run sends', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        meterEventName: 'storage_usage',
+        nowMs: NOW,
+        retrieveMeter: async () => ({ event_name: 'contract_storage' }),
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_contract',
+                    recurring: { usage_type: 'metered', meter: 'mtr_contract' },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.MeterMismatch,
+    });
+  });
+
+  it.each([
+    ['the metered item has no meter', null],
+    ['Stripe has deleted the meter', 'mtr_gone'],
+  ] as const)('skips with meter_missing when %s', async (_case, meterId) => {
+    const missing = Object.assign(new Error('missing'), { code: 'resource_missing' });
+
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        meterEventName: 'storage_usage',
+        nowMs: NOW,
+        retrieveMeter: async () => {
+          throw missing;
+        },
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: {
+                    id: 'price_contract',
+                    recurring: { usage_type: 'metered', meter: meterId },
+                  },
+                  current_period_start: OPEN_PERIOD_START,
+                  current_period_end: OPEN_PERIOD_END,
+                },
+              ],
+            },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractMeterSkipReason.MeterMissing,
+    });
+  });
+
+  it('retries when the meter lookup fails for a reason other than a missing meter', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        meterEventName: 'storage_usage',
+        nowMs: NOW,
+        retrieveMeter: async () => {
+          throw new Error('stripe down');
+        },
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: { data: [openItem] },
+          }) as unknown as Stripe.Subscription,
+        retrieveCustomer: async () =>
+          ({ id: 'cus_any', metadata: {} }) as unknown as Stripe.Customer,
+        isResourceMissing,
+      }),
+    ).rejects.toThrow('stripe down');
+  });
+
+  it('does not meter a contract subscription that has no metered item', async () => {
+    await expect(
+      decideContractMeter({
+        subscriptionId: 'sub_contract',
+        nowMs: NOW,
+        retrieveSubscription: async () =>
+          ({
+            id: 'sub_contract',
+            status: 'active',
+            metadata: { billing_mode: 'contract' },
+            items: {
+              data: [
+                {
+                  price: { id: 'price_seat', recurring: { usage_type: 'licensed', meter: null } },
                   current_period_start: OPEN_PERIOD_START,
                   current_period_end: OPEN_PERIOD_END,
                 },
@@ -566,7 +813,11 @@ describe('decideContractMeter', () => {
       metadata: { billing_mode: 'contract' },
       items: {
         data: [
-          { current_period_start: OPEN_PERIOD_START, current_period_end: OPEN_PERIOD_START + 1 },
+          {
+            price: METERED_PRICE,
+            current_period_start: OPEN_PERIOD_START,
+            current_period_end: OPEN_PERIOD_START + 1,
+          },
         ],
       },
     } as unknown as Stripe.Subscription);
@@ -576,6 +827,40 @@ describe('decideContractMeter', () => {
       reason: ContractMeterSkipReason.NoOpenPeriod,
     });
   });
+});
+
+describe('collectSubscriptionPages', () => {
+  it('follows has_more and stops on an empty page', async () => {
+    const listPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: [{ id: 'sub_page_1' }],
+        has_more: true,
+      })
+      .mockResolvedValueOnce({ data: [], has_more: true });
+
+    await expect(collectSubscriptionPages(listPage)).resolves.toStrictEqual([{ id: 'sub_page_1' }]);
+    expect(listPage).toHaveBeenNthCalledWith(1, undefined);
+    expect(listPage).toHaveBeenNthCalledWith(2, 'sub_page_1');
+  });
+});
+
+describe('isTaggedContractSibling', () => {
+  it.each(['paused', 'incomplete'] as const)(
+    'keeps a %s subscription that carries the contract tag',
+    (status) => {
+      expect(
+        isTaggedContractSibling(
+          {
+            id: 'sub_contract',
+            status,
+            metadata: { billing_mode: 'contract' },
+          } as unknown as Stripe.Subscription,
+          'sub_leftover',
+        ),
+      ).toBe(true);
+    },
+  );
 });
 
 describe('isSelfServeCardFailure', () => {
@@ -664,6 +949,67 @@ describe('classifyContractInvoice', () => {
     await expect(
       classifyContractInvoice(invoice, { retrieveCustomer, retrieveSubscription, readBillingRow }),
     ).resolves.toMatchObject({ contract: true, orgId: 'any-org', subscriptionId: 'sub_any' });
+    expect(readBillingRow).toHaveBeenCalledWith('any-org');
+  });
+
+  it('ignores a contract tag on a subscription that belongs to another customer', async () => {
+    retrieveCustomer.mockResolvedValue({ id: 'cus_any', metadata: { orgId: 'any-org' } });
+    retrieveSubscription.mockResolvedValue({
+      id: 'sub_other',
+      customer: 'cus_other',
+      metadata: { billing_mode: 'contract' },
+    });
+    readBillingRow.mockResolvedValue({ subscriptionStatus: SubscriptionStatus.Active });
+    const invoice = {
+      id: 'in_any',
+      customer: 'cus_any',
+      parent: { subscription_details: { subscription: 'sub_other' } },
+    } as unknown as Stripe.Invoice;
+
+    await expect(
+      classifyContractInvoice(invoice, { retrieveCustomer, retrieveSubscription, readBillingRow }),
+    ).resolves.toMatchObject({ contract: false, orgId: 'any-org' });
+  });
+
+  it('reads the contract row by customer id when the invoice names no org', async () => {
+    readBillingRow.mockClear();
+    retrieveCustomer.mockResolvedValue({ id: 'cus_any', metadata: {} });
+    const findBillingRowByCustomer = vi.fn(async () => ({
+      orgId: 'any-org',
+      subscriptionStatus: SubscriptionStatus.Manual,
+      billingMode: BillingMode.Contract,
+    }));
+    const invoice = { id: 'in_any', customer: 'cus_any' } as Stripe.Invoice;
+
+    await expect(
+      classifyContractInvoice(invoice, {
+        retrieveCustomer,
+        retrieveSubscription,
+        readBillingRow,
+        findBillingRowByCustomer,
+      }),
+    ).resolves.toMatchObject({ contract: true, orgId: 'any-org', customerId: 'cus_any' });
+    expect(readBillingRow).not.toHaveBeenCalled();
+  });
+
+  it('is not a contract when the subscription is missing and the row is self-serve', async () => {
+    retrieveCustomer.mockResolvedValue({ id: 'cus_any', metadata: { orgId: 'any-org' } });
+    retrieveSubscription.mockRejectedValue(Object.assign(new Error('missing'), { code: 'gone' }));
+    readBillingRow.mockResolvedValue({ subscriptionStatus: SubscriptionStatus.PastDue });
+    const invoice = {
+      id: 'in_any',
+      customer: 'cus_any',
+      parent: { subscription_details: { subscription: 'sub_gone' } },
+    } as unknown as Stripe.Invoice;
+
+    await expect(
+      classifyContractInvoice(invoice, {
+        retrieveCustomer,
+        retrieveSubscription,
+        readBillingRow,
+        isResourceMissing: (error) => (error as { code?: string }).code === 'gone',
+      }),
+    ).resolves.toMatchObject({ contract: false, orgId: 'any-org' });
     expect(readBillingRow).toHaveBeenCalledWith('any-org');
   });
 

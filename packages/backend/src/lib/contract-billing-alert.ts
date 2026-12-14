@@ -22,6 +22,11 @@ export const ContractBillingAlertKind = {
   CustomerDeleted: 'customer_deleted',
   /** The daily usage run skipped a contract row instead of metering it. */
   UsageSkipped: 'usage_skipped',
+  /**
+   * A tagged subscription became active while the past_due row still names
+   * another subscription. The row is not repointed.
+   */
+  ReplacementSubscription: 'replacement_subscription',
 } as const;
 export type ContractBillingAlertKind =
   (typeof ContractBillingAlertKind)[keyof typeof ContractBillingAlertKind];
@@ -38,6 +43,11 @@ export interface ContractBillingAlert {
   stripeStatus?: string;
   /** Why a usage run skipped the row. A fixed code, never a secret or a payload. */
   reason?: string;
+  /**
+   * The subscription id already stored on the billing row, when the event is
+   * about a different subscription and the row must not be repointed.
+   */
+  storedSubscriptionId?: string;
 }
 
 /**
@@ -71,6 +81,7 @@ export function formatContractBillingAlert(alert: ContractBillingAlert): string 
   if (alert.orgId) lines.push(`Org: ${alert.orgId}`);
   if (alert.customerId) lines.push(`Customer: ${alert.customerId}`);
   if (alert.subscriptionId) lines.push(`Subscription: ${alert.subscriptionId}`);
+  if (alert.storedSubscriptionId) lines.push(`Row subscription: ${alert.storedSubscriptionId}`);
   if (alert.invoiceId) lines.push(`Invoice: ${alert.invoiceId}`);
   return lines.join('\n');
 }
