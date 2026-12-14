@@ -68,7 +68,7 @@ export function sendTrustRequestEmail(params: FollowUp): Promise<MailResult> {
     paragraphs: [
       "Thanks for your interest in Fil One. We've received your request for our security documents and will send them to this email address within a few business days.",
       'If you have questions in the meantime, or need anything else for your review, reply to this email or write to security@fil.one.',
-      'You can find our public policies, frameworks and FAQ in the trust center: https://fil.one/trust',
+      'You can find our public policies, frameworks and FAQ in the trust center: https://filone.com/trust',
     ],
     signOff: ['Best,', 'The Fil One team'],
   });
@@ -97,7 +97,7 @@ export function sendPartnerApplyEmail(params: FollowUp): Promise<MailResult> {
     heading: 'Thanks for applying',
     paragraphs: [
       "Thanks for applying to the Fil One Partner Program. We've received your application and our partnerships team will review it shortly.",
-      'In the meantime, you can start exploring the platform at app.fil.one or browse our documentation at docs.fil.one. Reply to this email if you have any questions.',
+      'In the meantime, you can start exploring the platform at app.filone.com or browse our documentation at docs.filone.com. Reply to this email if you have any questions.',
       "We'll be in touch soon.",
     ],
     signOff: ['— The Fil One Team'],
