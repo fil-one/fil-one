@@ -49,17 +49,16 @@ const cli = parseCli({
   runbook: 'bin/README.md',
 });
 
-import {
-  ConditionalCheckFailedException,
-  DynamoDBClient,
-  GetItemCommand,
-  UpdateItemCommand,
-} from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 import { SubscriptionKeys } from '@filone/backend/src/lib/subscription-store.ts';
 import { decodeRow, text } from './lib/dynamo.ts';
-import { planManualBilling, runManualBillingUpdate } from './lib/manual-billing.ts';
-import { ContractTenantUnlockError, setOrgTenantsActive } from './lib/stage-tenant-unlock.ts';
+import {
+  manualBillingExecuteFailure,
+  planManualBilling,
+  runManualBillingUpdate,
+} from './lib/manual-billing.ts';
+import { setOrgTenantsActive } from './lib/stage-tenant-unlock.ts';
 import { assertStageResources, awsRegionForStage, resolveStageTables } from './lib/stage.ts';
 
 const orgId = cli.option('--org-id');
@@ -121,6 +120,7 @@ if (!cli.execute) {
   process.exit(0);
 }
 
+let rowWritten = false;
 try {
   await runManualBillingUpdate({
     execute: true,
@@ -129,25 +129,19 @@ try {
       await dynamo.send(
         new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }),
       );
+      rowWritten = true;
     },
     unlockTenants: () => setOrgTenantsActive(cli.stage, orgId),
   });
 } catch (err) {
-  if (err instanceof ConditionalCheckFailedException) {
-    const changed =
-      mode === 'revert'
-        ? 'Refused: the billing row changed since it was read. A contract mark may have been added, or account teardown may have scrubbed it. Nothing was written.'
-        : 'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.';
-    console.error(changed);
-    process.exit(1);
-  }
-  if (err instanceof ContractTenantUnlockError) {
-    console.error(err.message);
-    console.error(
-      'The billing row was updated. Re-run ./bin/unlock-tenants.ts --stage <stage> --org-id <orgId> --execute.',
-    );
-    process.exit(1);
-  }
-  throw err;
+  const lines = manualBillingExecuteFailure(err, {
+    stage: cli.stage,
+    orgId,
+    rowWritten,
+    mode,
+  });
+  if (!lines) throw err;
+  for (const line of lines) console.error(line);
+  process.exit(1);
 }
 console.log('Done.');

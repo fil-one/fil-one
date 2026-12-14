@@ -1,7 +1,7 @@
 // The billing-row write that moves an org onto manual billing, or back off it,
 // decided from the row the script read. The runner is ../set-manual-billing.ts.
 
-import type { AttributeValue } from '@aws-sdk/client-dynamodb';
+import { ConditionalCheckFailedException, type AttributeValue } from '@aws-sdk/client-dynamodb';
 import { BillingMode, PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
 
 export type ManualBillingMode = 'set' | 'revert';
@@ -153,6 +153,38 @@ function isContractSubscriptionId(id: string | undefined): id is string {
  * Apply a plan. A dry run writes nothing. A contract conversion unlocks
  * tenants only after the row write, so a refused write leaves the lock as it was.
  */
+/**
+ * What to print when `--execute` throws.
+ *
+ * A failure before the billing write is the old refusal: nothing was written.
+ * Any failure after that write, including a conditional check or an AWS error
+ * while unlocking, says the row was written, that tenants may still be locked,
+ * and the exact command that finishes the unlock.
+ */
+export function manualBillingExecuteFailure(
+  err: unknown,
+  input: { stage: string; orgId: string; rowWritten: boolean; mode: ManualBillingMode },
+): string[] | undefined {
+  if (input.rowWritten) {
+    const detail =
+      err instanceof Error && err.message !== '' ? err.message : 'Tenant unlock failed.';
+    return [detail, billingRowWrittenMessage(input.stage, input.orgId)];
+  }
+  if (!(err instanceof ConditionalCheckFailedException)) return undefined;
+  return [
+    input.mode === 'revert'
+      ? 'Refused: the billing row changed since it was read. A contract mark may have been added, or account teardown may have scrubbed it. Nothing was written.'
+      : 'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.',
+  ];
+}
+
+function billingRowWrittenMessage(stage: string, orgId: string): string {
+  return (
+    'The billing row was updated. Tenants may still be locked. ' +
+    `Re-run ./bin/unlock-tenants.ts --stage ${stage} --org-id ${orgId} --execute.`
+  );
+}
+
 export async function runManualBillingUpdate({
   execute,
   plan,

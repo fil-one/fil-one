@@ -6,6 +6,7 @@ import { SubscriptionStatus } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   classifyContractInvoice,
+  billingRowCouldBeContract,
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
@@ -367,6 +368,26 @@ async function scheduledCancelShouldAlert(
 }
 
 /**
+ * Stop a subscription update when the billing row may be a contract and the
+ * tag is only on the customer.
+ *
+ * A self-serve row returns false without calling Stripe. A manual row reads
+ * the customer, and then the same rule as {@link holdCustomerTaggedSubscriptionUpdate}
+ * applies.
+ */
+export async function holdUpdateWhenBillingRowCouldBeContract(
+  subscription: Stripe.Subscription,
+  orgId: string,
+): Promise<boolean> {
+  const stored = await getSubscription(orgId, {
+    projectionExpression: CONTRACT_MARK_PROJECTION,
+    consistentRead: true,
+  });
+  if (!billingRowCouldBeContract(stored)) return false;
+  return (await holdCustomerTaggedSubscriptionUpdate(subscription)).held;
+}
+
+/**
  * Whether this update is a contract's and must not write the billing row.
  *
  * A tag on the subscription is handled by the caller. A tag only on the
@@ -374,6 +395,8 @@ async function scheduledCancelShouldAlert(
  * contract, unless another open subscription carries the tag, in which case
  * the update is a leftover and is left unwritten and unalerted.
  *
+ * The caller uses this when the billing row is manual, or when the
+ * subscription does not name its org and the customer has to be read anyway.
  * When the update is not held, `customer` is the one this call already
  * retrieved, so the caller does not retrieve it again.
  */

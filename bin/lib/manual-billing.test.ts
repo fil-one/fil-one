@@ -1,7 +1,12 @@
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { describe, expect, it, vi } from 'vitest';
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
-import { planManualBilling, runManualBillingUpdate } from './manual-billing.ts';
+import {
+  manualBillingExecuteFailure,
+  planManualBilling,
+  runManualBillingUpdate,
+} from './manual-billing.ts';
 
 const NOW = new Date('2026-11-04T12:00:00.000Z');
 
@@ -289,6 +294,58 @@ describe('planManualBilling, reverting manual billing', () => {
       refusal:
         'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
     });
+  });
+});
+
+describe('manualBillingExecuteFailure', () => {
+  const input = { stage: 'any-stage', orgId: 'any-org', mode: 'set' as const };
+
+  it('says nothing was written when the billing condition fails before the write', () => {
+    expect(
+      manualBillingExecuteFailure(
+        new ConditionalCheckFailedException({ message: 'changed', $metadata: {} }),
+        {
+          ...input,
+          rowWritten: false,
+        },
+      ),
+    ).toStrictEqual([
+      'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.',
+    ]);
+  });
+
+  it('says the row was written when a conditional check fails during unlock', () => {
+    expect(
+      manualBillingExecuteFailure(
+        new ConditionalCheckFailedException({ message: 'tenant changed', $metadata: {} }),
+        {
+          ...input,
+          rowWritten: true,
+        },
+      ),
+    ).toStrictEqual([
+      'tenant changed',
+      'The billing row was updated. Tenants may still be locked. Re-run ./bin/unlock-tenants.ts --stage any-stage --org-id any-org --execute.',
+    ]);
+  });
+
+  it('says the row was written when unlock fails with an AWS error', () => {
+    expect(
+      manualBillingExecuteFailure(new Error('AccessDeniedException'), {
+        ...input,
+        mode: 'set',
+        rowWritten: true,
+      }),
+    ).toStrictEqual([
+      'AccessDeniedException',
+      'The billing row was updated. Tenants may still be locked. Re-run ./bin/unlock-tenants.ts --stage any-stage --org-id any-org --execute.',
+    ]);
+  });
+
+  it('rethrows an error that happens before the billing row is written', () => {
+    expect(
+      manualBillingExecuteFailure(new Error('throttled'), { ...input, rowWritten: false }),
+    ).toBeUndefined();
   });
 });
 

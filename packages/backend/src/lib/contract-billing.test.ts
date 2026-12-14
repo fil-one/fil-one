@@ -6,6 +6,7 @@ import {
   classifyContractInvoice,
   ContractMeterSkipReason,
   decideContractMeter,
+  billingRowCouldBeContract,
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
@@ -67,6 +68,22 @@ describe('isContractBillingRow', () => {
         billingMode: BillingMode.Contract,
       }),
     ).toBe(false);
+  });
+});
+
+describe('billingRowCouldBeContract', () => {
+  it('is a possible contract when the row is manual', () => {
+    expect(billingRowCouldBeContract({ subscriptionStatus: SubscriptionStatus.Manual })).toBe(true);
+  });
+
+  it('is not a possible contract for a self-serve row', () => {
+    expect(billingRowCouldBeContract({ subscriptionStatus: SubscriptionStatus.Active })).toBe(
+      false,
+    );
+  });
+
+  it('is not a possible contract when the org has no billing row', () => {
+    expect(billingRowCouldBeContract(undefined)).toBe(false);
   });
 });
 

@@ -25,6 +25,18 @@ export function isContractBillingRow(
   );
 }
 
+/**
+ * Whether a subscription update has to read the Stripe customer before it writes.
+ *
+ * A manual row may be a contract whose tag is only on the customer. Any other
+ * status is a self-serve update, and that update does not call Stripe again.
+ */
+export function billingRowCouldBeContract(
+  record: { subscriptionStatus?: string } | undefined,
+): boolean {
+  return record?.subscriptionStatus === SubscriptionStatus.Manual;
+}
+
 export function isStripeContractBillingMode(metadata: Stripe.Metadata | null | undefined): boolean {
   return metadata?.[STRIPE_BILLING_MODE_METADATA_KEY] === BillingMode.Contract;
 }

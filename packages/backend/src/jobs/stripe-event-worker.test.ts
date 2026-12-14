@@ -1422,6 +1422,28 @@ describe('stripe-event-worker handler', () => {
       warn.mockRestore();
     });
 
+    it('does not retrieve the customer for a self-serve subscription update', async () => {
+      setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'active' }));
+      // The customer is tagged. A self-serve row does not read that tag.
+      mockCustomersRetrieve.mockResolvedValue({
+        id: MOCK_CUSTOMER_ID,
+        deleted: false,
+        metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Active }),
+      });
+
+      await deliver();
+
+      expect(mockCustomersRetrieve).not.toHaveBeenCalled();
+      expect(mockSubscriptionsList).not.toHaveBeenCalled();
+      expect(updateInputs()[0].ExpressionAttributeValues).toMatchObject({
+        ':status': { S: 'active' },
+        ':subId': { S: MOCK_SUBSCRIPTION_ID },
+      });
+    });
+
     it('does not write when the contract tag is only on the customer', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'active' }));
@@ -1429,6 +1451,10 @@ describe('stripe-event-worker handler', () => {
         id: MOCK_CUSTOMER_ID,
         deleted: false,
         metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      // The row is manual, so the update reads the customer before it writes.
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Manual }),
       });
 
       await deliver();
@@ -1445,6 +1471,9 @@ describe('stripe-event-worker handler', () => {
         id: MOCK_CUSTOMER_ID,
         deleted: false,
         metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+      });
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Manual }),
       });
 
       await deliver();
