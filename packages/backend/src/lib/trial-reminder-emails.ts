@@ -15,7 +15,6 @@ import type { TrialReminder } from './trial-reminder-schedule.ts';
 
 const DOCS_URL = 'https://docs.filone.com';
 const PRICING_URL = 'https://filone.com/pricing';
-const WALKTHROUGH_URL = 'https://youtu.be/Xr6goqsyrP4';
 const BOOKING_URL = 'https://calendar.app.google/ZJxWj1LWhTDHiyeTA';
 const SUPPORT_EMAIL = 'support@filone.com';
 const FALLBACK_CONSOLE_URL = 'https://app.filone.com';
@@ -106,31 +105,28 @@ const link = (text: string, url: string): Inline => ({ text, url });
 
 const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialEmail> = {
   welcome: (l) => ({
-    subject: 'Welcome to Fil One, your 30-day trial starts now!',
-    preheader: '1 TB included. Connect your S3 tools or upload directly in the app.',
-    heading: 'Your 30-day trial is live',
+    subject: 'Welcome to Fil One: your 30-day trial has started',
+    preheader: '1 TB of storage, no egress fees, and no credit card needed.',
+    heading: 'Welcome to Fil One',
     blocks: [
-      p('Hey there,'),
+      p('Hi there,'),
       p(
-        'Your 30-day Fil One trial is live! No credit card, no egress fees, and 1 TB of object storage included.',
-      ),
-      p('Upload in the app. Drag and drop files directly at ', link(hostOf(l.app), l.app), '.'),
-      p(
-        'Connect your existing S3 tools. Fil One is S3-compatible, so your current SDKs and CLIs work as-is.',
-      ),
-      button('Upload your first file', l.app),
-      p(
-        'Two tools to help you: ',
-        link('read the quickstart', `${DOCS_URL}/quickstart`),
-        ' (~10 min) or ',
-        link('watch the 3-min walkthrough', WALKTHROUGH_URL),
-        '.',
+        "Your 30-day free trial has started. You get 1 TB of storage with no egress fees, and you don't need a credit card.",
       ),
       p(
-        'Stuck in your first 24 hours? ',
-        link('Open a support ticket', l.support),
+        'You can upload files straight from your dashboard, or connect the tools you already use. Fil One is S3-compatible, so your existing SDKs and command-line tools work with it.',
+      ),
+      button('Go to your dashboard', l.app),
+      p(
+        'Not sure where to start? ',
+        link('Our documentation', DOCS_URL),
+        ' walks you through setup step by step.',
+      ),
+      p(
+        'If you get stuck, ',
+        link('open a support ticket', l.support),
         ' or ',
-        link('book time with our team', BOOKING_URL),
+        link('book a call with our team', BOOKING_URL),
         '.',
       ),
     ],
@@ -292,10 +288,6 @@ const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialE
     ],
   }),
 };
-
-function hostOf(url: string): string {
-  return new URL(url).host;
-}
 
 function blockText(block: Block): string {
   switch (block.kind) {
