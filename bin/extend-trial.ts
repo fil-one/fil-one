@@ -5,7 +5,8 @@
 //
 // Extends one trialing org's user-facing trial end. That date is what the
 // billing row stores as trialEndsAt. Stripe's trial_end is the same instant
-// plus 7 days of grace, with no proration.
+// plus 7 days of grace, with no proration. The script sets Stripe's date; the
+// Stripe webhook then updates trialEndsAt, a few seconds later.
 //
 // The previous script reset a non-production account: it recreated a canceled
 // Stripe subscription and unlocked Aurora and FTH. That reset is gone.

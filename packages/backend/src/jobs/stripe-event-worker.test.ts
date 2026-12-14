@@ -504,6 +504,40 @@ describe('stripe-event-worker handler', () => {
       ]);
     });
 
+    it('moves the trial end to 7 days before Stripe’s trial_end when a trial is extended in Stripe', async () => {
+      const stripeTrialEnd = Date.parse('2027-01-13T08:51:30Z') / 1000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'trialing', trial_end: stripeTrialEnd }),
+      );
+
+      await deliver();
+
+      expect(updateInputs()).toMatchObject([
+        {
+          UpdateExpression: expect.stringContaining('trialEndsAt = :trialEndsAt'),
+          ExpressionAttributeValues: {
+            ':status': { S: SubscriptionStatus.Trialing },
+            ':trialEndsAt': { S: '2027-01-06T08:51:30.000Z' },
+          },
+        },
+      ]);
+    });
+
+    it('writes no trial end for a paying subscription that still carries the trial it converted from', async () => {
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'active', trial_end: 1600000000 }),
+      );
+
+      await deliver();
+
+      expect(updateInputs()).toMatchObject([
+        { UpdateExpression: expect.not.stringContaining('trialEndsAt') },
+      ]);
+      expect(updateInputs()[0].ExpressionAttributeValues).not.toHaveProperty(':trialEndsAt');
+    });
+
     it('leaves the row to the deletion when Stripe has already canceled the subscription', async () => {
       setupStripeEvent('customer.subscription.updated', mockSubscription({ status: 'active' }));
       mockSubscriptionsRetrieve.mockResolvedValue(mockSubscription({ status: 'canceled' }));

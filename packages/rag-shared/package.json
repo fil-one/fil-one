@@ -10,9 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "^3.1178.0",
-    "@aws-sdk/client-s3vectors": "^3.1178.0",
-    "@smithy/types": "^4.20.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1184.0",
+    "@aws-sdk/client-s3vectors": "^3.1184.0",
+    "@smithy/types": "^4.21.0",
     "fast-xml-parser": "^5.12.1",
     "unpdf": "^2.1.0",
     "zod": "^4.6.7"

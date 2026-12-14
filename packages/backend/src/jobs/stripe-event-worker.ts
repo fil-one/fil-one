@@ -347,11 +347,18 @@ async function updateBillingRecord({
   orgId,
 }: UpdateBillingRecordParams): Promise<void> {
   const backfill = orgIdBackfill(orgId);
+  // Stripe's trial runs on through our grace period (create-billing-trial), so
+  // ours ends that much earlier. Follows a trial extended in Stripe.
+  const trialEndsAt =
+    mappedStatus === SubscriptionStatus.Trialing && subscription.trial_end
+      ? new Date((subscription.trial_end - TRIAL_GRACE_DAYS * 24 * 60 * 60) * 1000).toISOString()
+      : undefined;
   await updateSubscriptionByUser(
     { userId, orgId },
     {
-      UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
+      UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${trialEndsAt ? ', trialEndsAt = :trialEndsAt' : ''}${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
       ExpressionAttributeValues: {
+        ...(trialEndsAt ? { ':trialEndsAt': { S: trialEndsAt } } : {}),
         ':subId': { S: subscription.id },
         ':status': { S: mappedStatus },
         ':periodEnd': {

@@ -135,8 +135,10 @@ describe('change-trial-limits handler', () => {
     const update = ddbMock
       .commandCalls(TransactWriteItemsCommand)[0]
       ?.args[0].input.TransactItems?.find((item) => item.Update)?.Update;
-    expect(update?.ExpressionAttributeValues).toMatchObject({
-      ':trialEndsAt': { S: NAMED_TRIAL_END },
+    expect(update?.ExpressionAttributeValues).toStrictEqual({
+      ':trialing': { S: 'trialing' },
+      ':subscriptionId': { S: expect.any(String) },
+      ':now': { S: expect.any(String) },
       ':storage': { N: String(storageCapBytes) },
       ':egress': { N: String(egressCapBytes) },
     });
