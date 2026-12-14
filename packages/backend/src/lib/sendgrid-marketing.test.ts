@@ -2,10 +2,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Stage } from '@filone/shared';
 import { sstResourceMock } from '../test/sst-resource-mock.ts';
 
+// A shared object, so a test can swap the list ID for the placeholder.
+const marketingListId = vi.hoisted(() => ({ value: 'any-list-id' }));
+
 vi.mock('sst', () =>
   sstResourceMock({
     SendGridApiKey: { value: 'any-sendgrid-key' },
-    SendGridMarketingListId: { value: 'any-list-id' },
+    SendGridMarketingListId: marketingListId,
     SendGridMarketingGroupId: { value: 'any-group' },
   }),
 );
@@ -16,6 +19,7 @@ vi.stubGlobal('fetch', mockFetch);
 import {
   addMarketingContact,
   isSubscribedToMarketing,
+  MARKETING_LIST_ID_PLACEHOLDER,
   subscribeToMarketing,
   unsubscribeFromMarketing,
 } from './sendgrid-marketing.ts';
@@ -28,6 +32,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
+  marketingListId.value = 'any-list-id';
 });
 
 afterEach(() => {
@@ -67,6 +72,20 @@ describe('addMarketingContact', () => {
     'adds nobody on the %s stage, which has no marketing list',
     async (stage) => {
       process.env.FILONE_STAGE = stage;
+
+      await expect(addMarketingContact(PERSON)).resolves.toStrictEqual({
+        added: false,
+        reason: 'stage_has_no_marketing_list',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Stage.Production, Stage.Staging])(
+    'adds nobody on %s while the list ID is still the placeholder',
+    async (stage) => {
+      process.env.FILONE_STAGE = stage;
+      marketingListId.value = MARKETING_LIST_ID_PLACEHOLDER;
 
       await expect(addMarketingContact(PERSON)).resolves.toStrictEqual({
         added: false,

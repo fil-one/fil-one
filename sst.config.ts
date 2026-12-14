@@ -112,9 +112,11 @@ export default $config({
     // The SendGrid Marketing list that marketing email goes to. A form adds a
     // person only when they tick its opt-in box (lib/sendgrid-marketing.ts).
     // Not a credential, but it differs per stage and exists only where
-    // SendGrid does.
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
     const sendGridMarketingListId =
-      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId') : undefined;
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
     // The SendGrid unsubscribe group every marketing send uses. Turning
     // marketing email off suppresses the address in this group only, so
     // transactional mail still reaches it (lib/sendgrid-marketing.ts).
