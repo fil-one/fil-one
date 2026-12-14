@@ -70,7 +70,7 @@ export function StatusIndicator({ variant }: StatusIndicatorProps) {
         rel="noopener noreferrer"
         data-testid="system-status"
         aria-label={`System status: ${display.label}`}
-        className="group flex items-center rounded-md px-1.5 py-1 hover:bg-zinc-100 focus-visible:brand-outline"
+        className="group flex items-center rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
       >
         {dot}
         {/* Hidden until hover/focus, then it slides open. `max-w` animates where

@@ -373,17 +373,28 @@ export const AllTokens: Story = {
 
         <Section title="Animations">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-zinc-200 p-5">
-              <p className="mb-3 font-mono text-xs text-zinc-400">toast-slide-in</p>
-              <p className="text-sm text-zinc-600">
-                Used by{' '}
-                <code className="rounded-md bg-zinc-100 px-1 py-0.5 text-xs">.toast-item</code> —
-                slides in from the right with a fade (0.2s ease-out).
-              </p>
-              <div className="mt-3 font-mono text-xs text-zinc-400">
-                from: opacity 0, translateX(100%) → to: opacity 1, translateX(0)
+            {[
+              {
+                name: 'toast-enter',
+                use: 'rises 8px into place with a fade (200ms ease-out). Under reduced motion, toast-fade-in plays instead: the fade alone.',
+                frames: 'from: opacity 0, translateY(8px) → to: opacity 1, translateY(0)',
+              },
+              {
+                name: 'toast-exit',
+                use: 'fades out when dismissed or timed out (200ms ease-in), before the toast leaves the DOM.',
+                frames: 'to: opacity 0',
+              },
+            ].map(({ name, use, frames }) => (
+              <div key={name} className="rounded-xl border border-zinc-200 p-5">
+                <p className="mb-3 font-mono text-xs text-zinc-400">{name}</p>
+                <p className="text-sm text-zinc-600">
+                  Used by{' '}
+                  <code className="rounded-md bg-zinc-100 px-1 py-0.5 text-xs">.toast-item</code>:{' '}
+                  {use}
+                </p>
+                <div className="mt-3 font-mono text-xs text-zinc-400">{frames}</div>
               </div>
-            </div>
+            ))}
           </div>
         </Section>
       </div>

@@ -110,7 +110,9 @@ export function AccessKeyBucketScopeFields({
                     checked={selectedBuckets.includes(name)}
                     onChange={() => toggleBucket(name)}
                   />
-                  <span className="text-xs font-normal text-zinc-900">{name}</span>
+                  <span className="min-w-0 text-xs font-normal break-all text-zinc-900">
+                    {name}
+                  </span>
                 </label>
               ))}
             </div>

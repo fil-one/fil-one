@@ -6,7 +6,6 @@ import type { S3Region } from '@filone/shared';
 import { Button } from './Button';
 import { CopyButton } from './CopyButton';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from './Modal';
-import { Spinner } from './Spinner';
 import { useObjectActions } from '../lib/use-object-actions';
 
 const EXPIRY_OPTIONS = [
@@ -159,9 +158,9 @@ function ExpirySelector({
             disabled={disabled}
             onClick={() => onSelect(option)}
             className={clsx(
-              'rounded-md border px-3 py-1.5 text-ui transition-colors',
+              'h-(--control-height-sm) rounded-md border px-3 text-ui transition-colors duration-150 focus-visible:brand-outline',
               isSelected
-                ? 'border-blue-500 bg-blue-50 font-medium text-blue-600'
+                ? 'border-brand-600 bg-brand-50 font-medium text-brand-700'
                 : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50',
               disabled && 'cursor-not-allowed opacity-60',
             )}
@@ -191,12 +190,14 @@ function GeneratedLink({
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <div className="flex-1 overflow-hidden rounded-md bg-zinc-100 px-2.5 py-1.5">
-          <span className="block truncate font-mono text-xs text-zinc-900">{url}</span>
+          <span className="block truncate font-mono text-xs text-zinc-900" title={url}>
+            {url}
+          </span>
         </div>
         <CopyButton value={url} size="md" />
       </div>
-      <p className="text-xs text-amber-600">
-        Copy this link now — it won&rsquo;t be shown again after you close this dialog.
+      <p className="text-xs text-amber-700">
+        Copy this link now. It won&rsquo;t be shown again after you close this dialog.
       </p>
       <div className="flex items-center gap-2 text-ui text-zinc-500">
         <span>Expires</span>
@@ -205,19 +206,17 @@ function GeneratedLink({
           {shortExpiry}
         </span>
       </div>
-      <button
-        type="button"
+      <Button
+        variant="tertiary"
+        size="sm"
+        icon={ArrowClockwiseIcon}
         onClick={onRegenerate}
-        disabled={regenerating}
-        className="flex items-center gap-1.5 self-start text-ui text-zinc-600 hover:text-zinc-900 disabled:opacity-60"
+        loading={regenerating}
+        loadingLabel="Regenerating link"
+        className="self-start"
       >
-        {regenerating ? (
-          <Spinner ariaLabel="Regenerating link" size={12} />
-        ) : (
-          <ArrowClockwiseIcon size={12} />
-        )}
         Generate a new link
-      </button>
+      </Button>
     </div>
   );
 }

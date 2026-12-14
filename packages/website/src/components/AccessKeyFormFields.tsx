@@ -63,9 +63,9 @@ export function AccessKeyFormFields({
           invalidChars.length > 0
             ? `Not allowed: ${invalidChars.map((c) => `"${c}"`).join(', ')}`
             : overLimit
-              ? `${keyName.length}/${KEY_NAME_MAX_LENGTH} characters — too long`
+              ? `${keyName.length}/${KEY_NAME_MAX_LENGTH} characters, too long`
               : reservedName
-                ? `Names starting with "${RESERVED_KEY_NAME_PREFIX}" are reserved for FilOne.`
+                ? `Names starting with "${RESERVED_KEY_NAME_PREFIX}" are reserved for Fil One.`
                 : undefined
         }
       >

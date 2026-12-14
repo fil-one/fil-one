@@ -141,7 +141,7 @@ export function BucketSummary({ accessKey }: { accessKey: AccessKey }) {
   }
 
   const buckets = accessKey.buckets ?? [];
-  if (buckets.length === 0) return <span className="text-xs text-zinc-400">None</span>;
+  if (buckets.length === 0) return <span className="text-xs text-zinc-500">None</span>;
 
   const shown = buckets.slice(0, BUCKET_NAMES_INLINE_MAX);
   const rest = buckets.length - shown.length;
