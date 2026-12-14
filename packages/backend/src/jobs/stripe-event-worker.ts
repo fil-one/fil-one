@@ -23,15 +23,14 @@ import {
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import { isStripeContractBillingMode } from '../lib/contract-billing.ts';
 import {
-  alertContractBillingIssue,
-  ContractBillingAlertKind,
-} from '../lib/contract-billing-alert.ts';
-import {
   alertIfContractCancellation,
+  alertIfManualPastDueWriteRefused,
   finishDeletedCustomerSubscription,
   handleInvoiceOverdue,
   handlePaymentFailed,
   isDeletedStripeCustomer,
+  keepAccountOnCustomerDeleted,
+  noteUnchangedContractSubscription,
 } from './contract-stripe-events.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
@@ -250,16 +249,8 @@ async function updatePaymentMethod(
 async function handleCustomerDeleted(customer: Stripe.Customer): Promise<void> {
   // The customer.deleted payload carries the full pre-deletion Customer, including metadata.
   // We do NOT retrieve from Stripe — the customer no longer exists there.
-  // A contract customer disappearing is an alert, not account teardown.
-  if (isStripeContractBillingMode(customer.metadata)) {
-    alertContractBillingIssue({
-      kind: ContractBillingAlertKind.SubscriptionCanceled,
-      eventType: 'customer.deleted',
-      orgId: resolveOrgId(customer.metadata),
-      customerId: customer.id,
-    });
-    return;
-  }
+  // A contract or manual row is an alert, not account teardown.
+  if (await keepAccountOnCustomerDeleted(customer)) return;
   const userId = customer.metadata?.userId;
   if (!userId) {
     console.error('[stripe-webhook] customer.deleted has no metadata.userId; cannot resolve it', {
@@ -297,11 +288,9 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
 
   // A contract stays on its manual row. Writing the Stripe status here would
   // move it to past_due or canceled, and the access guard would lock it.
+  // past_due and unpaid alert instead of writing.
   if (isStripeContractBillingMode(subscription.metadata)) {
-    console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
-      subscriptionId: subscription.id,
-      stripeStatus: subscription.status,
-    });
+    await noteUnchangedContractSubscription(subscription);
     return;
   }
 
@@ -390,7 +379,7 @@ async function updateBillingRecord({
     mappedStatus === SubscriptionStatus.Trialing && subscription.trial_end
       ? new Date((subscription.trial_end - TRIAL_GRACE_DAYS * 24 * 60 * 60) * 1000).toISOString()
       : undefined;
-  await updateSubscriptionByUser(
+  const { refused } = await updateSubscriptionByUser(
     { userId, orgId },
     {
       UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${trialEndsAt ? ', trialEndsAt = :trialEndsAt' : ''}${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
@@ -414,6 +403,11 @@ async function updateBillingRecord({
       guardAgainstScrub: { caller: 'subscription.updated' },
     },
   );
+  await alertIfManualPastDueWriteRefused({
+    refused: refused === true,
+    subscription,
+    orgId,
+  });
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -495,7 +489,7 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
 
   const userId = customer.metadata?.userId;
   if (!userId) {
-    alertIfContractCancellation({
+    await alertIfContractCancellation({
       subscription,
       customer,
       customerId,
@@ -526,7 +520,8 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
         consistentRead: true,
       })
     : undefined;
-  if (alertIfContractCancellation({ subscription, customer, customerId, orgId, stored })) return;
+  if (await alertIfContractCancellation({ subscription, customer, customerId, orgId, stored }))
+    return;
   if (stored?.subscriptionStatus === SubscriptionStatus.Manual) {
     console.warn('[stripe-webhook] Skipping a cancellation for an org billed manually', {
       userId,

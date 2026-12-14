@@ -1,4 +1,5 @@
 import type Stripe from 'stripe';
+import { SubscriptionStatus } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   classifyContractInvoice,
@@ -12,7 +13,12 @@ import {
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import { emitDunningEscalation } from '../lib/stripe-webhook-metrics.ts';
 import { getStripeClient } from '../lib/stripe-client.ts';
-import { GRACE_STATE_PROJECTION, getSubscription } from '../lib/subscription-store.ts';
+import {
+  CONTRACT_MARK_PROJECTION,
+  findSubscriptionByStripeCustomerId,
+  GRACE_STATE_PROJECTION,
+  getSubscription,
+} from '../lib/subscription-store.ts';
 import type { SubscriptionRecord } from '../lib/dynamo-records.ts';
 
 export function isDeletedStripeCustomer(
@@ -25,13 +31,13 @@ export function isDeletedStripeCustomer(
  * A contract cancellation is an alert. The account is not locked and not
  * torn down. Returns whether this cancellation was a contract's.
  */
-export function alertIfContractCancellation(input: {
+export async function alertIfContractCancellation(input: {
   subscription: Stripe.Subscription;
   customer?: Stripe.Customer | Stripe.DeletedCustomer;
   customerId: string;
   orgId?: string;
   stored?: SubscriptionRecord;
-}): boolean {
+}): Promise<boolean> {
   const customerMetadata = metadataOf(input.customer);
   if (
     !isStripeContractBillingMode(input.subscription.metadata) &&
@@ -40,7 +46,7 @@ export function alertIfContractCancellation(input: {
   ) {
     return false;
   }
-  alertContractBillingIssue({
+  await alertContractBillingIssue({
     kind: ContractBillingAlertKind.SubscriptionCanceled,
     eventType: 'customer.subscription.deleted',
     orgId: input.orgId,
@@ -66,7 +72,7 @@ export async function finishDeletedCustomerSubscription(
       })
     : undefined;
   if (
-    alertIfContractCancellation({
+    await alertIfContractCancellation({
       subscription,
       customerId,
       orgId,
@@ -102,7 +108,7 @@ export function handlePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
       attemptCount: attemptCount,
     });
     if (!classified) return;
-    alertContractBillingIssue({
+    await alertContractBillingIssue({
       kind: ContractBillingAlertKind.PaymentFailed,
       eventType: 'invoice.payment_failed',
       orgId: classified.orgId,
@@ -121,7 +127,7 @@ export function handleInvoiceOverdue(invoice: Stripe.Invoice): Promise<void> {
       });
       return;
     }
-    alertContractBillingIssue({
+    await alertContractBillingIssue({
       kind: ContractBillingAlertKind.InvoiceOverdue,
       eventType: 'invoice.overdue',
       orgId: classified.orgId,
@@ -161,4 +167,126 @@ function metadataOf(
 ): Stripe.Metadata | null | undefined {
   if (!customer || isDeletedStripeCustomer(customer)) return undefined;
   return customer.metadata;
+}
+
+function isPastDueOrUnpaid(status: string): boolean {
+  return status === 'past_due' || status === 'unpaid';
+}
+
+function customerIdOf(
+  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined,
+): string | undefined {
+  if (!customer) return undefined;
+  return typeof customer === 'string' ? customer : customer.id;
+}
+
+/**
+ * A contract subscription update does not write the row.
+ *
+ * past_due and unpaid raise an alert. Any other status is left as it is,
+ * with a log line and no alert: an active contract is not a problem.
+ */
+export async function noteUnchangedContractSubscription(
+  subscription: Stripe.Subscription,
+): Promise<void> {
+  if (!isPastDueOrUnpaid(subscription.status)) {
+    console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
+      subscriptionId: subscription.id,
+      stripeStatus: subscription.status,
+    });
+    return;
+  }
+  await alertPastDueSubscription(subscription, resolveOrgId(subscription.metadata));
+}
+
+/**
+ * The status write was refused. When the row is manual and Stripe says
+ * past_due or unpaid, that refusal is the contract signal the metadata missed.
+ */
+export async function alertIfManualPastDueWriteRefused(input: {
+  refused: boolean;
+  subscription: Stripe.Subscription;
+  orgId: string | undefined;
+}): Promise<void> {
+  if (!input.refused || !input.orgId || !isPastDueOrUnpaid(input.subscription.status)) return;
+  const stored = await getSubscription(input.orgId, {
+    projectionExpression: CONTRACT_MARK_PROJECTION,
+    consistentRead: true,
+  });
+  if (stored?.subscriptionStatus !== SubscriptionStatus.Manual) return;
+  await alertPastDueSubscription(input.subscription, input.orgId);
+}
+
+async function alertPastDueSubscription(
+  subscription: Stripe.Subscription,
+  orgId: string | undefined,
+): Promise<void> {
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.SubscriptionPastDue,
+    eventType: 'customer.subscription.updated',
+    orgId,
+    customerId: customerIdOf(subscription.customer),
+    subscriptionId: subscription.id,
+    stripeStatus: subscription.status,
+  });
+}
+
+/**
+ * customer.deleted keeps the account when the billing row is manual or a
+ * contract, or the customer itself is tagged as a contract.
+ *
+ * The row is read by org when the customer names one. Otherwise it is found
+ * by stripeCustomerId, because that event may carry no org. Returns whether
+ * the account was kept.
+ */
+export async function keepAccountOnCustomerDeleted(customer: Stripe.Customer): Promise<boolean> {
+  const orgId = resolveOrgId(customer.metadata);
+  const stored = orgId
+    ? await getSubscription(orgId, {
+        projectionExpression: GRACE_STATE_PROJECTION,
+        consistentRead: true,
+      })
+    : await findSubscriptionByStripeCustomerId(customer.id);
+  if (
+    stored?.subscriptionStatus !== SubscriptionStatus.Manual &&
+    !isStripeContractBillingMode(customer.metadata)
+  ) {
+    return false;
+  }
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.SubscriptionCanceled,
+    eventType: 'customer.deleted',
+    orgId: orgId ?? stored?.orgId,
+    customerId: customer.id,
+  });
+  return true;
+}
+
+/**
+ * Whether this subscription must not be canceled, because it or its customer
+ * is tagged billing_mode=contract. Alerts and returns true when it must stay.
+ */
+export async function contractSubscriptionMustNotBeCanceled(
+  subscription: Stripe.Subscription,
+  orgId: string,
+): Promise<boolean> {
+  if (!(await isContractStripeSubscription(subscription))) return false;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.CancelSkipped,
+    eventType: 'grace-period-enforcer',
+    orgId,
+    customerId: customerIdOf(subscription.customer),
+    subscriptionId: subscription.id,
+    stripeStatus: subscription.status,
+  });
+  return true;
+}
+
+async function isContractStripeSubscription(subscription: Stripe.Subscription): Promise<boolean> {
+  if (isStripeContractBillingMode(subscription.metadata)) return true;
+  const customerId = customerIdOf(subscription.customer);
+  if (!customerId) return false;
+  const customer = await getStripeClient().customers.retrieve(customerId);
+  if (isDeletedStripeCustomer(customer)) return false;
+  return isStripeContractBillingMode(customer.metadata);
 }

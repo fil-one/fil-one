@@ -15,7 +15,7 @@
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
 // tenants and disables them when it ends, and the customer can pay by card in
-// the meantime.
+// the meantime. A row with billingMode=contract is refused and left as it is.
 //
 // The write only touches the billing row. An org that was in a grace period or
 // canceled may still have write-locked or disabled tenants, and the run warns

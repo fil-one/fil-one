@@ -34,7 +34,8 @@ const LOCKING_STATUSES: ReadonlySet<string> = new Set([
  *
  * Reverting starts the paid grace period a lapsed subscription gets: the
  * enforcer then write-locks the tenants and disables them when it ends, and the
- * customer can pay by card to keep the account in the meantime.
+ * customer can pay by card to keep the account in the meantime. A row marked
+ * `billingMode=contract` is refused, so a contract is never moved into grace.
  */
 export function planManualBilling({
   mode,
@@ -52,37 +53,9 @@ export function planManualBilling({
   contract?: boolean;
 }): Result<ManualBillingPlan> {
   if (!row) return { ok: false, refusal: 'The org has no billing row.' };
-  if (mode === 'revert' && contract) {
-    return { ok: false, refusal: 'Cannot mark a contract while reverting manual billing.' };
-  }
+  if (mode === 'revert') return planRevert(row, now, contract);
   const from = row.subscriptionStatus;
   const expected = expectedStatus(from);
-
-  if (mode === 'revert') {
-    if (from !== SubscriptionStatus.Manual) {
-      return {
-        ok: false,
-        refusal: `The org is not billed manually (it is ${from ?? 'without a status'}).`,
-      };
-    }
-    return {
-      ok: true,
-      value: {
-        update: {
-          UpdateExpression:
-            'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
-          ConditionExpression: expected.condition,
-          ExpressionAttributeValues: {
-            ':to': { S: SubscriptionStatus.GracePeriod },
-            ...expected.values,
-            ':now': { S: now.toISOString() },
-            ':grace': { S: new Date(now.getTime() + PAID_GRACE_DAYS * DAY_MS).toISOString() },
-          },
-        },
-        warnings: [],
-      },
-    };
-  }
 
   // Already manual: the contract flag is the only change. Status stays manual.
   if (contract && from === SubscriptionStatus.Manual) {
@@ -131,6 +104,48 @@ export function planManualBilling({
                 'This script does not unlock them.',
             ]
           : [],
+    },
+  };
+}
+
+function planRevert(
+  row: Pick<SubscriptionRecord, 'subscriptionStatus' | 'billingMode'>,
+  now: Date,
+  contract: boolean,
+): Result<ManualBillingPlan> {
+  if (row.billingMode === BillingMode.Contract) {
+    return {
+      ok: false,
+      refusal:
+        'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
+    };
+  }
+  if (contract) {
+    return { ok: false, refusal: 'Cannot mark a contract while reverting manual billing.' };
+  }
+  const from = row.subscriptionStatus;
+  if (from !== SubscriptionStatus.Manual) {
+    return {
+      ok: false,
+      refusal: `The org is not billed manually (it is ${from ?? 'without a status'}).`,
+    };
+  }
+  const expected = expectedStatus(from);
+  return {
+    ok: true,
+    value: {
+      update: {
+        UpdateExpression:
+          'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
+        ConditionExpression: expected.condition,
+        ExpressionAttributeValues: {
+          ':to': { S: SubscriptionStatus.GracePeriod },
+          ...expected.values,
+          ':now': { S: now.toISOString() },
+          ':grace': { S: new Date(now.getTime() + PAID_GRACE_DAYS * DAY_MS).toISOString() },
+        },
+      },
+      warnings: [],
     },
   };
 }

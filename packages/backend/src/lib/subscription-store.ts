@@ -117,6 +117,46 @@ export const GRACE_STATE_PROJECTION =
 export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode';
 
 /**
+ * The billing row whose `stripeCustomerId` is this customer, if there is one.
+ *
+ * The table is keyed by org and has no index on the customer id. `customer.deleted`
+ * is the reader: it has to find a manual row when the deleted customer names no org.
+ */
+export async function findSubscriptionByStripeCustomerId(customerId: string): Promise<
+  | {
+      orgId: string;
+      subscriptionStatus?: string;
+      billingMode?: string;
+    }
+  | undefined
+> {
+  const rows = await scanSubscriptions<{
+    pk: string;
+    orgId: string;
+    userId?: string;
+    subscriptionId?: string;
+    subscriptionStatus?: string;
+    billingMode?: string;
+  }>({
+    job: 'customer-deleted',
+    filterExpression: 'sk = :sk AND stripeCustomerId = :customerId',
+    expressionAttributeValues: {
+      ':sk': { S: SubscriptionKeys.sk() },
+      ':customerId': { S: customerId },
+    },
+    limit: 1,
+    select: (record, owner) => ({
+      ...owner,
+      ...(typeof record.subscriptionStatus === 'string'
+        ? { subscriptionStatus: record.subscriptionStatus }
+        : {}),
+      ...(typeof record.billingMode === 'string' ? { billingMode: record.billingMode } : {}),
+    }),
+  });
+  return rows[0];
+}
+
+/**
  * A condition clause, and its value, that refuses a write to an org billed by
  * hand. Stripe events about the customer such an org signed up with keep
  * arriving, and none of them may change its status or start its teardown.

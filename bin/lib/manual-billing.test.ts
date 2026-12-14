@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import { planManualBilling } from './manual-billing.ts';
 
@@ -211,5 +211,22 @@ describe('planManualBilling, reverting manual billing', () => {
         now: NOW,
       }),
     ).toStrictEqual({ ok: false, refusal: 'The org is not billed manually (it is active).' });
+  });
+
+  it('refuses to put a contract row into the grace period', () => {
+    expect(
+      planManualBilling({
+        mode: 'revert',
+        row: {
+          subscriptionStatus: SubscriptionStatus.Manual,
+          billingMode: BillingMode.Contract,
+        },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: false,
+      refusal:
+        'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
+    });
   });
 });

@@ -73,6 +73,16 @@ export default $config({
     const stripeSecretKey = new sst.Secret('StripeSecretKey');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
+    // Contract alerts DM one Slack user while that path is in testing.
+    // The Lambda reads the env names. Values are set per stage with
+    // `sst secret set`, never in this file. Unset, the worker logs and skips
+    // chat.postMessage. Deploy of a stage fails until both secrets exist.
+    const slackBotToken = new sst.Secret('SlackBotToken');
+    const slackAlertsDmUserId = new sst.Secret('SlackAlertsDmUserId');
+    const contractAlertEnv = {
+      SLACK_BOT_TOKEN: slackBotToken.value,
+      SLACK_ALERTS_DM_USER_ID: slackAlertsDmUserId.value,
+    };
     // The Stripe meter every storage report writes to: the usage cron, its
     // orchestrator, and the account teardown's final report before it cancels.
     const stripeMeterEventName = 'gb_month_meter';
@@ -1161,11 +1171,12 @@ export default $config({
     const stripeEventWorker = createFn('StripeEventWorker', {
       handler: 'packages/backend/src/jobs/stripe-event-worker.handler',
       // Billing and user tables, Stripe secrets and orchestrator tokens, plus
-      // the queue it consumes.
-      link: [...allResources, stripeEventQueue],
+      // the queue it consumes. Slack secrets are the contract-alert DM only.
+      link: [...allResources, stripeEventQueue, slackBotToken, slackAlertsDmUserId],
       environment: {
         ...orchestratorEnv,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        ...contractAlertEnv,
       },
       // Each region's status sync retries with 1s/2s/4s backoff on both its
       // probe and its update.
@@ -1700,8 +1711,17 @@ export default $config({
     const gracePeriodEnforcer = createFn('GracePeriodEnforcer', {
       handler: 'packages/backend/src/jobs/grace-period-enforcer.handler',
       // Stripe: the subscription behind an expired grace period is canceled there.
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
-      environment: orchestratorEnv,
+      // Slack secrets are the contract-alert DM only.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
+      environment: { ...orchestratorEnv, ...contractAlertEnv },
       timeout: '300 seconds',
       memory: '256 MB',
     });
