@@ -35,12 +35,13 @@ export interface OpenContractPeriod {
 }
 
 /**
- * The subscription has no open period yet.
+ * The subscription has no period that contains the current time.
  *
- * TODO(sc-1808): a contract that starts in the future, before its first
- * period, is this case. The PRD leaves the schedule and billing anchor open.
- * Callers skip the report. They do not fall back to dates stored on the
- * billing row, which go stale because webhook writes skip a manual row.
+ * That is a start still in the future, a missing bound, or an end that has
+ * already passed. TODO(sc-1808): a contract that starts in the future, before
+ * its first period, is this case. The PRD leaves the schedule and billing
+ * anchor open. Callers skip the report. They do not fall back to dates stored
+ * on the billing row, which go stale because webhook writes skip a manual row.
  */
 export interface ContractPeriodNotStarted {
   notStarted: true;
@@ -52,11 +53,132 @@ export function readContractPeriodStart(
   subscription: Stripe.Subscription,
   nowMs: number,
 ): ContractPeriod {
-  const start = subscription.items.data.at(0)?.current_period_start;
-  if (start === undefined || start <= 0 || start * 1000 > nowMs) {
+  const item = subscription.items.data.at(0);
+  const start = item?.current_period_start;
+  const end = item?.current_period_end;
+  // The end is exclusive: a period that ends at this instant is already closed.
+  if (
+    start === undefined ||
+    end === undefined ||
+    start <= 0 ||
+    end <= 0 ||
+    start * 1000 > nowMs ||
+    end * 1000 <= nowMs
+  ) {
     return { notStarted: true };
   }
   return { periodStart: new Date(start * 1000).toISOString() };
+}
+
+/** Why the usage run must not meter this contract row. */
+export const ContractMeterSkipReason = {
+  MissingSubscription: 'missing_subscription',
+  SubscriptionMissing: 'subscription_missing',
+  SubscriptionEnded: 'subscription_ended',
+  Untagged: 'not_tagged_contract',
+  NoOpenPeriod: 'no_open_period',
+} as const;
+export type ContractMeterSkipReason =
+  (typeof ContractMeterSkipReason)[keyof typeof ContractMeterSkipReason];
+
+export type ContractMeterDecision =
+  | { ok: true; periodStart: string }
+  | { ok: false; reason: ContractMeterSkipReason };
+
+/**
+ * Whether a manual contract row may be metered from this Stripe subscription.
+ *
+ * The id stored on the row is not enough: it may still be the trial the org
+ * signed up with, or a contract Stripe has already ended. Meter only when the
+ * subscription is still open, tagged `billing_mode=contract` on itself or its
+ * customer, and the current time sits inside the item's current period.
+ */
+export async function decideContractMeter(input: {
+  subscriptionId: string | undefined;
+  nowMs: number;
+  retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
+  retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
+  isResourceMissing: (error: unknown) => boolean;
+}): Promise<ContractMeterDecision> {
+  if (!input.subscriptionId) {
+    return { ok: false, reason: ContractMeterSkipReason.MissingSubscription };
+  }
+  const subscription = await retrieveOpenSubscription(input.subscriptionId, input);
+  if (!subscription.ok) return subscription;
+  if (isClosedStripeSubscription(subscription.subscription)) {
+    return { ok: false, reason: ContractMeterSkipReason.SubscriptionEnded };
+  }
+  const tagged = await isTaggedContract(subscription.subscription, input);
+  if (!tagged) return { ok: false, reason: ContractMeterSkipReason.Untagged };
+  const period = readContractPeriodStart(subscription.subscription, input.nowMs);
+  if ('notStarted' in period) return { ok: false, reason: ContractMeterSkipReason.NoOpenPeriod };
+  return { ok: true, periodStart: period.periodStart };
+}
+
+async function retrieveOpenSubscription(
+  subscriptionId: string,
+  input: {
+    retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
+    isResourceMissing: (error: unknown) => boolean;
+  },
+): Promise<
+  { ok: true; subscription: Stripe.Subscription } | { ok: false; reason: ContractMeterSkipReason }
+> {
+  try {
+    return { ok: true, subscription: await input.retrieveSubscription(subscriptionId) };
+  } catch (error) {
+    if (input.isResourceMissing(error)) {
+      return { ok: false, reason: ContractMeterSkipReason.SubscriptionMissing };
+    }
+    throw error;
+  }
+}
+
+function isClosedStripeSubscription(subscription: Stripe.Subscription): boolean {
+  if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired') {
+    return true;
+  }
+  return typeof subscription.ended_at === 'number' && subscription.ended_at > 0;
+}
+
+async function isTaggedContract(
+  subscription: Stripe.Subscription,
+  input: {
+    retrieveCustomer: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
+    isResourceMissing: (error: unknown) => boolean;
+  },
+): Promise<boolean> {
+  if (isStripeContractBillingMode(subscription.metadata)) return true;
+  const customerId = stripeCustomerId(subscription.customer);
+  if (!customerId) return false;
+  try {
+    const customer = await input.retrieveCustomer(customerId);
+    if ('deleted' in customer && customer.deleted) return false;
+    return isStripeContractBillingMode(customer.metadata);
+  } catch (error) {
+    if (input.isResourceMissing(error)) return false;
+    throw error;
+  }
+}
+
+function stripeCustomerId(
+  customer: Stripe.Subscription['customer'] | null | undefined,
+): string | undefined {
+  if (!customer) return undefined;
+  return typeof customer === 'string' ? customer : customer.id;
+}
+
+/**
+ * A failed card on a self-serve subscription.
+ *
+ * Decided from the invoice payload alone, so the failed-payment metric can be
+ * emitted before any Stripe or Dynamo lookup. A contract tag on the invoice
+ * or its subscription snapshot, and an invoice Stripe emails (`send_invoice`),
+ * are not that metric.
+ */
+export function isSelfServeCardFailure(invoice: Stripe.Invoice): boolean {
+  if (invoice.collection_method === 'send_invoice') return false;
+  return !invoiceCarriesContractBillingMode(invoice);
 }
 
 export interface ContractInvoiceClassification {

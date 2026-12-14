@@ -4,6 +4,7 @@ import { resolveOrgId } from '../lib/billing-org-lookup.ts';
 import {
   classifyContractInvoice,
   isContractBillingRow,
+  isSelfServeCardFailure,
   isStripeContractBillingMode,
 } from '../lib/contract-billing.ts';
 import {
@@ -46,6 +47,11 @@ export async function alertIfContractCancellation(input: {
   ) {
     return false;
   }
+  // The row already names a different subscription. This event is a leftover
+  // trial, not the contract ending.
+  if (input.stored?.subscriptionId && input.stored.subscriptionId !== input.subscription.id) {
+    return false;
+  }
   await alertContractBillingIssue({
     kind: ContractBillingAlertKind.SubscriptionCanceled,
     eventType: 'customer.subscription.deleted',
@@ -81,6 +87,8 @@ export async function finishDeletedCustomerSubscription(
   ) {
     return;
   }
+  // A leftover subscription on a contract row is not account teardown.
+  if (isContractBillingRow(stored)) return;
 
   const userId = subscription.metadata?.userId;
   if (!userId) {
@@ -100,13 +108,10 @@ export async function finishDeletedCustomerSubscription(
 }
 
 export function handlePaymentFailed(invoice: Stripe.Invoice): Promise<void> {
+  // Before any Stripe or Dynamo lookup, so a failed lookup cannot drop the
+  // self-serve card metric. Contract and send_invoice invoices are left out.
+  if (isSelfServeCardFailure(invoice)) emitSelfServeCardFailure(invoice);
   return handleContractInvoice(invoice, async (classified) => {
-    const attemptCount = invoice.attempt_count ?? 0;
-    emitDunningEscalation({
-      stage: attemptCount <= 1 ? 'entered' : 'retry',
-      reason: invoice.last_finalization_error?.code ?? 'unknown',
-      attemptCount: attemptCount,
-    });
     if (!classified) return;
     await alertContractBillingIssue({
       kind: ContractBillingAlertKind.PaymentFailed,
@@ -162,6 +167,15 @@ async function handleContractInvoice(
   await then(classified.contract ? classified : undefined);
 }
 
+function emitSelfServeCardFailure(invoice: Stripe.Invoice): void {
+  const attemptCount = invoice.attempt_count ?? 0;
+  emitDunningEscalation({
+    stage: attemptCount <= 1 ? 'entered' : 'retry',
+    reason: invoice.last_finalization_error?.code ?? 'unknown',
+    attemptCount: attemptCount,
+  });
+}
+
 function metadataOf(
   customer: Stripe.Customer | Stripe.DeletedCustomer | undefined,
 ): Stripe.Metadata | null | undefined {
@@ -183,38 +197,66 @@ function customerIdOf(
 /**
  * A contract subscription update does not write the row.
  *
- * past_due and unpaid raise an alert. Any other status is left as it is,
- * with a log line and no alert: an active contract is not a problem.
+ * past_due and unpaid raise an alert. A subscription set to cancel at period
+ * end, or with cancel_at set, raises one too. Any other status is left as it
+ * is, with a log line and no alert.
  */
 export async function noteUnchangedContractSubscription(
   subscription: Stripe.Subscription,
 ): Promise<void> {
-  if (!isPastDueOrUnpaid(subscription.status)) {
-    console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
-      subscriptionId: subscription.id,
-      stripeStatus: subscription.status,
-    });
+  if (isPastDueOrUnpaid(subscription.status)) {
+    await alertPastDueSubscription(subscription, resolveOrgId(subscription.metadata));
     return;
   }
-  await alertPastDueSubscription(subscription, resolveOrgId(subscription.metadata));
+  if (isCancellationScheduled(subscription)) {
+    await alertScheduledCancellation(subscription);
+    return;
+  }
+  console.info('[stripe-webhook] Leaving a contract subscription row unchanged', {
+    subscriptionId: subscription.id,
+    stripeStatus: subscription.status,
+  });
 }
 
 /**
  * The status write was refused. When the row is manual and Stripe says
- * past_due or unpaid, that refusal is the contract signal the metadata missed.
+ * past_due or unpaid, or the subscription is set to cancel, that refusal is
+ * the contract signal the metadata missed.
  */
 export async function alertIfManualPastDueWriteRefused(input: {
   refused: boolean;
   subscription: Stripe.Subscription;
   orgId: string | undefined;
 }): Promise<void> {
-  if (!input.refused || !input.orgId || !isPastDueOrUnpaid(input.subscription.status)) return;
+  const pastDue = isPastDueOrUnpaid(input.subscription.status);
+  const scheduled = isCancellationScheduled(input.subscription);
+  if (!input.refused || !input.orgId || (!pastDue && !scheduled)) return;
   const stored = await getSubscription(input.orgId, {
     projectionExpression: CONTRACT_MARK_PROJECTION,
     consistentRead: true,
   });
   if (stored?.subscriptionStatus !== SubscriptionStatus.Manual) return;
-  await alertPastDueSubscription(input.subscription, input.orgId);
+  if (pastDue) await alertPastDueSubscription(input.subscription, input.orgId);
+  if (scheduled) await alertScheduledCancellation(input.subscription, input.orgId);
+}
+
+function isCancellationScheduled(subscription: Stripe.Subscription): boolean {
+  if (subscription.cancel_at_period_end === true) return true;
+  return typeof subscription.cancel_at === 'number' && subscription.cancel_at > 0;
+}
+
+async function alertScheduledCancellation(
+  subscription: Stripe.Subscription,
+  orgId = resolveOrgId(subscription.metadata),
+): Promise<void> {
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.CancelScheduled,
+    eventType: 'customer.subscription.updated',
+    orgId,
+    customerId: customerIdOf(subscription.customer),
+    subscriptionId: subscription.id,
+    stripeStatus: subscription.status,
+  });
 }
 
 async function alertPastDueSubscription(
@@ -254,7 +296,7 @@ export async function keepAccountOnCustomerDeleted(customer: Stripe.Customer): P
     return false;
   }
   await alertContractBillingIssue({
-    kind: ContractBillingAlertKind.SubscriptionCanceled,
+    kind: ContractBillingAlertKind.CustomerDeleted,
     eventType: 'customer.deleted',
     orgId: orgId ?? stored?.orgId,
     customerId: customer.id,

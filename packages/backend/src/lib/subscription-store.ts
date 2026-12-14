@@ -111,7 +111,7 @@ export const BILLING_IDENTITY_PROJECTION = 'stripeCustomerId, subscriptionId';
  * plus the contract mark so a contract row alerts instead of entering grace.
  */
 export const GRACE_STATE_PROJECTION =
-  'subscriptionStatus, billingMode, canceledAt, gracePeriodEndsAt, trialEndsAt';
+  'subscriptionStatus, billingMode, subscriptionId, canceledAt, gracePeriodEndsAt, trialEndsAt';
 
 /** The attributes that say whether a manual row is a contract. */
 export const CONTRACT_MARK_PROJECTION = 'subscriptionStatus, billingMode';

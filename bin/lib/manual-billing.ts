@@ -3,7 +3,6 @@
 
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { BillingMode, PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
-import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 
 export type ManualBillingMode = 'set' | 'revert';
 
@@ -44,7 +43,7 @@ export function planManualBilling({
   contract = false,
 }: {
   mode: ManualBillingMode;
-  row: Pick<SubscriptionRecord, 'subscriptionStatus' | 'billingMode'> | undefined;
+  row: { subscriptionStatus?: SubscriptionStatus; billingMode?: string } | undefined;
   now: Date;
   /**
    * Mark the row as a contract. The status stays, or becomes, `manual`, so
@@ -109,7 +108,7 @@ export function planManualBilling({
 }
 
 function planRevert(
-  row: Pick<SubscriptionRecord, 'subscriptionStatus' | 'billingMode'>,
+  row: { subscriptionStatus?: SubscriptionStatus; billingMode?: string },
   now: Date,
   contract: boolean,
 ): Result<ManualBillingPlan> {
@@ -131,22 +130,45 @@ function planRevert(
     };
   }
   const expected = expectedStatus(from);
+  const mark = unchangedContractMark(row.billingMode);
   return {
     ok: true,
     value: {
       update: {
         UpdateExpression:
           'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
-        ConditionExpression: expected.condition,
+        ConditionExpression: `${expected.condition} AND ${mark.condition}`,
         ExpressionAttributeValues: {
           ':to': { S: SubscriptionStatus.GracePeriod },
           ...expected.values,
+          ...mark.values,
           ':now': { S: now.toISOString() },
           ':grace': { S: new Date(now.getTime() + PAID_GRACE_DAYS * DAY_MS).toISOString() },
         },
       },
       warnings: [],
     },
+  };
+}
+
+/**
+ * The contract mark must still be what this run read.
+ *
+ * A concurrent `--contract` otherwise matches `subscriptionStatus = manual`
+ * and this revert would clear the mark and start grace. No mark on the read
+ * requires the attribute to still be absent. A mark that was read must still
+ * be that value, or already gone.
+ */
+function unchangedContractMark(billingMode: string | undefined): {
+  condition: string;
+  values: Record<string, AttributeValue>;
+} {
+  if (!billingMode) {
+    return { condition: 'attribute_not_exists(billingMode)', values: {} };
+  }
+  return {
+    condition: '(attribute_not_exists(billingMode) OR billingMode = :seenBillingMode)',
+    values: { ':seenBillingMode': { S: billingMode } },
   };
 }
 

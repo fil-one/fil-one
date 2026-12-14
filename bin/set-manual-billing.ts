@@ -22,7 +22,8 @@
 // when it was; unlock those by hand.
 //
 // DRY RUN BY DEFAULT; --execute writes. The write is conditioned on the status
-// the run read, so a row a Stripe event changed in between is left alone.
+// the run read and, for a revert, on the contract mark still being absent or
+// still the value that was read. A row that changed in between is refused.
 //
 //   ./bin/set-manual-billing.ts --stage production --org-id <orgId>
 //   ./bin/set-manual-billing.ts --stage production --org-id <orgId> --execute
@@ -114,9 +115,11 @@ try {
   await dynamo.send(new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }));
 } catch (err) {
   if (err instanceof ConditionalCheckFailedException) {
-    console.error(
-      'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.',
-    );
+    const changed =
+      mode === 'revert'
+        ? 'Refused: the billing row changed since it was read. A contract mark may have been added, or account teardown may have scrubbed it. Nothing was written.'
+        : 'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.';
+    console.error(changed);
     process.exit(1);
   }
   throw err;

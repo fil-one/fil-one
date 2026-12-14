@@ -16,6 +16,12 @@ export const ContractBillingAlertKind = {
   SubscriptionPastDue: 'subscription_past_due',
   /** The grace enforcer refused to cancel a contract subscription. */
   CancelSkipped: 'cancel_skipped',
+  /** An active contract is set to end, before Stripe deletes it. */
+  CancelScheduled: 'cancel_scheduled',
+  /** The Stripe customer was deleted. The subscription was not. */
+  CustomerDeleted: 'customer_deleted',
+  /** The daily usage run skipped a contract row instead of metering it. */
+  UsageSkipped: 'usage_skipped',
 } as const;
 export type ContractBillingAlertKind =
   (typeof ContractBillingAlertKind)[keyof typeof ContractBillingAlertKind];
@@ -30,6 +36,8 @@ export interface ContractBillingAlert {
   invoiceId?: string;
   /** Stripe's subscription status, when the alert is about past_due or unpaid. */
   stripeStatus?: string;
+  /** Why a usage run skipped the row. A fixed code, never a secret or a payload. */
+  reason?: string;
 }
 
 /**
@@ -59,6 +67,7 @@ export async function alertContractBillingIssue(alert: ContractBillingAlert): Pr
 export function formatContractBillingAlert(alert: ContractBillingAlert): string {
   const lines = ['Contract billing alert', `Kind: ${alert.kind}`, `Event: ${alert.eventType}`];
   if (alert.stripeStatus) lines.push(`Stripe status: ${alert.stripeStatus}`);
+  if (alert.reason) lines.push(`Reason: ${alert.reason}`);
   if (alert.orgId) lines.push(`Org: ${alert.orgId}`);
   if (alert.customerId) lines.push(`Customer: ${alert.customerId}`);
   if (alert.subscriptionId) lines.push(`Subscription: ${alert.subscriptionId}`);

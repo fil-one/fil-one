@@ -9,7 +9,11 @@ import {
   type TenantStatus,
   type TrialCapOverrides,
 } from '@filone/shared';
-import { readContractPeriodStart } from '../lib/contract-billing.ts';
+import { decideContractMeter } from '../lib/contract-billing.ts';
+import {
+  alertContractBillingIssue,
+  ContractBillingAlertKind,
+} from '../lib/contract-billing-alert.ts';
 import {
   getCustomerExistence,
   getStripeClient,
@@ -34,7 +38,11 @@ export interface UsageReportingWorkerPayload {
    */
   userId?: string;
   orgName?: string;
-  subscriptionId: string;
+  /**
+   * Absent when the billing row names no Stripe subscription. A contract row
+   * in that state is not metered.
+   */
+  subscriptionId?: string;
   stripeCustomerId: string;
   /**
    * The stored period for a self-serve row. Absent for a contract: the worker
@@ -140,9 +148,9 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
   const now = new Date().toISOString();
   const isTrial = subscriptionStatus === 'trialing';
   const currentPeriodStart = isContract
-    ? await resolveContractPeriodStart(subscriptionId)
+    ? await resolveContractPeriodStart({ orgId, customerId: stripeCustomerId, subscriptionId })
     : event.currentPeriodStart;
-  if (!currentPeriodStart) return;
+  if (!currentPeriodStart || !subscriptionId) return;
 
   const usage = await reportOrgUsage({
     orgId,
@@ -411,36 +419,39 @@ async function reconcileDeletedCustomer(params: {
 /**
  * The open period on the contract subscription, read from Stripe.
  *
- * A missing subscription is logged and skipped: it is not account deletion.
+ * The id on the row is checked, not trusted: a canceled, untagged, or closed
+ * subscription is skipped and alerted. A missing subscription is the same.
  * Any other Stripe error is rethrown so the Lambda retries.
  *
  * TODO(sc-1808): a contract with no open period yet, including one whose
  * first period is still in the future, is not metered. The billing-modes PRD
  * leaves that schedule open. Stored dates on the row are not a fallback.
  */
-async function resolveContractPeriodStart(subscriptionId: string): Promise<string | undefined> {
-  let subscription;
-  try {
-    subscription = await getStripeClient().subscriptions.retrieve(subscriptionId);
-  } catch (error) {
-    if (isStripeResourceMissing(error)) {
-      console.warn('[usage-worker] Contract subscription is missing, skipping', {
-        subscriptionId,
-      });
-      return undefined;
-    }
-    throw error;
-  }
-
-  const period = readContractPeriodStart(subscription, Date.now());
-  if ('notStarted' in period) {
-    console.warn(
-      '[usage-worker] TODO contract subscription has no open period, skipping usage report',
-      { subscriptionId },
-    );
+async function resolveContractPeriodStart(input: {
+  orgId: string;
+  customerId: string;
+  subscriptionId: string | undefined;
+}): Promise<string | undefined> {
+  const stripe = getStripeClient();
+  const decision = await decideContractMeter({
+    subscriptionId: input.subscriptionId,
+    nowMs: Date.now(),
+    retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
+    retrieveCustomer: (id) => stripe.customers.retrieve(id),
+    isResourceMissing: isStripeResourceMissing,
+  });
+  if (!decision.ok) {
+    await alertContractBillingIssue({
+      kind: ContractBillingAlertKind.UsageSkipped,
+      eventType: 'usage-reporting-worker',
+      orgId: input.orgId,
+      customerId: input.customerId,
+      subscriptionId: input.subscriptionId,
+      reason: decision.reason,
+    });
     return undefined;
   }
-  return period.periodStart;
+  return decision.periodStart;
 }
 
 async function writeUsageAuditRecord(params: {

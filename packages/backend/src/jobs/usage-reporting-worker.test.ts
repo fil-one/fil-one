@@ -23,6 +23,7 @@ vi.mock('sst', () => ({
 
 const mockMeterEventsCreate = vi.fn().mockResolvedValue({});
 const mockCustomersUpdate = vi.fn().mockResolvedValue({});
+const mockCustomersRetrieve = vi.fn();
 const mockSubscriptionsRetrieve = vi.fn();
 const mockGetCustomerExistence = vi.hoisted(() => vi.fn());
 vi.mock('../lib/stripe-client.ts', () => ({
@@ -30,7 +31,7 @@ vi.mock('../lib/stripe-client.ts', () => ({
     billing: {
       meterEvents: { create: mockMeterEventsCreate },
     },
-    customers: { update: mockCustomersUpdate },
+    customers: { update: mockCustomersUpdate, retrieve: mockCustomersRetrieve },
     subscriptions: { retrieve: mockSubscriptionsRetrieve },
   }),
   updateCustomerMetadata: (customerId: string, metadata: Record<string, string>) =>
@@ -147,6 +148,7 @@ describe('usage-reporting-worker', () => {
       .on(GetItemCommand)
       .resolves({ Item: marshall({ stripeCustomerId: basePayload.stripeCustomerId }) });
     mockGetCustomerExistence.mockResolvedValue('deleted');
+    mockCustomersRetrieve.mockResolvedValue({ id: 'cus_123', metadata: {} });
     mockGetTenantUsageMetrics.mockResolvedValue({ storage: [], egress: [] });
     // Default: org provisioned in Aurora only (mirrors the previous Aurora-only basePayload).
     mockAuroraIsTenantReady.mockReturnValue('aurora-tenant-123');
@@ -214,11 +216,27 @@ describe('usage-reporting-worker', () => {
     expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
   });
 
+  function openContractSubscription(overrides?: Record<string, unknown>) {
+    return {
+      id: 'sub_123',
+      status: 'active',
+      customer: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+      items: {
+        data: [
+          {
+            current_period_start: 1_700_000_000,
+            current_period_end: Math.floor(Date.now() / 1000) + 86_400,
+          },
+        ],
+      },
+      ...overrides,
+    };
+  }
+
   it('reports a contract on gb_month_meter using the period Stripe holds, not the stale payload date', async () => {
     process.env.STRIPE_METER_EVENT_NAME = 'gb_month_meter';
-    mockSubscriptionsRetrieve.mockResolvedValue({
-      items: { data: [{ current_period_start: 1_700_000_000 }] },
-    });
+    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription());
     mockGetTenantUsageMetrics.mockResolvedValue({
       storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
       egress: [],
@@ -246,11 +264,14 @@ describe('usage-reporting-worker', () => {
     process.env.STRIPE_METER_EVENT_NAME = 'storage_usage';
   });
 
-  it('skips a contract whose Stripe period has not started and does not lock or delete the account', async () => {
+  it('alerts and does not meter a contract whose Stripe period has not started', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    mockSubscriptionsRetrieve.mockResolvedValue({
-      items: { data: [{ current_period_start: Math.floor(Date.now() / 1000) + 86_400 }] },
-    });
+    const start = Math.floor(Date.now() / 1000) + 86_400;
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: { data: [{ current_period_start: start, current_period_end: start + 86_400 }] },
+      }),
+    );
 
     await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
 
@@ -259,13 +280,113 @@ describe('usage-reporting-worker', () => {
     expect(mockStartDeletion).not.toHaveBeenCalled();
     expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
     expect(warn).toHaveBeenCalledWith(
-      expect.stringContaining('TODO'),
-      expect.objectContaining({ subscriptionId: 'sub_123' }),
+      '[contract-billing] alert',
+      expect.objectContaining({
+        kind: 'usage_skipped',
+        reason: 'no_open_period',
+        subscriptionId: 'sub_123',
+        orgId: 'org-1',
+      }),
     );
     warn.mockRestore();
   });
 
-  it('skips a missing contract subscription without starting deletion', async () => {
+  it('alerts and does not meter a contract row that names no subscription', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await handler({
+      ...basePayload,
+      subscriptionId: undefined,
+      subscriptionStatus: 'manual',
+      billingMode: 'contract',
+    });
+
+    expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({
+        kind: 'usage_skipped',
+        reason: 'missing_subscription',
+        orgId: 'org-1',
+      }),
+    );
+    warn.mockRestore();
+  });
+
+  it('alerts and does not meter a canceled contract subscription', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription({ status: 'canceled' }));
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'subscription_ended' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('alerts and does not meter a contract row still pointing at an untagged trial', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ status: 'trialing', metadata: {} }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(mockCustomersRetrieve).toHaveBeenCalledWith('cus_123');
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'not_tagged_contract' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('meters a contract when the tag is on the customer and the period contains now', async () => {
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({ metadata: {}, status: 'active' }),
+    );
+    mockCustomersRetrieve.mockResolvedValue({
+      id: 'cus_123',
+      metadata: { billing_mode: 'contract' },
+    });
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
+      egress: [],
+    });
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).toHaveBeenCalledOnce();
+    expect(mockStartDeletion).not.toHaveBeenCalled();
+  });
+
+  it('alerts and does not meter when the contract period has already ended', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSubscriptionsRetrieve.mockResolvedValue(
+      openContractSubscription({
+        items: {
+          data: [{ current_period_start: 1_700_000_000, current_period_end: 1_700_086_400 }],
+        },
+      }),
+    );
+
+    await handler({ ...basePayload, subscriptionStatus: 'manual', billingMode: 'contract' });
+
+    expect(mockMeterEventsCreate).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'no_open_period' }),
+    );
+    warn.mockRestore();
+  });
+
+  it('alerts and skips a missing contract subscription without starting deletion', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const missing = new Error('No such subscription') as Error & { code: string };
     missing.code = 'resource_missing';
     mockSubscriptionsRetrieve.mockRejectedValue(missing);
@@ -275,12 +396,15 @@ describe('usage-reporting-worker', () => {
     expect(mockStartDeletion).not.toHaveBeenCalled();
     expect(mockMeterEventsCreate).not.toHaveBeenCalled();
     expect(mockAuroraUpdateTenantStatus).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[contract-billing] alert',
+      expect.objectContaining({ kind: 'usage_skipped', reason: 'subscription_missing' }),
+    );
+    warn.mockRestore();
   });
 
   it('does not start deletion when a contract customer is confirmed deleted', async () => {
-    mockSubscriptionsRetrieve.mockResolvedValue({
-      items: { data: [{ current_period_start: 1_700_000_000 }] },
-    });
+    mockSubscriptionsRetrieve.mockResolvedValue(openContractSubscription());
     mockGetTenantUsageMetrics.mockResolvedValue({
       storage: [{ timestamp: '2023-11-14T22:13:20.000Z', bytesUsed: 1_000_000_000_000 }],
       egress: [],

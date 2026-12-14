@@ -190,7 +190,7 @@ describe('planManualBilling, reverting manual billing', () => {
           UpdateExpression:
             'SET subscriptionStatus = :to, canceledAt = :now, gracePeriodEndsAt = :grace, updatedAt = :now REMOVE billingMode',
           ConditionExpression:
-            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND attribute_not_exists(billingMode)',
           ExpressionAttributeValues: {
             ':to': { S: SubscriptionStatus.GracePeriod },
             ':from': { S: SubscriptionStatus.Manual },
@@ -211,6 +211,25 @@ describe('planManualBilling, reverting manual billing', () => {
         now: NOW,
       }),
     ).toStrictEqual({ ok: false, refusal: 'The org is not billed manually (it is active).' });
+  });
+
+  it('conditions the revert on the billing mode still matching the value that was read', () => {
+    const plan = planManualBilling({
+      mode: 'revert',
+      row: { subscriptionStatus: SubscriptionStatus.Manual, billingMode: 'legacy' },
+      now: NOW,
+    });
+
+    expect(plan).toMatchObject({
+      ok: true,
+      value: {
+        update: {
+          ConditionExpression:
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND (attribute_not_exists(billingMode) OR billingMode = :seenBillingMode)',
+          ExpressionAttributeValues: { ':seenBillingMode': { S: 'legacy' } },
+        },
+      },
+    });
   });
 
   it('refuses to put a contract row into the grace period', () => {

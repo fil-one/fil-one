@@ -150,6 +150,7 @@ function setupStoredIdentity(identity: { subscriptionId?: string; stripeCustomer
 function setupStoredGraceState(state: {
   subscriptionStatus?: string;
   billingMode?: string;
+  subscriptionId?: string;
   canceledAt?: string;
   gracePeriodEndsAt?: string;
   trialEndsAt?: string;
@@ -913,6 +914,59 @@ describe('stripe-event-worker handler', () => {
       warn.mockRestore();
     });
 
+    it('does not alert a contract cancellation when the ended subscription is not the row’s', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          id: 'sub_trial',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        }),
+      );
+      setupCustomerRetrieve();
+      setupStoredGraceState({
+        subscriptionStatus: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+        subscriptionId: 'sub_contract',
+      });
+
+      await deliver();
+
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled' }),
+      );
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it('does not tear down a contract when a deleted customer’s leftover subscription ends', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          id: 'sub_trial',
+          metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+        }),
+      );
+      setupDeletedCustomerRetrieve();
+      setupStoredGraceState({
+        subscriptionStatus: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+        subscriptionId: 'sub_contract',
+      });
+
+      await deliver();
+
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled' }),
+      );
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
     it('alerts from the billing row mark when Stripe metadata does not say contract', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       setupStripeEvent('customer.subscription.deleted', mockSubscription());
@@ -961,6 +1015,64 @@ describe('stripe-event-worker handler', () => {
         warn.mockRestore();
       },
     );
+
+    it.each([
+      ['cancel_at_period_end', { cancel_at_period_end: true }],
+      ['cancel_at', { cancel_at: 1_800_000_000 }],
+    ] as const)(
+      'alerts and does not write when an active contract has %s set',
+      async (_case, schedule) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        setupStripeEvent(
+          'customer.subscription.updated',
+          mockSubscription({
+            status: 'active',
+            metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID, billing_mode: 'contract' },
+            ...schedule,
+          }),
+        );
+
+        await deliver();
+
+        expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+        expect(warn).toHaveBeenCalledWith(
+          '[contract-billing] alert',
+          expect.objectContaining({
+            kind: 'cancel_scheduled',
+            eventType: 'customer.subscription.updated',
+            subscriptionId: MOCK_SUBSCRIPTION_ID,
+            orgId: MOCK_ORG_ID,
+          }),
+        );
+        warn.mockRestore();
+      },
+    );
+
+    it('alerts when a manual row refuses an update for a subscription set to cancel', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({ status: 'active', cancel_at_period_end: true }),
+      );
+      ddbMock
+        .on(UpdateItemCommand)
+        .rejects(new ConditionalCheckFailedException({ message: 'manual', $metadata: {} }));
+      ddbMock.on(GetItemCommand, { ProjectionExpression: CONTRACT_MARK_PROJECTION }).resolves({
+        Item: marshall({ subscriptionStatus: SubscriptionStatus.Manual }),
+      });
+
+      await deliver();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'cancel_scheduled',
+          eventType: 'customer.subscription.updated',
+          orgId: MOCK_ORG_ID,
+        }),
+      );
+      warn.mockRestore();
+    });
 
     it('leaves an active contract subscription unchanged and does not alert', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1530,7 +1642,7 @@ describe('stripe-event-worker handler', () => {
       expect(warn).toHaveBeenCalledWith(
         '[contract-billing] alert',
         expect.objectContaining({
-          kind: 'subscription_canceled',
+          kind: 'customer_deleted',
           eventType: 'customer.deleted',
           customerId: MOCK_CUSTOMER_ID,
           orgId: MOCK_ORG_ID,
@@ -1592,7 +1704,7 @@ describe('stripe-event-worker handler', () => {
       expect(warn).toHaveBeenCalledWith(
         '[contract-billing] alert',
         expect.objectContaining({
-          kind: 'subscription_canceled',
+          kind: 'customer_deleted',
           eventType: 'customer.deleted',
           customerId: MOCK_CUSTOMER_ID,
           orgId: MOCK_ORG_ID,
@@ -1714,7 +1826,7 @@ describe('stripe-event-worker handler', () => {
       warn.mockRestore();
     });
 
-    it('alerts and still emits the dunning metric when a contract invoice fails', async () => {
+    it('alerts and does not count a contract invoice as a failed card', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       setupStripeEvent(
         'invoice.payment_failed',
@@ -1742,11 +1854,39 @@ describe('stripe-event-worker handler', () => {
           orgId: MOCK_ORG_ID,
         }),
       );
-      expect(dunningEmissions()).toHaveLength(1);
+      expect(dunningEmissions()).toHaveLength(0);
       expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
       expect(mockSyncTenantStatusInProvisionedNetworks).not.toHaveBeenCalled();
       expect(mockStartDeletion).not.toHaveBeenCalled();
       warn.mockRestore();
+    });
+
+    it('does not count a send_invoice failure as a failed card', async () => {
+      setupStripeEvent(
+        'invoice.payment_failed',
+        mockInvoice({ collection_method: 'send_invoice', attempt_count: 1 }),
+      );
+
+      await deliver();
+
+      expect(dunningEmissions()).toHaveLength(0);
+    });
+
+    it('emits the failed-card metric before a Stripe lookup that fails', async () => {
+      setupStripeEvent(
+        'invoice.payment_failed',
+        mockInvoice({
+          attempt_count: 1,
+          last_finalization_error: { code: 'card_declined' },
+        }),
+      );
+      mockCustomersRetrieve.mockRejectedValue(new Error('stripe down'));
+
+      await expect(deliver()).rejects.toThrow('stripe down');
+
+      expect(dunningEmissions()).toMatchObject([
+        { stage: 'entered', reason: 'card_declined', attemptBucket: '1' },
+      ]);
     });
   });
 
