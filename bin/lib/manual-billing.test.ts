@@ -1,10 +1,20 @@
-import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  ConditionalCheckFailedException,
+  DynamoDBClient,
+  GetItemCommand,
+  UpdateItemCommand,
+} from '@aws-sdk/client-dynamodb';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { mockClient } from 'aws-sdk-client-mock';
+import type Stripe from 'stripe';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContractSubscriptionDeps } from '@filone/backend/src/lib/contract-conversion.ts';
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import {
   manualBillingExecuteFailure,
   planManualBilling,
+  runContractConversion,
   runManualBillingUpdate,
 } from './manual-billing.ts';
 
@@ -121,7 +131,11 @@ describe('planManualBilling, marking a contract', () => {
         mode: 'set',
         contract: true,
         subscriptionId: 'sub_contract',
-        row: { subscriptionStatus: SubscriptionStatus.Manual },
+        row: {
+          subscriptionStatus: SubscriptionStatus.Manual,
+          stripeCustomerId: 'cus_any',
+          subscriptionId: 'sub_trial',
+        },
         now: NOW,
       }),
     ).toStrictEqual({
@@ -132,12 +146,14 @@ describe('planManualBilling, marking a contract', () => {
             'SET billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ' +
             'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
           ConditionExpression:
-            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId',
           ExpressionAttributeValues: {
             ':billingMode': { S: 'contract' },
             ':subscriptionId': { S: 'sub_contract' },
-            ':from': { S: SubscriptionStatus.Manual },
             ':now': { S: NOW.toISOString() },
+            ':from': { S: SubscriptionStatus.Manual },
+            ':stripeCustomerId': { S: 'cus_any' },
+            ':seenSubscriptionId': { S: 'sub_trial' },
           },
         },
         warnings: [],
@@ -152,7 +168,7 @@ describe('planManualBilling, marking a contract', () => {
         mode: 'set',
         contract: true,
         subscriptionId: 'sub_contract',
-        row: { subscriptionStatus: SubscriptionStatus.GracePeriod },
+        row: { subscriptionStatus: SubscriptionStatus.GracePeriod, stripeCustomerId: 'cus_any' },
         now: NOW,
       }),
     ).toStrictEqual({
@@ -163,18 +179,34 @@ describe('planManualBilling, marking a contract', () => {
             'SET subscriptionStatus = :to, billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ' +
             'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
           ConditionExpression:
-            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from',
+            'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND attribute_not_exists(subscriptionId)',
           ExpressionAttributeValues: {
             ':to': { S: SubscriptionStatus.Manual },
             ':billingMode': { S: 'contract' },
             ':subscriptionId': { S: 'sub_contract' },
-            ':from': { S: SubscriptionStatus.GracePeriod },
             ':now': { S: NOW.toISOString() },
+            ':from': { S: SubscriptionStatus.GracePeriod },
+            ':stripeCustomerId': { S: 'cus_any' },
           },
         },
         warnings: [],
         unlockTenants: true,
       },
+    });
+  });
+
+  it('refuses a contract conversion when the billing row has no Stripe customer', () => {
+    expect(
+      planManualBilling({
+        mode: 'set',
+        contract: true,
+        subscriptionId: 'sub_contract',
+        row: { subscriptionStatus: SubscriptionStatus.Manual, stripeCustomerId: '  ' },
+        now: NOW,
+      }),
+    ).toStrictEqual({
+      ok: false,
+      refusal: 'A contract conversion needs the billing row Stripe customer.',
     });
   });
 
@@ -356,7 +388,7 @@ describe('runManualBillingUpdate', () => {
       mode: 'set',
       contract: true,
       subscriptionId: 'sub_contract',
-      row: { subscriptionStatus: SubscriptionStatus.GracePeriod },
+      row: { subscriptionStatus: SubscriptionStatus.GracePeriod, stripeCustomerId: 'cus_any' },
       now: NOW,
     });
     if (!plan.ok) throw new Error(plan.refusal);
@@ -382,7 +414,7 @@ describe('runManualBillingUpdate', () => {
       mode: 'set',
       contract: true,
       subscriptionId: 'sub_contract',
-      row: { subscriptionStatus: SubscriptionStatus.Trialing },
+      row: { subscriptionStatus: SubscriptionStatus.Trialing, stripeCustomerId: 'cus_any' },
       now: NOW,
     });
     if (!plan.ok) throw new Error(plan.refusal);
@@ -391,5 +423,272 @@ describe('runManualBillingUpdate', () => {
 
     expect(write).not.toHaveBeenCalled();
     expect(unlockTenants).not.toHaveBeenCalled();
+  });
+});
+
+const CONTRACT_ORG = 'any-org';
+const CONTRACT_CUSTOMER = 'cus_any';
+const CONTRACT_SUBSCRIPTION = 'sub_contract';
+const CONTRACT_METER = 'any-meter';
+const contractDdb = mockClient(DynamoDBClient);
+
+function contractRow(subscriptionId: string) {
+  return {
+    Item: marshall({
+      pk: `ORG#${CONTRACT_ORG}`,
+      sk: 'SUBSCRIPTION',
+      orgId: CONTRACT_ORG,
+      stripeCustomerId: CONTRACT_CUSTOMER,
+      subscriptionStatus: SubscriptionStatus.Manual,
+      subscriptionId,
+    }),
+  };
+}
+
+function contractSubscription(status = 'active'): Stripe.Subscription {
+  return {
+    id: CONTRACT_SUBSCRIPTION,
+    status,
+    customer: CONTRACT_CUSTOMER,
+    items: {
+      data: [
+        {
+          price: {
+            id: 'price_any',
+            recurring: { usage_type: 'metered', meter: 'mtr_any' },
+          },
+        },
+      ],
+    },
+  } as unknown as Stripe.Subscription;
+}
+
+function contractDeps(): {
+  deps: ContractSubscriptionDeps;
+  retrieveSubscription: ReturnType<typeof vi.fn>;
+} {
+  const retrieveSubscription = vi.fn(async () => contractSubscription());
+  const deps: ContractSubscriptionDeps = {
+    dynamo: new DynamoDBClient({}),
+    billingTableName: 'BillingTable',
+    stripe: {
+      subscriptions: { retrieve: retrieveSubscription },
+      customers: { retrieve: vi.fn(async () => ({ id: CONTRACT_CUSTOMER }) as Stripe.Customer) },
+      billing: {
+        meters: { retrieve: vi.fn(async () => ({ event_name: CONTRACT_METER })) },
+      },
+    },
+    isResourceMissing: (error) =>
+      typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: string }).code === 'resource_missing',
+  };
+  return { deps, retrieveSubscription };
+}
+
+describe('runContractConversion', () => {
+  beforeEach(() => {
+    contractDdb.reset();
+    contractDdb.on(GetItemCommand).resolves(contractRow('sub_trial'));
+    contractDdb.on(UpdateItemCommand).resolves({});
+  });
+
+  const base = {
+    orgId: CONTRACT_ORG,
+    subscriptionId: CONTRACT_SUBSCRIPTION,
+    meterEventName: CONTRACT_METER,
+    now: NOW,
+  };
+
+  it('does not write or unlock on a dry run, and checks the subscription once', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      execute: false,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      executed: false,
+      update: {
+        UpdateExpression: expect.stringContaining(
+          'billingMode = :billingMode, subscriptionId = :subscriptionId',
+        ),
+      },
+    });
+    expect(retrieveSubscription).toHaveBeenCalledTimes(1);
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(unlockTenants).not.toHaveBeenCalled();
+  });
+
+  it('writes the subscription from the second check, then unlocks, when executed', async () => {
+    contractDdb
+      .on(GetItemCommand)
+      .resolvesOnce(contractRow('sub_trial'))
+      .resolvesOnce(contractRow('sub_other'));
+    const order: string[] = [];
+    contractDdb.on(UpdateItemCommand).callsFake(() => {
+      order.push('write');
+      return {};
+    });
+    const { deps, retrieveSubscription } = contractDeps();
+    const unlockTenants = vi.fn(async () => {
+      order.push('unlock');
+    });
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toMatchObject({ ok: true, executed: true });
+    expect(retrieveSubscription).toHaveBeenCalledTimes(2);
+    expect(order).toStrictEqual(['write', 'unlock']);
+    expect(contractDdb.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+      UpdateExpression: expect.stringContaining(
+        'billingMode = :billingMode, subscriptionId = :subscriptionId',
+      ),
+      ExpressionAttributeValues: {
+        ':seenSubscriptionId': { S: 'sub_other' },
+        ':subscriptionId': { S: CONTRACT_SUBSCRIPTION },
+        ':stripeCustomerId': { S: CONTRACT_CUSTOMER },
+      },
+    });
+  });
+
+  it('does not write when the second check finds the subscription has ended', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    retrieveSubscription
+      .mockResolvedValueOnce(contractSubscription('active'))
+      .mockResolvedValueOnce(contractSubscription('canceled'));
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: false,
+      refusal: 'The subscription has ended.',
+    });
+    expect(retrieveSubscription).toHaveBeenCalledTimes(2);
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(unlockTenants).not.toHaveBeenCalled();
+  });
+
+  it('does not call Stripe when the subscription id is not a Stripe subscription id', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      subscriptionId: 'not-a-subscription',
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: false,
+      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
+    });
+    expect(retrieveSubscription).not.toHaveBeenCalled();
+    expect(contractDdb.commandCalls(GetItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('does not call Stripe when the meter event name is missing', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+
+    const result = await runContractConversion({
+      ...base,
+      meterEventName: '  ',
+      execute: true,
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: false,
+      refusal: 'STRIPE_METER_EVENT_NAME is not set.',
+    });
+    expect(retrieveSubscription).not.toHaveBeenCalled();
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('returns the ownership refusal and does not write when the subscription belongs to someone else', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    retrieveSubscription.mockResolvedValue({
+      ...contractSubscription(),
+      customer: 'cus_other',
+    });
+
+    const result = await runContractConversion({
+      ...base,
+      execute: false,
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(result).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal: 'The subscription belongs to a different Stripe customer.',
+    });
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('does not unlock when the conditional write loses a race', async () => {
+    contractDdb
+      .on(UpdateItemCommand)
+      .rejects(new ConditionalCheckFailedException({ message: 'changed', $metadata: {} }));
+    const { deps } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal: 'the row changed since it was read, or account teardown has scrubbed it.',
+    });
+    expect(unlockTenants).not.toHaveBeenCalled();
+  });
+
+  it('reports the row written when unlocking tenants fails', async () => {
+    const { deps } = contractDeps();
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants: async () => {
+        throw new Error('tenant unlock failed');
+      },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: true,
+      failure: { message: 'tenant unlock failed' },
+    });
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(1);
   });
 });
