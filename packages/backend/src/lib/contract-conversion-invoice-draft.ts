@@ -1,8 +1,9 @@
-// The first invoice is a draft this conversion created.
+// The first invoice is a draft this conversion created, or the one draft
+// already open on an adopted subscription.
 //
-// A retry that finds that draft with no fee line adds the line once. The
-// stored invoice is the live amount, currency, and lines. Later invoices on
-// the subscription are not held here.
+// A tagged draft with no lines gets the fee line once. Any other mismatch is
+// refused before the invoice is changed. The draft id is stored as soon as
+// the draft exists, and a retry requires that draft to still be held.
 
 import type Stripe from 'stripe';
 
@@ -21,14 +22,61 @@ export async function holdFirstInvoice(
   deps: ContractConversionDeps,
 ): Promise<void> {
   const subscriptionId = requiredSubscription(record);
-  const tagged = await taggedDrafts(subscriptionId, record, deps);
+  const storedId = record.draftInvoiceId ?? record.firstInvoice?.id;
+  if (storedId) {
+    record.firstInvoice = await finishStoredDraft(storedId, record, deps);
+    return;
+  }
+  const tagged = await draftsFor(subscriptionId, record, deps, 'tagged');
   const existing = tagged[0];
   if (existing) {
+    record.draftInvoiceId = existing.id;
     record.firstInvoice = await finishDraft(existing, record, deps);
     return;
   }
-  if (record.material.mode === 'adopt') return;
+  if (record.material.mode === 'adopt') {
+    await holdAdoptedDraft(subscriptionId, record, deps);
+    return;
+  }
   await createHeldInvoice(record, subscriptionId, deps);
+}
+
+async function holdAdoptedDraft(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
+  if (unmarked.length > 1) {
+    refuseConversion(
+      'adopted_invoice_ambiguous',
+      'The adopted subscription has more than one unmarked draft.',
+    );
+  }
+  const draft = unmarked[0];
+  if (!draft) return;
+  if (liveInvoiceLines(draft).length > 0 && !invoiceMatchesApproved(draft, record)) {
+    assertApprovedInvoice(draft, record);
+  }
+  const held = await deps.stripe.invoices.update(draft.id, {
+    auto_advance: false,
+    metadata: firstMetadata(record, draft.metadata),
+  });
+  record.draftInvoiceId = draft.id;
+  record.firstInvoice = await finishDraft(held, record, deps);
+}
+
+async function finishStoredDraft(
+  invoiceId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<StoredInvoice> {
+  const invoice = await deps.stripe.invoices.retrieve(invoiceId);
+  if (invoice.status !== 'draft' || invoice.auto_advance !== false) {
+    refuseConversion('invoice_not_held', 'The stored first invoice is no longer a held draft.');
+  }
+  record.draftInvoiceId = invoiceId;
+  return finishDraft(invoice, record, deps);
 }
 
 async function finishDraft(
@@ -36,11 +84,19 @@ async function finishDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<StoredInvoice> {
-  const withLine = invoiceMatchesApproved(invoice, record)
-    ? invoice
-    : await addFeeLine(invoice.id, record, deps);
-  assertApprovedInvoice(withLine, record);
-  return storedInvoice(withLine, record);
+  if (liveInvoiceLines(invoice).length === 0) {
+    if (invoice.auto_advance !== false) {
+      refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
+    }
+    const withLine = await addFeeLine(invoice.id, record, deps);
+    assertApprovedInvoice(withLine, record);
+    return storedInvoice(withLine, record);
+  }
+  if (!invoiceMatchesApproved(invoice, record)) assertApprovedInvoice(invoice, record);
+  if (invoice.auto_advance !== false) {
+    refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
+  }
+  return storedInvoice(invoice, record);
 }
 
 async function createHeldInvoice(
@@ -57,15 +113,23 @@ async function createHeldInvoice(
       pending_invoice_items_behavior: 'exclude',
       collection_method: terms.collectionMethod,
       ...(terms.daysUntilDue !== null ? { days_until_due: terms.daysUntilDue } : {}),
-      metadata: {
-        filone_conversion_id: record.conversionId,
-        filone_invoice_role: 'first',
-      },
+      metadata: firstMetadata(record),
     },
     { idempotencyKey: `contract-invoice-${record.conversionId}` },
   );
-  const finished = await finishDraft(created, record, deps);
-  record.firstInvoice = finished;
+  record.draftInvoiceId = created.id;
+  record.firstInvoice = await finishDraft(created, record, deps);
+}
+
+function firstMetadata(
+  record: ConversionRecord,
+  existing?: Stripe.Metadata | null,
+): Record<string, string> {
+  return {
+    ...(existing ?? {}),
+    filone_conversion_id: record.conversionId,
+    filone_invoice_role: 'first',
+  };
 }
 
 async function addFeeLine(
@@ -91,38 +155,35 @@ async function addFeeLine(
   return deps.stripe.invoices.retrieve(invoiceId);
 }
 
-async function taggedDrafts(
+async function draftsFor(
   subscriptionId: string,
   record: ConversionRecord,
   deps: ContractConversionDeps,
+  which: 'tagged' | 'unmarked',
 ): Promise<Stripe.Invoice[]> {
-  const drafts = await listDraftInvoices(subscriptionId, deps);
-  const tagged: Stripe.Invoice[] = [];
-  for (const candidate of drafts) {
-    const full = await deps.stripe.invoices.retrieve(candidate.id);
-    if (draftBelongsToConversion(full, record)) tagged.push(full);
-  }
-  return tagged;
-}
-
-function draftBelongsToConversion(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
-  return (
-    invoice.metadata?.filone_conversion_id === record.conversionId &&
-    invoice.metadata?.filone_invoice_role === 'first'
-  );
-}
-
-async function listDraftInvoices(
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<{ id: string }[]> {
-  return collectStripePages((startingAfter) =>
+  const drafts = await collectStripePages((startingAfter) =>
     deps.stripe.invoices.list({
       subscription: subscriptionId,
       status: 'draft',
       limit: 100,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
     }),
+  );
+  const matched: Stripe.Invoice[] = [];
+  for (const candidate of drafts) {
+    const full = await deps.stripe.invoices.retrieve(candidate.id);
+    const tagged = belongsToConversion(full, record);
+    if (which === 'tagged' ? tagged : !tagged && !full.metadata?.filone_conversion_id) {
+      matched.push(full);
+    }
+  }
+  return matched;
+}
+
+function belongsToConversion(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+  return (
+    invoice.metadata?.filone_conversion_id === record.conversionId &&
+    invoice.metadata?.filone_invoice_role === 'first'
   );
 }
 

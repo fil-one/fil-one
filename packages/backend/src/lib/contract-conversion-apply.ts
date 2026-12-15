@@ -265,12 +265,12 @@ async function runSteps(
   }
   record.state = 'succeeded';
   record.safeToClose = false;
+  await recordApplyAudit(record, deps, 'succeeded');
   if (!(await persist(record, deps))) return uncertain(record, 'succeeded');
   await conversionStore(deps.dynamo, deps.billingTableName).release(
     record.orgId,
     record.conversionId,
   );
-  await recordApplyAudit(record, deps, 'succeeded');
   return applyView(record);
 }
 
@@ -279,7 +279,6 @@ async function advanceStep(
   step: string,
   deps: ContractConversionDeps,
 ): Promise<ConversionFailure | undefined> {
-  if (record.completedSteps.length > 0) await assertUnchanged(record, deps);
   if (deps.failAtStep === step) {
     return failStep(
       record,
@@ -289,6 +288,10 @@ async function advanceStep(
     );
   }
   try {
+    if (record.completedSteps.length > 0) await assertUnchanged(record, deps);
+    if (deps.failGenericAtStep === step) {
+      throw new Error(`Injected failure at ${step}.`);
+    }
     await runConversionStep(step, record, deps);
   } catch (error) {
     return failStep(record, step, error, deps);
@@ -307,7 +310,7 @@ async function failStep(
   deps: ContractConversionDeps,
 ): Promise<ConversionFailure> {
   const refused = error instanceof ContractConversionRefused;
-  if (!refused) {
+  if (!refused && isCustomerVisibleStep(step)) {
     record.anythingWritten = true;
     record.outcomeUncertain = true;
   }
@@ -333,22 +336,18 @@ async function recordApplyAudit(
   outcome: string,
 ): Promise<void> {
   const approverId = record.approverId;
-  try {
-    await conversionStore(deps.dynamo, deps.billingTableName).recordAudit({
-      orgId: record.orgId,
-      conversionId: record.conversionId,
-      kind: 'apply',
-      actorId: approverId ?? record.requesterId,
-      at: deps.now.toISOString(),
-      previewHash: record.previewHash,
-      requesterId: record.requesterId,
-      ...(approverId ? { approverId } : {}),
-      attempt: record.attempt,
-      outcome,
-    });
-  } catch {
-    // The conversion record is the source of the failure. The audit is extra.
-  }
+  await conversionStore(deps.dynamo, deps.billingTableName).recordAudit({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    kind: 'apply',
+    actorId: approverId ?? record.requesterId,
+    at: deps.now.toISOString(),
+    previewHash: record.previewHash,
+    requesterId: record.requesterId,
+    ...(approverId ? { approverId } : {}),
+    attempt: record.attempt,
+    outcome,
+  });
 }
 
 function failureView(record: ConversionRecord): ConversionFailure {
@@ -376,12 +375,43 @@ function uncertain(record: ConversionRecord, step: string): ConversionFailure {
 }
 
 async function persist(record: ConversionRecord, deps: ContractConversionDeps): Promise<boolean> {
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
+  try {
+    await store.save(record);
+    return true;
+  } catch (error) {
+    if (!isConditional(error)) return false;
+    return retrySave(record, deps);
+  }
+}
+
+async function retrySave(record: ConversionRecord, deps: ContractConversionDeps): Promise<boolean> {
+  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  if (!fresh || (fresh.state !== 'applying' && fresh.state !== record.state)) return false;
+  record.version = fresh.version;
+  record.cardPaymentMethodId = fresh.cardPaymentMethodId;
+  record.cardSetupSessionId = fresh.cardSetupSessionId;
+  record.cardSetupSessionIds = fresh.cardSetupSessionIds;
+  record.draftInvoiceId = record.draftInvoiceId ?? fresh.draftInvoiceId;
+  if (!record.firstInvoice && fresh.firstInvoice) record.firstInvoice = fresh.firstInvoice;
   try {
     await conversionStore(deps.dynamo, deps.billingTableName).save(record);
     return true;
   } catch {
     return false;
   }
+}
+
+function isConditional(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'ConditionalCheckFailedException'
+  );
 }
 
 function applyView(record: ConversionRecord): ApplySuccess {

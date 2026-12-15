@@ -17,7 +17,8 @@ import {
   type ConversionRecord,
   type StoredInvoice,
 } from './contract-conversion-record.ts';
-import { refuseConversion } from './contract-conversion-terms.ts';
+import { finishStoredTerminal } from './contract-conversion-record-terminal.ts';
+import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
 export async function releaseFirstInvoice(
   input: { orgId: string; backendConversionId: string; actor: ContractActorInput },
@@ -71,10 +72,38 @@ async function finishClaimedRelease(
   if (!claimed?.firstInvoice) {
     refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
   }
+  try {
+    return await finishCollectedRelease(claimed, actorId, deps);
+  } catch (error) {
+    const recorded =
+      error instanceof ContractConversionRefused &&
+      (error.code === 'invoice_unpaid' || error.code === 'invoice_payment_uncertain');
+    if (!recorded) {
+      await store.clearReleaseClaim({
+        orgId: claimed.orgId,
+        conversionId: claimed.conversionId,
+        actorId,
+        version: claimed.version,
+      });
+    }
+    throw error;
+  }
+}
+
+async function finishCollectedRelease(
+  claimed: ConversionRecord,
+  actorId: string,
+  deps: ContractConversionDeps,
+): Promise<{ ok: true; action: 'release'; invoiceId: string; waitingForRelease: false }> {
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
   const collected = await collectInvoiceForRelease(claimed, deps);
   if (!collected.ok) return refuseUncollected(claimed, collected.kind, deps);
   const at = deps.now.toISOString();
   const invoice = releasedInvoice(claimed, actorId, at, collected.status);
+  const operationId = claimed.releaseOperationId;
+  if (!operationId) {
+    refuseConversion('release_not_ready', 'Release has no operation id.');
+  }
   const finished = await store.finishRelease({
     orgId: claimed.orgId,
     conversionId: claimed.conversionId,
@@ -82,6 +111,7 @@ async function finishClaimedRelease(
     at,
     invoice,
     version: claimed.version,
+    operationId,
   });
   if (!finished) return releaseRecordedBySomeoneElse(claimed, deps);
   await writeAudit(claimed, deps, {
@@ -148,6 +178,7 @@ export async function closeContractConversion(
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'close'; state: 'closed' }> {
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  if (record.state === 'closed') return { ok: true, action: 'close', state: 'closed' };
   const allowed = input.actor.id === record.requesterId || deps.allowlist.includes(input.actor.id);
   if (!allowed) {
     refuseConversion('requester_not_allowed', 'The actor cannot close this conversion.');
@@ -164,10 +195,19 @@ export async function closeContractConversion(
     );
   }
   const closedAt = deps.now.toISOString();
-  record.state = 'closed';
-  record.closedBy = input.actor.id;
-  record.closedAt = closedAt;
-  const store = conversionStore(deps.dynamo, deps.billingTableName);
+  const finished = await finishStoredTerminal(deps.dynamo, deps.billingTableName, {
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    version: record.version,
+    from: record.state,
+    state: 'closed',
+    actorId: input.actor.id,
+    at: closedAt,
+    requireNothingWritten: true,
+  });
+  if (!finished) {
+    refuseConversion('not_safe_to_close', 'The conversion changed before it could be closed.');
+  }
   await writeAudit(record, deps, {
     kind: 'close',
     actorId: input.actor.id,
@@ -175,8 +215,6 @@ export async function closeContractConversion(
     outcome: 'closed',
     attempt: record.attempt,
   });
-  await store.save(record);
-  await store.release(record.orgId, record.conversionId);
   return { ok: true, action: 'close', state: 'closed' };
 }
 
@@ -196,6 +234,9 @@ export async function handoffContractConversion(
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
   if (record.state === 'applying') {
     refuseConversion('conversion_in_progress', 'Apply is still running. Hand off after it stops.');
+  }
+  if (record.state !== 'failed') {
+    refuseConversion('handoff_not_failed', 'Hand off only a failed conversion.');
   }
   if (!record.anythingWritten && !record.outcomeUncertain) {
     refuseConversion('handoff_not_needed', 'Nothing was written. Close this conversion instead.');
@@ -226,36 +267,60 @@ export async function holdContractInvoice(
   input: { orgId: string; backendConversionId: string; invoiceId: string },
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string }> {
-  if (!deps.applyEnabled) {
-    refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
-  }
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  if (!deps.applyEnabled) return holdWhileApplyIsOff(record, input.invoiceId);
   const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
-  assertHoldableInvoice(record, invoice);
+  assertInvoiceOwner(record, invoice);
   if (record.firstInvoice && record.firstInvoice.id !== invoice.id) {
-    return { ok: true, action: 'hold_invoice', held: false, invoiceId: invoice.id };
+    return heldResult(invoice.id, false);
   }
+  assertDraftHold(record, invoice);
   if (record.firstInvoice?.id === invoice.id) {
-    await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
-    return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
+    await holdDraft(invoice, record, deps);
+    return heldResult(invoice.id, true);
   }
-  if (!isFirstInvoice(invoice, record)) {
-    return { ok: true, action: 'hold_invoice', held: false, invoiceId: invoice.id };
-  }
-  assertApprovedInvoice(invoice, record);
-  const stored = storedFirst(invoice, record);
+  if (!canBeFirstInvoice(invoice, record)) return heldResult(invoice.id, false);
+  if ((invoice.lines?.data?.length ?? 0) > 0) assertApprovedInvoice(invoice, record);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claimFirstInvoice({
     orgId: record.orgId,
     conversionId: record.conversionId,
-    invoice: stored,
+    invoice: storedFirst(invoice, record),
     invoiceId: invoice.id,
     version: record.version,
   });
-  if (claimed === 'other') {
-    return { ok: true, action: 'hold_invoice', held: false, invoiceId: invoice.id };
-  }
-  await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
-  return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
+  if (claimed === 'other') return heldResult(invoice.id, false);
+  await holdDraft(invoice, record, deps);
+  return heldResult(invoice.id, true);
+}
+
+function holdWhileApplyIsOff(
+  record: ConversionRecord,
+  invoiceId: string,
+): { ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string } {
+  if (record.state === 'succeeded') return heldResult(invoiceId, false);
+  refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
+}
+
+function heldResult(
+  invoiceId: string,
+  held: boolean,
+): { ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string } {
+  return { ok: true, action: 'hold_invoice', held, invoiceId };
+}
+
+async function holdDraft(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  await deps.stripe.invoices.update(invoice.id, {
+    auto_advance: false,
+    metadata: {
+      ...(invoice.metadata ?? {}),
+      filone_conversion_id: record.conversionId,
+      filone_invoice_role: 'first',
+    },
+  });
 }
 
 async function recordUncollected(
@@ -275,6 +340,7 @@ async function recordUncollected(
     conversionId: record.conversionId,
     invoice,
     version: record.version,
+    keepOperation: kind === 'uncertain',
   });
   await writeAudit(record, deps, {
     kind: 'release',
@@ -316,14 +382,27 @@ function storedFirst(invoice: Stripe.Invoice, record: ConversionRecord): StoredI
   };
 }
 
-function isFirstInvoice(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+function canBeFirstInvoice(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+  if (isTaggedFirst(invoice, record)) return true;
+  return record.material.mode === 'adopt' && unmarkedAdoptedDraft(invoice, record);
+}
+
+function isTaggedFirst(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
   return (
     invoice.metadata?.filone_conversion_id === record.conversionId &&
     invoice.metadata?.filone_invoice_role === 'first'
   );
 }
 
-function assertHoldableInvoice(record: ConversionRecord, invoice: Stripe.Invoice): void {
+function unmarkedAdoptedDraft(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+  if (invoice.status !== 'draft') return false;
+  const marked = invoice.metadata?.filone_conversion_id;
+  if (marked && marked !== record.conversionId) return false;
+  const role = invoice.metadata?.filone_invoice_role;
+  return !role || role === 'first';
+}
+
+function assertInvoiceOwner(record: ConversionRecord, invoice: Stripe.Invoice): void {
   const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
   if (customer !== record.material.snapshot.storedStripeCustomerId) {
     refuseConversion('wrong_customer', 'The invoice belongs to a different customer.');
@@ -332,15 +411,18 @@ function assertHoldableInvoice(record: ConversionRecord, invoice: Stripe.Invoice
   if (!record.stripeSubscriptionId || subscription !== record.stripeSubscriptionId) {
     refuseConversion('invoice_not_held', "The invoice is not on this conversion's subscription.");
   }
+  const marked = invoice.metadata?.filone_conversion_id;
+  if (marked && marked !== record.conversionId) {
+    refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
+  }
+}
+
+function assertDraftHold(record: ConversionRecord, invoice: Stripe.Invoice): void {
   if (invoice.status !== 'draft') {
     refuseConversion('invoice_not_draft', 'Only a draft invoice can be held.');
   }
   if (record.firstInvoice?.id === invoice.id && !record.firstInvoice.waitingForRelease) {
     refuseConversion('invoice_already_released', 'A released invoice is not put back on hold.');
-  }
-  const marked = invoice.metadata?.filone_conversion_id;
-  if (marked && marked !== record.conversionId) {
-    refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
   }
 }
 

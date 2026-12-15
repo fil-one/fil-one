@@ -104,7 +104,11 @@ async function reusePrice(
     }),
   );
   const found = listed.find(
-    (price) => price.active !== false && price.lookup_key === lookupKey && matches(price),
+    (price) =>
+      price.livemode !== true &&
+      price.active !== false &&
+      price.lookup_key === lookupKey &&
+      matches(price),
   );
   if (!found) {
     refuseConversion(

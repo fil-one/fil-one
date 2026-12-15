@@ -27,6 +27,7 @@ export async function collectInvoiceForRelease(
   const invoice = await deps.stripe.invoices.retrieve(invoiceId);
   assertThisConversion(invoice, record);
   assertApprovedInvoice(invoice, record);
+  await assertLiveSubscription(record, invoice, deps);
   if (record.material.terms.collectionMethod === 'charge_automatically') {
     return collectCardInvoice(record, invoice, deps);
   }
@@ -51,7 +52,7 @@ async function collectCardInvoice(
       current = await deps.stripe.invoices.pay(
         current.id,
         method ? { payment_method: method } : {},
-        { idempotencyKey: `contract-invoice-pay-${record.conversionId}` },
+        { idempotencyKey: payKey(record, current.id) },
       );
     }
   } catch (error) {
@@ -84,6 +85,47 @@ async function sendEmailedInvoice(
     return { ok: false, kind, invoiceId: invoice.id };
   }
   return { ok: true, id: current.id, status: current.status };
+}
+
+function payKey(record: ConversionRecord, invoiceId: string): string {
+  const operationId = record.releaseOperationId;
+  if (!operationId) {
+    refuseConversion('release_not_ready', 'Release has no operation id.');
+  }
+  return `contract-invoice-pay-${invoiceId}-${operationId}`;
+}
+
+async function assertLiveSubscription(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const subscriptionId = record.stripeSubscriptionId;
+  if (!subscriptionId) {
+    refuseConversion('invoice_not_held', 'This conversion has no contract subscription.');
+  }
+  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  if (subscription.metadata?.filone_conversion_id !== record.conversionId) {
+    refuseConversion(
+      'release_subscription_mismatch',
+      'The live subscription is not this conversion.',
+    );
+  }
+  if (subscription.collection_method !== record.material.terms.collectionMethod) {
+    refuseConversion(
+      'release_collection_mismatch',
+      'The live subscription is not collected the way the preview approved.',
+    );
+  }
+  if (
+    invoice.collection_method &&
+    invoice.collection_method !== record.material.terms.collectionMethod
+  ) {
+    refuseConversion(
+      'release_collection_mismatch',
+      'The invoice is not collected the way the preview approved.',
+    );
+  }
 }
 
 function assertThisConversion(invoice: Stripe.Invoice, record: ConversionRecord): void {

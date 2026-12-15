@@ -6,7 +6,6 @@
 
 import {
   GetItemCommand,
-  PutItemCommand,
   TransactWriteItemsCommand,
   UpdateItemCommand,
   type DynamoDBClient,
@@ -15,14 +14,23 @@ import {
 import {
   beginStoredRelease,
   claimStoredFirstInvoice,
+  clearStoredReleaseClaim,
   finishStoredRelease,
   markStoredReleasePayment,
 } from './contract-conversion-record-release.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import type { PreviewMaterial } from './contract-conversion-material.ts';
+import { writeAudit } from './contract-conversion-record-audit.ts';
 
-export type ConversionState = 'previewed' | 'applying' | 'succeeded' | 'failed' | 'closed';
+export type ConversionState =
+  | 'previewed'
+  | 'applying'
+  | 'succeeded'
+  | 'failed'
+  | 'closed'
+  | 'abandoned'
+  | 'superseded';
 
 export interface StoredInvoice {
   id: string;
@@ -64,6 +72,8 @@ export interface ConversionRecord {
   /** While this is in the future, a second apply of the same attempt waits. */
   applyExpiresAt?: string;
   stripeSubscriptionId?: string;
+  /** The draft this conversion created or claimed, stored before its fee line is added. */
+  draftInvoiceId?: string;
   firstInvoice?: StoredInvoice;
   wouldMeter?: boolean;
   meterSkipReason?: string;
@@ -76,6 +86,8 @@ export interface ConversionRecord {
   /** Set while a release is in progress, so a second release waits. */
   releasingBy?: string;
   releasingUntil?: string;
+  /** One pay attempt. A decline starts a new one so Stripe does not replay the decline. */
+  releaseOperationId?: string;
   handedOffTo?: string;
   handedOffAt?: string;
   /** Status of the new subscription when verify read it. */
@@ -121,6 +133,7 @@ export interface ConversionStore {
     at: string;
     invoice: StoredInvoice;
     version: number;
+    operationId: string;
   }): Promise<boolean>;
   /** Records an unpaid or uncertain collection without marking the invoice released. */
   markReleasePayment(input: {
@@ -128,12 +141,21 @@ export interface ConversionStore {
     conversionId: string;
     invoice: StoredInvoice;
     version: number;
+    keepOperation: boolean;
+  }): Promise<void>;
+  /** Drops an in-flight release claim after the attempt stops short of release. */
+  clearReleaseClaim(input: {
+    orgId: string;
+    conversionId: string;
+    actorId: string;
+    version: number;
   }): Promise<void>;
   /** Remembers the latest Checkout session. False when the conversion is not open. */
   noteCardSetupSession(input: {
     orgId: string;
     conversionId: string;
     sessionId: string;
+    previewHash: string;
     now: Date;
   }): Promise<boolean>;
   /** Append-only. A second write of the same audit item is the retry, not a change. */
@@ -160,6 +182,7 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     beginRelease: (input) => beginStoredRelease(client, tableName, input),
     finishRelease: (input) => finishStoredRelease(client, tableName, input),
     markReleasePayment: (input) => markStoredReleasePayment(client, tableName, input),
+    clearReleaseClaim: (input) => clearStoredReleaseClaim(client, tableName, input),
     noteCardSetupSession: (input) => noteSession(client, tableName, input),
     noteCardReady: (input) => noteReady(client, tableName, input),
     recordAudit: (item) => writeAudit(client, tableName, item),
@@ -199,7 +222,7 @@ async function readRecord(
     }),
   );
   if (!response.Item) return undefined;
-  return unmarshall(response.Item) as ConversionRecord;
+  return recordWithoutKeys(unmarshall(response.Item));
 }
 
 async function readOpen(
@@ -218,11 +241,34 @@ async function readOpen(
   const lease = unmarshall(response.Item) as { conversionId?: string };
   if (!lease.conversionId) return undefined;
   const record = await readRecord(client, tableName, orgId, lease.conversionId);
-  if (!record || record.state === 'succeeded' || record.state === 'closed') return undefined;
+  if (!record) return undefined;
+  if (isTerminalState(record.state)) {
+    await releaseLease(client, tableName, orgId, record.conversionId);
+    return undefined;
+  }
   return record;
 }
 
 const CARD_FIELDS = new Set(['cardSetupSessionId', 'cardSetupSessionIds', 'cardPaymentMethodId']);
+const KEY_FIELDS = new Set(['pk', 'sk']);
+
+const TERMINAL_STATES = new Set<ConversionState>([
+  'succeeded',
+  'closed',
+  'abandoned',
+  'superseded',
+]);
+
+export function isTerminalState(state: ConversionState): boolean {
+  return TERMINAL_STATES.has(state);
+}
+
+function recordWithoutKeys(item: Record<string, unknown>): ConversionRecord {
+  const record = { ...item };
+  delete record.pk;
+  delete record.sk;
+  return record as unknown as ConversionRecord;
+}
 
 async function writePreview(
   client: DynamoDBClient,
@@ -275,7 +321,9 @@ async function writeRecord(
   const values: Record<string, unknown> = { ':seen': seen, ':version': next };
   const sets = ['#version = :version'];
   for (const [key, value] of Object.entries(record)) {
-    if (CARD_FIELDS.has(key) || key === 'version' || value === undefined) continue;
+    if (CARD_FIELDS.has(key) || KEY_FIELDS.has(key) || key === 'version' || value === undefined) {
+      continue;
+    }
     names[`#${key}`] = key;
     values[`:${key}`] = value;
     sets.push(`#${key} = :${key}`);
@@ -388,14 +436,21 @@ const OPEN_CONVERSION = '#state IN (:previewed, :applying, :failed)';
 async function noteSession(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; sessionId: string; now: Date },
+  input: {
+    orgId: string;
+    conversionId: string;
+    sessionId: string;
+    previewHash: string;
+    now: Date;
+  },
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
     update:
       'SET cardSetupSessionId = :session, cardSetupSessionIds = list_append(if_not_exists(cardSetupSessionIds, :empty), :one), updatedAt = :now, version = if_not_exists(version, :zero) + :step',
-    condition: OPEN_CONVERSION,
+    condition: `${OPEN_CONVERSION} AND previewHash = :hash AND attribute_not_exists(cardPaymentMethodId)`,
     values: {
       ':session': input.sessionId,
+      ':hash': input.previewHash,
       ':now': input.now.toISOString(),
       ':empty': [],
       ':one': [input.sessionId],
@@ -457,42 +512,6 @@ async function updateCard(
     if (isConditional(error)) return false;
     throw error;
   }
-}
-
-async function writeAudit(
-  client: DynamoDBClient,
-  tableName: string,
-  item: ConversionAudit,
-): Promise<void> {
-  try {
-    await client.send(
-      new PutItemCommand({
-        TableName: tableName,
-        Item: marshall(
-          {
-            pk: `ORG#${item.orgId}`,
-            sk: auditKey(item),
-            ...item,
-          },
-          { removeUndefinedValues: true },
-        ),
-        ConditionExpression: 'attribute_not_exists(sk)',
-      }),
-    );
-  } catch (error) {
-    if (isConditional(error)) return;
-    throw error;
-  }
-}
-
-function auditKey(item: ConversionAudit): string {
-  if (item.kind === 'apply' || item.kind === 'handoff') {
-    return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}#${item.attempt}`;
-  }
-  if (item.kind === 'release' && item.outcome !== 'released') {
-    return `CONTRACT_AUDIT#${item.conversionId}#release#${item.outcome}`;
-  }
-  return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}`;
 }
 
 function isConditional(error: unknown): boolean {

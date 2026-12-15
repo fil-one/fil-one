@@ -76,7 +76,11 @@ async function ensure(
   lookupKey: string,
   params: Stripe.PriceCreateParams,
 ): Promise<string> {
-  const listed = await client.prices.list({ lookup_keys: [lookupKey], limit: 1 });
+  const listed = await client.prices.list({
+    lookup_keys: [lookupKey],
+    limit: 1,
+    expand: ['data.tiers'],
+  });
   const found = listed.data.find((price) => price.active && price.lookup_key === lookupKey);
   if (found) {
     const problem = foundPriceProblem(asReusable(found), specOf(params));

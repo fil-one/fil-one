@@ -54,6 +54,7 @@ export async function beginStoredRelease(
   if (current.releasedAt) return 'already';
   if (!releaseReady(current)) return 'unavailable';
   const until = new Date(input.now.getTime() + 2 * 60 * 1000).toISOString();
+  const operationId = releaseOperation(current);
   try {
     await client.send(
       new UpdateItemCommand({
@@ -61,8 +62,9 @@ export async function beginStoredRelease(
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression:
           'version = :seen AND #state = :succeeded AND attribute_not_exists(releasedAt) AND ' +
-          '(attribute_not_exists(releasingUntil) OR releasingUntil < :now OR releasingBy = :actor)',
-        UpdateExpression: 'SET releasingBy = :actor, releasingUntil = :until, version = :next',
+          '(attribute_not_exists(releasingUntil) OR releasingUntil < :now)',
+        UpdateExpression:
+          'SET releasingBy = :actor, releasingUntil = :until, releaseOperationId = :op, version = :next',
         ExpressionAttributeNames: { '#state': 'state' },
         ExpressionAttributeValues: marshall({
           ':seen': current.version,
@@ -70,6 +72,7 @@ export async function beginStoredRelease(
           ':now': input.now.toISOString(),
           ':actor': input.actorId,
           ':until': until,
+          ':op': operationId,
           ':next': current.version + 1,
         }),
       }),
@@ -93,6 +96,7 @@ export async function finishStoredRelease(
     at: string;
     invoice: StoredInvoice;
     version: number;
+    operationId: string;
   },
 ): Promise<boolean> {
   try {
@@ -101,7 +105,7 @@ export async function finishStoredRelease(
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression:
-          'version = :seen AND attribute_not_exists(releasedAt) AND releasingBy = :actor',
+          'version = :seen AND attribute_not_exists(releasedAt) AND releasingBy = :actor AND releaseOperationId = :op',
         UpdateExpression:
           'SET firstInvoice = :invoice, releasedBy = :actor, releasedAt = :at, version = :next REMOVE releasingBy, releasingUntil',
         ExpressionAttributeValues: marshall({
@@ -109,6 +113,7 @@ export async function finishStoredRelease(
           ':actor': input.actorId,
           ':at': input.at,
           ':invoice': input.invoice,
+          ':op': input.operationId,
           ':next': input.version + 1,
         }),
       }),
@@ -123,15 +128,23 @@ export async function finishStoredRelease(
 export async function markStoredReleasePayment(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; invoice: StoredInvoice; version: number },
+  input: {
+    orgId: string;
+    conversionId: string;
+    invoice: StoredInvoice;
+    version: number;
+    keepOperation: boolean;
+  },
 ): Promise<void> {
+  const remove = input.keepOperation
+    ? 'REMOVE releasingBy, releasingUntil'
+    : 'REMOVE releasingBy, releasingUntil, releaseOperationId';
   await client.send(
     new UpdateItemCommand({
       TableName: tableName,
       Key: marshall(recordKey(input.orgId, input.conversionId)),
       ConditionExpression: 'version = :seen AND attribute_not_exists(releasedAt)',
-      UpdateExpression:
-        'SET firstInvoice = :invoice, version = :next REMOVE releasingBy, releasingUntil',
+      UpdateExpression: `SET firstInvoice = :invoice, version = :next ${remove}`,
       ExpressionAttributeValues: marshall({
         ':seen': input.version,
         ':invoice': input.invoice,
@@ -139,6 +152,39 @@ export async function markStoredReleasePayment(
       }),
     }),
   );
+}
+
+export async function clearStoredReleaseClaim(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; actorId: string; version: number },
+): Promise<void> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression:
+          'version = :seen AND releasingBy = :actor AND attribute_not_exists(releasedAt)',
+        UpdateExpression: 'SET version = :next REMOVE releasingBy, releasingUntil',
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':actor': input.actorId,
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+  } catch (error) {
+    if (isConditional(error)) return;
+    throw error;
+  }
+}
+
+function releaseOperation(record: ConversionRecord): string {
+  if (record.firstInvoice?.paymentStatus === 'uncertain' && record.releaseOperationId) {
+    return record.releaseOperationId;
+  }
+  return `rel_${record.conversionId}_${record.version}`;
 }
 
 function releaseReady(record: ConversionRecord): boolean {
@@ -163,7 +209,10 @@ async function readRecord(
     }),
   );
   if (!response.Item) return undefined;
-  return unmarshall(response.Item) as ConversionRecord;
+  const record = unmarshall(response.Item) as ConversionRecord & { pk?: string; sk?: string };
+  delete record.pk;
+  delete record.sk;
+  return record;
 }
 
 function isConditional(error: unknown): boolean {

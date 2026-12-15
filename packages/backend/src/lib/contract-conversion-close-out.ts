@@ -14,6 +14,7 @@ import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 const SELF_SERVE = new Set(['active', 'past_due', 'unpaid']);
+const CLOSEOUT_BY = 'filone_closeout_by';
 
 export async function assertEligibleCloseOut(
   record: ConversionRecord,
@@ -48,27 +49,54 @@ export async function closeOutOld(
     });
     return;
   }
-  await cancelWithUsage(plan, deps);
+  await cancelWithUsage(record, plan, deps);
 }
 
-function cancelWithUsage(plan: CloseOutPlan, deps: ContractConversionDeps): Promise<unknown> {
+function cancelWithUsage(
+  record: ConversionRecord,
+  plan: CloseOutPlan,
+  deps: ContractConversionDeps,
+): Promise<unknown> {
   const subscriptionId = plan.subscriptionId;
   if (!subscriptionId) return Promise.resolve();
-  return cancelAfterCollection(plan, subscriptionId, deps);
+  return cancelAfterCollection(record, plan, subscriptionId, deps);
 }
 
 async function cancelAfterCollection(
+  record: ConversionRecord,
   plan: CloseOutPlan,
   subscriptionId: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  if (plan.collection === 'email') {
+  if (plan.collection === 'email') await switchToInvoice(record, subscriptionId, deps);
+  await deps.stripe.subscriptions.cancel(subscriptionId, { invoice_now: true, prorate: false });
+}
+
+async function switchToInvoice(
+  record: ConversionRecord,
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const current = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  if (!ours(current, record.conversionId)) {
+    if (current.collection_method === 'send_invoice') refuseCloseOut('old_subscription_invoiced');
     await deps.stripe.subscriptions.update(subscriptionId, {
       collection_method: 'send_invoice',
       days_until_due: 30,
+      metadata: { ...(current.metadata ?? {}), [CLOSEOUT_BY]: record.conversionId },
     });
   }
-  await deps.stripe.subscriptions.cancel(subscriptionId, { invoice_now: true, prorate: false });
+  const after = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  if (after.collection_method !== 'send_invoice' || !ours(after, record.conversionId)) {
+    refuseCloseOut('old_subscription_invoiced');
+  }
+}
+
+function ours(subscription: Stripe.Subscription, conversionId: string): boolean {
+  return (
+    subscription.collection_method === 'send_invoice' &&
+    subscription.metadata?.[CLOSEOUT_BY] === conversionId
+  );
 }
 
 export function closeOutBlock(
@@ -82,7 +110,10 @@ export function closeOutBlock(
     return 'contract_subscription_protected';
   }
   if (subscription.collection_method === 'send_invoice' && !stop) {
-    const switching = !beforeWrite && record.material.closeOut.collection === 'email';
+    const switching =
+      !beforeWrite &&
+      record.material.closeOut.collection === 'email' &&
+      subscription.metadata?.[CLOSEOUT_BY] === record.conversionId;
     if (!switching) return 'old_subscription_invoiced';
   }
   const unmarked =
@@ -101,7 +132,10 @@ function eligible(subscription: Stripe.Subscription): boolean {
 
 function approvedStop(subscription: Stripe.Subscription): boolean {
   const value = subscription.metadata?.[APPROVED_STOP_METADATA_KEY];
-  return typeof value === 'string' && value.length > 0;
+  if (typeof value !== 'string' || value.length === 0 || subscription.cancel_at == null) {
+    return false;
+  }
+  return value === String(subscription.cancel_at);
 }
 
 function ended(subscription: Stripe.Subscription): boolean {

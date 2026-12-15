@@ -100,6 +100,7 @@ export async function startContractCardSetup(input: {
     orgId: record.orgId,
     conversionId: record.conversionId,
     sessionId: session.id,
+    previewHash: record.previewHash,
     now: input.now,
   });
   if (!noted)
@@ -120,7 +121,7 @@ export async function completeContractCardSetup(input: {
   if ('outcome' in ids) return ids;
   const store = conversionStore(input.dynamo, input.billingTableName);
   const record = await store.get(ids.orgId, ids.conversionId);
-  const rejected = rejectCardRecord(record, ids, input.session.id, input.now);
+  const rejected = rejectCardRecord(record, ids, input.session, input.now);
   if (rejected) return rejected;
   return saveCardFromSession(ids, input);
 }
@@ -145,13 +146,19 @@ function cardSessionIds(
 function rejectCardRecord(
   record: ConversionRecord | undefined,
   ids: { orgId: string; conversionId: string; customerId: string },
-  sessionId: string,
+  session: CheckoutSessionShape,
   now: Date,
 ): CardSetupCompletion | undefined {
+  const sessionId = session.id;
+  const sessionPreviewHash = session.metadata?.previewHash;
   const known =
     record?.cardSetupSessionIds?.includes(sessionId) === true ||
     record?.cardSetupSessionId === sessionId;
   if (!record || !known) return ignored('unknown_session', true, ids);
+  if (record.cardPaymentMethodId) return { outcome: 'saved' };
+  if (sessionPreviewHash && sessionPreviewHash !== record.previewHash) {
+    return ignored('preview_revised', true, ids);
+  }
   if (previewExpired(record.previewExpiresAt, now)) return ignored('preview_expired', true, ids);
   if (record.material.snapshot.storedStripeCustomerId !== ids.customerId) {
     return ignored('wrong_customer', true, ids);
@@ -244,6 +251,7 @@ function sessionMetadata(token: CardSetupToken): Record<string, string> {
     orgId: token.orgId,
     filone_conversion_id: token.conversionId,
     recipient: token.recipient,
+    previewHash: token.previewHash,
   };
 }
 
@@ -272,6 +280,9 @@ async function requireOpenHold(
   }
   if (record.material.terms.collectionMethod !== 'charge_automatically') {
     refuseConversion('card_required', 'This conversion does not save a card.');
+  }
+  if (record.cardPaymentMethodId) {
+    refuseConversion('card_already_saved', 'A card is already saved for this preview.');
   }
   if (record.state === 'succeeded' || record.state === 'closed') {
     refuseConversion('conversion_in_progress', 'This conversion is no longer waiting for a card.');

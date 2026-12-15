@@ -47,7 +47,7 @@ function sameOptional(actual: string | undefined, expected: string | null): bool
   return actual === expected;
 }
 
-async function readBilling(
+export async function readBilling(
   orgId: string,
   deps: ContractConversionDeps,
 ): Promise<

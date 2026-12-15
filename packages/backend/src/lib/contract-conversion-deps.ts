@@ -32,7 +32,10 @@ export interface ConversionStripe extends ContractStripeReader {
       limit: number;
       starting_after?: string;
     }): Promise<{ data: Stripe.Subscription[]; has_more: boolean }>;
-    create(params: Record<string, unknown>): Promise<Stripe.Subscription>;
+    create(
+      params: Record<string, unknown>,
+      options?: { idempotencyKey?: string },
+    ): Promise<Stripe.Subscription>;
     update(id: string, params: Record<string, unknown>): Promise<Stripe.Subscription>;
     cancel(
       id: string,
@@ -45,7 +48,10 @@ export interface ConversionStripe extends ContractStripeReader {
       params: Record<string, unknown>,
       options?: { idempotencyKey?: string },
     ): Promise<Stripe.Invoice>;
-    update(id: string, params: { auto_advance: boolean }): Promise<Stripe.Invoice>;
+    update(
+      id: string,
+      params: { auto_advance?: boolean; metadata?: Record<string, string> },
+    ): Promise<Stripe.Invoice>;
     finalizeInvoice(id: string): Promise<Stripe.Invoice>;
     sendInvoice(id: string, options?: { idempotencyKey?: string }): Promise<Stripe.Invoice>;
     pay(
@@ -109,6 +115,8 @@ export interface ContractConversionDeps {
   newId: () => string;
   /** Tests throw at the start of this step, before it writes. */
   failAtStep?: string;
+  /** Tests throw a generic error inside the step, after the claim. */
+  failGenericAtStep?: string;
 }
 
 export interface ContractActorInput {

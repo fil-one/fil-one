@@ -6,7 +6,6 @@
 // Returns `{ ok: true, ... }` or `{ ok: false, code, message }`. A failed
 // apply also returns the step and the attempt.
 
-import type Stripe from 'stripe';
 import { Resource } from 'sst';
 
 import {
@@ -20,7 +19,8 @@ import {
   type ConversionFailure,
   type StatusSuccess,
 } from '../lib/contract-conversion-apply.ts';
-import type { ConversionStripe } from '../lib/contract-conversion-deps.ts';
+import { resolveContractConversion } from '../lib/contract-conversion-resolve.ts';
+import { adaptStripe } from '../lib/contract-conversion-stripe.ts';
 import {
   previewContractConversion,
   type PreviewSuccess,
@@ -58,6 +58,15 @@ const APPLY_FIELDS = new Set([
 const STATUS_FIELDS = new Set(['action', 'orgId', 'backendConversionId']);
 const ACTOR_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'actor']);
 const HOLD_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'invoiceId']);
+const RESOLVE_FIELDS = new Set([
+  'action',
+  'orgId',
+  'backendConversionId',
+  'actor',
+  'disposition',
+  'liveSubscriptionId',
+  'liveBillingMode',
+]);
 const ACTOR_KEYS = new Set(['id', 'email']);
 
 type ConversionOutcome =
@@ -80,7 +89,9 @@ export async function handler(event: unknown): Promise<ConversionOutcome> {
 
 async function dispatch(event: unknown): Promise<ConversionOutcome> {
   if (!isRecord(event) || typeof event.action !== 'string') {
-    refuse('action must be preview, apply, status, release, close, handoff, or hold_invoice.');
+    refuse(
+      'action must be preview, apply, status, release, close, handoff, resolve, or hold_invoice.',
+    );
   }
   if (event.action === 'preview')
     return previewContractConversion(previewInput(event), dependencies());
@@ -91,8 +102,12 @@ async function dispatch(event: unknown): Promise<ConversionOutcome> {
   if (event.action === 'close') return closeContractConversion(actorInput(event), dependencies());
   if (event.action === 'handoff')
     return handoffContractConversion(actorInput(event), dependencies());
+  if (event.action === 'resolve')
+    return resolveContractConversion(resolveInput(event), dependencies());
   if (event.action === 'hold_invoice') return holdContractInvoice(holdInput(event), dependencies());
-  refuse('action must be preview, apply, status, release, close, handoff, or hold_invoice.');
+  refuse(
+    'action must be preview, apply, status, release, close, handoff, resolve, or hold_invoice.',
+  );
 }
 
 function previewInput(event: Record<string, unknown>) {
@@ -137,6 +152,35 @@ function actorInput(event: Record<string, unknown>) {
   return { ...idInput(event, ACTOR_FIELDS), actor: requireActor(event.actor, 'actor') };
 }
 
+function resolveInput(event: Record<string, unknown>): {
+  orgId: string;
+  backendConversionId: string;
+  actor: { id: string; email?: string };
+  disposition: 'abandon' | 'supersede';
+  liveSubscriptionId: string | null;
+  liveBillingMode: string | null;
+} {
+  rejectUnknown(event, RESOLVE_FIELDS);
+  const disposition = event.disposition;
+  if (disposition !== 'abandon' && disposition !== 'supersede') {
+    refuse('disposition must be abandon or supersede.');
+  }
+  return {
+    orgId: requireString(event.orgId, 'orgId'),
+    backendConversionId: requireString(event.backendConversionId, 'backendConversionId'),
+    actor: requireActor(event.actor, 'actor'),
+    disposition: disposition === 'abandon' ? 'abandon' : 'supersede',
+    liveSubscriptionId: nullableId(event.liveSubscriptionId, 'liveSubscriptionId'),
+    liveBillingMode: nullableId(event.liveBillingMode, 'liveBillingMode'),
+  };
+}
+
+function nullableId(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string') refuse(`${field} must be a string or null.`);
+  return value;
+}
+
 function holdInput(event: Record<string, unknown>) {
   rejectUnknown(event, HOLD_FIELDS);
   return {
@@ -168,89 +212,6 @@ function dependencies() {
 
 async function setTenantsActive(orgId: string): Promise<void> {
   await activateConversionTenants(orgId, syncTenantStatusInProvisionedNetworks);
-}
-
-function adaptStripe(stripe: Stripe): ConversionStripe {
-  return {
-    customers: {
-      retrieve: (id) => stripe.customers.retrieve(id),
-      update: (id, params) => stripe.customers.update(id, params),
-      listTaxIds: (id, params) => stripe.customers.listTaxIds(id, params),
-      // The form names the tax id type. Stripe rejects a type it does not know.
-      createTaxId: (id, params) =>
-        stripe.customers.createTaxId(id, params as Stripe.CustomerCreateTaxIdParams),
-    },
-    subscriptions: {
-      retrieve: (id: string) => stripe.subscriptions.retrieve(id) as Promise<Stripe.Subscription>,
-      list: (params) => stripe.subscriptions.list(params),
-      create: (params) => stripe.subscriptions.create(params as Stripe.SubscriptionCreateParams),
-      update: (id: string, params: Record<string, unknown>) =>
-        stripe.subscriptions.update(id, params as Stripe.SubscriptionUpdateParams),
-      cancel: (id, params) => stripe.subscriptions.cancel(id, params),
-    },
-    subscriptionItems: { list: (params) => stripe.subscriptionItems.list(params) },
-    invoices: {
-      list: (params) => stripe.invoices.list(params),
-      retrieve: (id) => stripe.invoices.retrieve(id),
-      create: (params, options) =>
-        stripe.invoices.create(
-          params as Stripe.InvoiceCreateParams,
-          options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined,
-        ),
-      update: (id, params) => stripe.invoices.update(id, params),
-      finalizeInvoice: (id) => stripe.invoices.finalizeInvoice(id),
-      sendInvoice: (id) => stripe.invoices.sendInvoice(id),
-      pay: (id) => stripe.invoices.pay(id),
-    },
-    invoiceItems: {
-      create: (params, options) =>
-        stripe.invoiceItems.create(
-          params as Stripe.InvoiceItemCreateParams,
-          options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined,
-        ),
-    },
-    prices: {
-      list: async (params) => {
-        const page = await stripe.prices.list(params);
-        return {
-          data: page.data.map((price) => ({
-            id: price.id,
-            active: price.active,
-            lookup_key: price.lookup_key,
-            currency: price.currency,
-            unit_amount: price.unit_amount,
-            unit_amount_decimal:
-              price.unit_amount_decimal == null ? null : String(price.unit_amount_decimal),
-            billing_scheme: price.billing_scheme,
-            tiers_mode: price.tiers_mode,
-            tiers: price.tiers?.map((tier) => ({
-              up_to: tier.up_to,
-              unit_amount: tier.unit_amount,
-              unit_amount_decimal:
-                tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
-            })),
-            recurring: price.recurring
-              ? {
-                  interval: price.recurring.interval,
-                  usage_type: price.recurring.usage_type,
-                  meter: typeof price.recurring.meter === 'string' ? price.recurring.meter : null,
-                }
-              : null,
-          })),
-          has_more: page.has_more,
-        };
-      },
-    },
-    paymentMethods: {
-      retrieve: (id) => stripe.paymentMethods.retrieve(id),
-    },
-    billing: {
-      meters: {
-        retrieve: (id) => stripe.billing.meters.retrieve(id),
-        list: (params) => stripe.billing.meters.list(params),
-      },
-    },
-  };
 }
 
 function requireActor(value: unknown, field: string): { id: string; email?: string } {

@@ -22,6 +22,8 @@ export function adoptShapeMismatch(input: {
   const { subscription, material, now } = input;
   const basic = adoptionMismatch(subscription, material.terms, material.charges.cancelAt, now);
   if (basic) return basic;
+  const approved = approvedTargetMismatch(subscription, material);
+  if (approved) return approved;
   if (customerIdOf(subscription.customer) !== material.snapshot.storedStripeCustomerId) {
     return 'customer';
   }
@@ -116,10 +118,20 @@ export function adoptionMismatch(
   }
   if (subscription.trial_end && subscription.trial_end * 1000 > now.getTime()) return 'trial';
   if (subscription.cancel_at_period_end) return 'cancel_at_period_end';
-  const actual = subscription.cancel_at
-    ? new Date(subscription.cancel_at * 1000).toISOString().slice(0, 10)
-    : null;
-  if (actual !== (cancelAt?.slice(0, 10) ?? null)) return 'cancel_at';
+  const actual = subscription.cancel_at ?? null;
+  const approved = cancelAt == null ? null : Math.floor(Date.parse(cancelAt) / 1000);
+  if (actual !== approved) return 'cancel_at';
+  return undefined;
+}
+
+function approvedTargetMismatch(
+  subscription: Stripe.Subscription,
+  material: PreviewMaterial,
+): string | undefined {
+  const target = material.tax?.target;
+  if (!target) return undefined;
+  if ((subscription.automatic_tax?.enabled === true) !== target.automaticTaxEnabled) return 'tax';
+  if (target.status !== null && subscription.status !== target.status) return 'status';
   return undefined;
 }
 

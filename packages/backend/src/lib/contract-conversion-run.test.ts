@@ -75,6 +75,7 @@ interface World {
   priceList: { id: string; active?: boolean; lookup_key?: string | null }[];
   failSaveOnce: boolean;
   failSaveOnStep?: string;
+  conflictOnce: boolean;
   failItemOnce: boolean;
   failEmailOnce: boolean;
   idempotency: Set<string>;
@@ -152,6 +153,7 @@ function world(options?: {
     invoices: [],
     priceList: [],
     failSaveOnce: false,
+    conflictOnce: false,
     failItemOnce: false,
     failEmailOnce: false,
     idempotency: new Set<string>(),
@@ -228,6 +230,14 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
       state().failSaveOnStep = undefined;
       throw new Error('save failed');
     }
+    assertNoKeyUpdate(input.UpdateExpression ?? '');
+    if (state().conflictOnce && Array.isArray(steps)) {
+      state().conflictOnce = false;
+      plain.version = Number(plain.version ?? 0) + 1;
+      plain.cardPaymentMethodId = 'pm_during_apply';
+      items.set(key, marshall(plain, { removeUndefinedValues: true }));
+      throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
+    }
     if (!updateAllowed(plain, input.ConditionExpression ?? '', values)) {
       throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
     }
@@ -240,6 +250,7 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
       if (input.UpdateExpression?.includes('REMOVE')) {
         delete next.releasingBy;
         delete next.releasingUntil;
+        if (input.UpdateExpression.includes('releaseOperationId')) delete next.releaseOperationId;
       }
       if (values[':pm']) next.cardPaymentMethodId = values[':pm'];
       if (values[':session'] && input.UpdateExpression?.includes('cardSetupSessionId')) {
@@ -294,10 +305,30 @@ function updateAllowed(
   }
   if (
     condition.includes('releasingUntil') &&
+    !condition.includes('OR releasingBy = :actor') &&
     typeof plain.releasingUntil === 'string' &&
     typeof values[':now'] === 'string' &&
-    plain.releasingUntil >= values[':now'] &&
-    plain.releasingBy !== values[':actor']
+    plain.releasingUntil >= values[':now']
+  ) {
+    return false;
+  }
+  if (condition.includes('#state = :succeeded') && plain.state !== 'succeeded') return false;
+  if (condition.includes('#state = :from') && plain.state !== values[':from']) return false;
+  if (
+    condition.includes('anythingWritten = :nothing') &&
+    plain.anythingWritten !== values[':nothing']
+  ) {
+    return false;
+  }
+  if (
+    condition.includes('outcomeUncertain = :certain') &&
+    plain.outcomeUncertain !== values[':certain']
+  ) {
+    return false;
+  }
+  if (
+    condition.includes('releaseOperationId = :op') &&
+    plain.releaseOperationId !== values[':op']
   ) {
     return false;
   }
@@ -308,6 +339,57 @@ function updateAllowed(
     return false;
   }
   return true;
+}
+
+function assertNoKeyUpdate(expression: string): void {
+  const body = (expression.split('REMOVE')[0] ?? '').replace(/^SET\s+/u, '');
+  for (const clause of body.split(',')) {
+    const left = clause.split('=')[0]?.trim();
+    const name = left?.startsWith('#') ? left.slice(1) : left;
+    if (name === 'pk' || name === 'sk') {
+      const error = new Error('Cannot update key attributes');
+      error.name = 'ValidationException';
+      throw error;
+    }
+  }
+}
+
+function applyTerminal(
+  items: Map<string, Record<string, AttributeValue>>,
+  transact: {
+    Update?: {
+      Key?: Record<string, AttributeValue>;
+      UpdateExpression?: string;
+      ConditionExpression?: string;
+      ExpressionAttributeValues?: Record<string, AttributeValue>;
+    };
+  }[],
+): Record<string, never> {
+  const record = transact.find(
+    (item) => item.Update?.Key?.sk?.S !== 'CONTRACT_CONVERSION_LEASE',
+  )?.Update;
+  const lease = transact.find(
+    (item) => item.Update?.Key?.sk?.S === 'CONTRACT_CONVERSION_LEASE',
+  )?.Update;
+  if (!record || !lease) throw canceled([{ Code: 'ConditionalCheckFailed' }]);
+  const key = itemKey(record.Key?.pk?.S, record.Key?.sk?.S);
+  const plain = unmarshall(items.get(key) ?? {});
+  const values = unmarshall(record.ExpressionAttributeValues ?? {});
+  if (!updateAllowed(plain, record.ConditionExpression ?? '', values)) {
+    throw canceled([{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }]);
+  }
+  const next = { ...plain };
+  applySet(next, record.UpdateExpression ?? '', values);
+  items.set(key, marshall(next, { removeUndefinedValues: true }));
+  const leaseKey = itemKey(lease.Key?.pk?.S, lease.Key?.sk?.S);
+  const leasePlain = unmarshall(items.get(leaseKey) ?? {});
+  const leaseValues = unmarshall(lease.ExpressionAttributeValues ?? {});
+  if (leasePlain.conversionId !== leaseValues[':id']) {
+    throw canceled([{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }]);
+  }
+  leasePlain.conversionId = leaseValues[':none'];
+  items.set(leaseKey, marshall(leasePlain, { removeUndefinedValues: true }));
+  return {};
 }
 
 function applySet(
@@ -345,6 +427,9 @@ function applyTransaction(
   if (transact.some((item) => item.Put)) return applyPreviewPuts(items, transact);
   if (transact.some((item) => item.Update?.UpdateExpression?.includes('applyExpiresAt'))) {
     return applyClaim(items, transact);
+  }
+  if (transact.some((item) => item.Update?.Key?.sk?.S === 'CONTRACT_CONVERSION_LEASE')) {
+    return applyTerminal(items, transact);
   }
   const profileKey = transact[0]?.ConditionCheck?.Key;
   const profile = profileKey ? items.get(itemKey(profileKey.pk?.S, profileKey.sk?.S)) : undefined;
@@ -530,8 +615,8 @@ function stripeFor(
     subscriptions: {
       retrieve: async (id) => subscriptions.get(id) ?? missing(id),
       list: async () => ({ data: [...subscriptions.values()], has_more: false }),
-      create: async (params) => {
-        note('subscriptions.create', [params]);
+      create: async (params, options) => {
+        note('subscriptions.create', [params, options]);
         const created = subscription('sub_new', {
           metadata: params.metadata as Stripe.Metadata,
           collection_method: params.collection_method as Stripe.Subscription.CollectionMethod,
@@ -568,12 +653,24 @@ function stripeFor(
       list: async () => ({ data: [licensed(), metered()], has_more: false }),
     },
     invoices: {
-      list: async (params) => ({
-        data: state().invoices.filter(
-          (invoice) => invoice.status === (params as { status?: string }).status,
-        ),
-        has_more: false,
-      }),
+      list: async (params) => {
+        const query = params as { status?: string; subscription?: string };
+        return {
+          data: state().invoices.filter((invoice) => {
+            if (query.status && invoice.status !== query.status) return false;
+            const subscription = (invoice as { subscription?: string }).subscription;
+            if (
+              query.subscription &&
+              subscription !== undefined &&
+              subscription !== query.subscription
+            ) {
+              return false;
+            }
+            return true;
+          }),
+          has_more: false,
+        };
+      },
       retrieve: async (id) =>
         state().invoices.find((invoice) => invoice.id === id) ?? draftInvoice(id),
       create: async (params, options) => {
@@ -597,7 +694,10 @@ function stripeFor(
       update: async (id, params) => {
         note('invoices.update', [id, params]);
         const found = state().invoices.find((invoice) => invoice.id === id);
-        if (found) found.auto_advance = params.auto_advance;
+        if (found) {
+          if (params.auto_advance !== undefined) found.auto_advance = params.auto_advance;
+          if (params.metadata) found.metadata = { ...found.metadata, ...params.metadata };
+        }
         return (found ?? draftInvoice(id)) as Stripe.Invoice;
       },
       finalizeInvoice: async (id) => {
@@ -1312,7 +1412,14 @@ describe('fixture, adopt, and the remaining decisions', () => {
     await applyContractConversion(applyOf(preview), env.deps);
     expect(env.calls).toContainEqual({
       name: 'subscriptions.update',
-      args: [OLD, { collection_method: 'send_invoice', days_until_due: 30 }],
+      args: [
+        OLD,
+        {
+          collection_method: 'send_invoice',
+          days_until_due: 30,
+          metadata: { filone_closeout_by: preview.backendConversionId },
+        },
+      ],
     });
     expect(env.calls).toContainEqual({
       name: 'subscriptions.cancel',
@@ -1611,7 +1718,9 @@ describe('round 1 refusals', () => {
       args: [
         'in_stub',
         { payment_method: 'pm_any' },
-        { idempotencyKey: 'contract-invoice-pay-cc_any' },
+        {
+          idempotencyKey: expect.stringMatching(/^contract-invoice-pay-in_stub-rel_cc_any_\d+$/),
+        },
       ],
     });
     env.deps.now = new Date(NOW.getTime() + 60_000);
@@ -1642,7 +1751,7 @@ describe('round 1 refusals', () => {
     const audit = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#release' }),
+        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#release#1#released' }),
       }),
     );
     expect(unmarshall(audit.Item ?? {})).toMatchObject({
@@ -1722,9 +1831,8 @@ describe('round 1 refusals', () => {
       customer: CUSTOMER,
       subscription: 'sub_new',
     } as Stripe.Invoice);
-    await expect(
-      holdContractInvoice({ ...actor, invoiceId: 'in_open_new' }, env.deps),
-    ).rejects.toMatchObject({ code: 'invoice_not_draft' });
+    const openLater = await holdContractInvoice({ ...actor, invoiceId: 'in_open_new' }, env.deps);
+    expect(openLater).toMatchObject({ ok: true, held: false, invoiceId: 'in_open_new' });
     env.invoices.push({
       ...draftInvoice('in_other_conversion'),
       customer: CUSTOMER,
@@ -1768,11 +1876,13 @@ describe('round 1 refusals', () => {
     );
     await applyContractConversion(applyOf(preview), env.deps);
     const puts = ddb.commandCalls(PutItemCommand).map((call) => call.args[0].input);
-    const intent = puts.find((input) => input.Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent');
+    const intent = puts.find(
+      (input) => input.Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent#1#approved',
+    );
     expect(intent?.ConditionExpression).toBe('attribute_not_exists(sk)');
     const ordered = ddb.calls();
     const intentAt = ordered.findIndex(
-      (call) => commandInput(call).Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent',
+      (call) => commandInput(call).Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent#1#approved',
     );
     const manualAt = ordered.findIndex((call) => {
       const update = commandInput(call).TransactItems?.[1]?.Update;
@@ -2142,7 +2252,7 @@ describe('round 2', () => {
     const intent = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#intent' }),
+        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#intent#1#approved' }),
       }),
     );
     expect(unmarshall(intent.Item ?? {})).toMatchObject({
@@ -2154,7 +2264,7 @@ describe('round 2', () => {
     const applyAudit = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#apply#1' }),
+        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#apply#1#succeeded' }),
       }),
     );
     expect(unmarshall(applyAudit.Item ?? {})).toMatchObject({
@@ -2163,6 +2273,380 @@ describe('round 2', () => {
       attempt: 1,
       outcome: 'succeeded',
     });
+  });
+});
+
+describe('round 3', () => {
+  it('applies, closes, and hands off without updating key attributes', async () => {
+    const applied = world();
+    const preview = await previewContractConversion(request(), applied.deps);
+    expect(await applyContractConversion(applyOf(preview), applied.deps)).toMatchObject({
+      ok: true,
+    });
+
+    const closed = world();
+    const closePreview = await previewContractConversion(request(), closed.deps);
+    closed.deps.failAtStep = 'validate';
+    await applyContractConversion(applyOf(closePreview), closed.deps);
+    const { closeContractConversion } = await import('./contract-conversion-apply.ts');
+    expect(
+      await closeContractConversion(
+        {
+          orgId: ORG,
+          backendConversionId: closePreview.backendConversionId,
+          actor: { id: 'requester-1' },
+        },
+        closed.deps,
+      ),
+    ).toMatchObject({ ok: true, state: 'closed' });
+
+    const handed = world();
+    const handoffPreview = await previewContractConversion(request(), handed.deps);
+    handed.deps.failAtStep = 'create_subscription';
+    await applyContractConversion(applyOf(handoffPreview), handed.deps);
+    const { handoffContractConversion } = await import('./contract-conversion-apply.ts');
+    expect(
+      await handoffContractConversion(
+        {
+          orgId: ORG,
+          backendConversionId: handoffPreview.backendConversionId,
+          actor: { id: 'approver-1' },
+        },
+        handed.deps,
+      ),
+    ).toMatchObject({ ok: true, action: 'handoff' });
+
+    await expect(
+      applied.deps.dynamo.send(
+        new UpdateItemCommand({
+          TableName: 'BillingTable',
+          Key: marshall({
+            pk: `ORG#${ORG}`,
+            sk: `CONTRACT_CONVERSION#${preview.backendConversionId}`,
+          }),
+          UpdateExpression: 'SET pk = :pk',
+          ExpressionAttributeValues: marshall({ ':pk': 'ORG#other' }),
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+  });
+
+  it('holds one unmarked adopted draft and refuses a draft whose lines differ', async () => {
+    const env = world({ handBuilt: {} });
+    env.invoices.push({
+      ...draftInvoice('in_adopted'),
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+      auto_advance: true,
+      metadata: {},
+    } as Stripe.Invoice);
+    const preview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      env.deps,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, firstInvoice: { id: 'in_adopted' } });
+    const draft = env.invoices.find((invoice) => invoice.id === 'in_adopted');
+    expect(draft?.auto_advance).toBe(false);
+    expect(draft?.metadata).toMatchObject({
+      filone_conversion_id: 'cc_any',
+      filone_invoice_role: 'first',
+    });
+    expect(draft?.lines?.data).toHaveLength(1);
+    env.invoices.push({
+      ...draftInvoice('in_paid_later'),
+      status: 'paid',
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+    } as Stripe.Invoice);
+    const later = await holdContractInvoice(
+      { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_paid_later' },
+      env.deps,
+    );
+    expect(later).toMatchObject({ ok: true, held: false });
+
+    const mismatched = world({ handBuilt: {} });
+    mismatched.invoices.push({
+      ...draftInvoice('in_bad'),
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+      amount_due: 1,
+      lines: { data: [{ description: 'wrong', amount: 1 }] },
+    } as unknown as Stripe.Invoice);
+    const badPreview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      mismatched.deps,
+    );
+    const failed = await applyContractConversion(applyOf(badPreview), mismatched.deps);
+    expect(failed).toMatchObject({
+      ok: false,
+      code: 'invoice_mismatch',
+      step: 'hold_first_invoice',
+    });
+    expect(
+      mismatched.calls.filter(
+        (call) => call.name === 'invoices.update' && call.args[0] === 'in_bad',
+      ),
+    ).toStrictEqual([]);
+
+    const ambiguous = world({ handBuilt: {} });
+    for (const id of ['in_one', 'in_two']) {
+      ambiguous.invoices.push({
+        ...draftInvoice(id),
+        customer: CUSTOMER,
+        subscription: 'sub_handbuilt',
+      } as Stripe.Invoice);
+    }
+    const ambiguousPreview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      ambiguous.deps,
+    );
+    expect(await applyContractConversion(applyOf(ambiguousPreview), ambiguous.deps)).toMatchObject({
+      ok: false,
+      code: 'adopted_invoice_ambiguous',
+    });
+  });
+
+  it('keeps a release claim exclusive and does not replay a declined pay', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    await applyContractConversion(applyOf(preview), env.deps);
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const store = conversionStore(env.deps.dynamo, env.deps.billingTableName);
+    const locked = await store.get(ORG, preview.backendConversionId);
+    if (!locked) throw new Error('missing conversion');
+    locked.releasingBy = 'approver-1';
+    locked.releasingUntil = new Date(NOW.getTime() + 60_000).toISOString();
+    await store.save(locked);
+    await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
+      code: 'release_not_ready',
+    });
+    expect(env.calls.filter((call) => call.name === 'invoices.pay')).toStrictEqual([]);
+
+    const declined = world();
+    const declinedPreview = await previewContractConversion(request(), declined.deps);
+    await applyContractConversion(applyOf(declinedPreview), declined.deps);
+    let pays = 0;
+    declined.deps.stripe.invoices.pay = async (id, params, options) => {
+      declined.calls.push({ name: 'invoices.pay', args: [id, params, options] });
+      pays += 1;
+      if (pays === 1) throw Object.assign(new Error('declined'), { code: 'card_declined' });
+      return { id, status: 'paid' } as Stripe.Invoice;
+    };
+    await expect(
+      releaseOf(declinedPreview.backendConversionId, declined.deps),
+    ).rejects.toMatchObject({
+      code: 'invoice_unpaid',
+    });
+    declined.deps.now = new Date(NOW.getTime() + 3 * 60 * 1000);
+    await releaseOf(declinedPreview.backendConversionId, declined.deps);
+    const keys = declined.calls
+      .filter((call) => call.name === 'invoices.pay')
+      .map((call) => (call.args[2] as { idempotencyKey?: string }).idempotencyKey);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('reuses the pay operation after a timeout and checks the live collection method', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    await applyContractConversion(applyOf(preview), env.deps);
+    let pays = 0;
+    env.deps.stripe.invoices.pay = async (id, params, options) => {
+      env.calls.push({ name: 'invoices.pay', args: [id, params, options] });
+      pays += 1;
+      if (pays === 1) throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      return { id, status: 'paid' } as Stripe.Invoice;
+    };
+    await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
+      code: 'invoice_payment_uncertain',
+    });
+    env.deps.now = new Date(NOW.getTime() + 3 * 60 * 1000);
+    await releaseOf(preview.backendConversionId, env.deps);
+    const keys = env.calls
+      .filter((call) => call.name === 'invoices.pay')
+      .map((call) => (call.args[2] as { idempotencyKey?: string }).idempotencyKey);
+    expect(keys[0]).toBe(keys[1]);
+
+    const mismatched = world();
+    const mismatchedPreview = await previewContractConversion(request(), mismatched.deps);
+    await applyContractConversion(applyOf(mismatchedPreview), mismatched.deps);
+    const live = mismatched.subscription('sub_new');
+    if (live) live.collection_method = 'send_invoice';
+    await expect(
+      releaseOf(mismatchedPreview.backendConversionId, mismatched.deps),
+    ).rejects.toMatchObject({ code: 'release_collection_mismatch' });
+  });
+
+  it('refuses to cancel when send_invoice was not set by this conversion', async () => {
+    const env = world({ card: null });
+    const preview = await previewContractConversion(
+      request({
+        billingEmail: 'ap@example.com',
+        terms: { ...request().terms, collectionMethod: 'send_invoice', daysUntilDue: 30 },
+      }),
+      env.deps,
+    );
+    const original = env.deps.stripe.subscriptions.create.bind(env.deps.stripe.subscriptions);
+    env.deps.stripe.subscriptions.create = async (params, options) => {
+      const created = await original(params, options);
+      const old = env.subscription(OLD);
+      if (old) old.collection_method = 'send_invoice';
+      return created;
+    };
+    const failed = await applyContractConversion(applyOf(preview), env.deps);
+    expect(failed).toMatchObject({
+      ok: false,
+      code: 'old_subscription_invoiced',
+      step: 'close_out_old',
+    });
+    expect(env.calls.filter((call) => call.name === 'subscriptions.cancel')).toStrictEqual([]);
+  });
+
+  it('does not treat a stop marker as approved when it differs from cancel_at', async () => {
+    const env = world();
+    const old = env.subscription(OLD);
+    if (old) {
+      old.metadata = { billing_mode: 'contract', filone_approved_stop: '999' };
+      old.cancel_at = 123;
+    }
+    const preview = await previewContractConversion(request(), env.deps);
+    await expect(applyContractConversion(applyOf(preview), env.deps)).rejects.toMatchObject({
+      code: 'contract_subscription_protected',
+    });
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+  });
+
+  it('does not mark a read-only failure as written and persists drift as failed', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.deps.failGenericAtStep = 'validate';
+    const failed = await applyContractConversion(applyOf(preview), env.deps);
+    expect(failed).toMatchObject({
+      ok: false,
+      code: 'outcome_uncertain',
+      step: 'validate',
+      anythingWritten: false,
+      safeToClose: true,
+    });
+    const status = await statusContractConversion(
+      { orgId: ORG, backendConversionId: preview.backendConversionId },
+      env.deps,
+    );
+    expect(status).toMatchObject({
+      state: 'failed',
+      anythingWritten: false,
+      outcomeUncertain: false,
+    });
+
+    const drifted = world();
+    const driftedPreview = await previewContractConversion(request(), drifted.deps);
+    let loads = 0;
+    const retrieve = drifted.deps.stripe.customers.retrieve.bind(drifted.deps.stripe.customers);
+    drifted.deps.stripe.customers.retrieve = async (id) => {
+      loads += 1;
+      const customer = await retrieve(id);
+      if (loads > 2) return { ...customer, email: 'drift@example.com' } as Stripe.Customer;
+      return customer;
+    };
+    const drift = await applyContractConversion(applyOf(driftedPreview), drifted.deps);
+    expect(drift).toMatchObject({ ok: false, code: 'preview_drift', step: 'lease' });
+    const driftStatus = await statusContractConversion(
+      { orgId: ORG, backendConversionId: driftedPreview.backendConversionId },
+      drifted.deps,
+    );
+    expect(driftStatus.state).toBe('failed');
+  });
+
+  it('lets an approver abandon a failed conversion and start another preview', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.deps.failAtStep = 'create_subscription';
+    await applyContractConversion(applyOf(preview), env.deps);
+    const { resolveContractConversion } = await import('./contract-conversion-resolve.ts');
+    const resolved = await resolveContractConversion(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        actor: { id: 'approver-1' },
+        disposition: 'abandon',
+        liveSubscriptionId: null,
+        liveBillingMode: null,
+      },
+      env.deps,
+    );
+    expect(resolved).toMatchObject({ ok: true, state: 'abandoned' });
+    env.deps.newId = () => 'cc_next';
+    const next = await previewContractConversion(request(), env.deps);
+    expect(next.backendConversionId).toBe('cc_next');
+    const { handoffContractConversion } = await import('./contract-conversion-apply.ts');
+    await expect(
+      handoffContractConversion(
+        { orgId: ORG, backendConversionId: next.backendConversionId, actor: { id: 'approver-1' } },
+        env.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'handoff_not_failed' });
+  });
+
+  it('keeps a card saved during apply when the record version moves', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.conflictOnce = true;
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true });
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const stored = await conversionStore(env.deps.dynamo, env.deps.billingTableName).get(
+      ORG,
+      preview.backendConversionId,
+    );
+    expect(stored?.cardPaymentMethodId).toBe('pm_during_apply');
+    const created = env.calls.find((call) => call.name === 'subscriptions.create');
+    expect(created?.args[1]).toStrictEqual({ idempotencyKey: 'contract-subscription-cc_any' });
+  });
+
+  it('does not dead-letter a hold for a converted subscription while apply is off', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    await applyContractConversion(applyOf(preview), env.deps);
+    env.deps.applyEnabled = false;
+    const held = await holdContractInvoice(
+      { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_later' },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: false, invoiceId: 'in_later' });
+    const previewOnly = world({ applyEnabled: false });
+    const stored = await previewContractConversion(request(), previewOnly.deps);
+    await expect(
+      holdContractInvoice(
+        { orgId: ORG, backendConversionId: stored.backendConversionId, invoiceId: 'in_later' },
+        previewOnly.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'apply_disabled' });
+  });
+
+  it('refuses adopt when tax, status, or the stop instant moved after approval', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      env.deps,
+    );
+    const live = env.subscription('sub_handbuilt');
+    if (live) live.automatic_tax = { ...live.automatic_tax, enabled: true };
+    const failed = await applyContractConversion(applyOf(preview), env.deps);
+    expect(failed).toMatchObject({ ok: false, code: 'adopt_shape_mismatch', step: 'adopt_verify' });
+    expect(env.row().billingMode).toBeUndefined();
   });
 });
 

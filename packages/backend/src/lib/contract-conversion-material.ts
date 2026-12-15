@@ -52,6 +52,8 @@ export interface CustomerChanges {
 export interface TaxView {
   subscriptionId: string | null;
   automaticTaxEnabled: boolean;
+  status: string | null;
+  cancelAt: string | null;
 }
 
 /** The object that is hashed. Every field is present so a missing one cannot hide. */

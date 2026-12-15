@@ -207,6 +207,7 @@ async function createSubscription(
   const customer = await deps.stripe.customers.retrieve(customerId);
   const created = await deps.stripe.subscriptions.create(
     subscriptionParams(record, prices, userIdOf(customer)),
+    { idempotencyKey: `contract-subscription-${record.conversionId}` },
   );
   record.stripeSubscriptionId = created.id;
   await assertStripeDidNotInvoice(created.id, deps);

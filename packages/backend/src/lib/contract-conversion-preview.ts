@@ -121,7 +121,7 @@ function assertCanPrice(parsed: ParsedConversionRequest, material: PreviewMateri
   if (parsed.terms.overageEnabled && material.stubDays > 0) {
     refuseConversion(
       'stub_included_unenforceable',
-      'A mid-month contract with overage would include the full cap, not the smaller stub. Turn overage off, wait until the 1st, or adopt a hand-built subscription.',
+      'A mid-month contract with overage would include the full cap, not the smaller stub. Creating and adopting both refuse this. Turn overage off, or wait until the 1st.',
     );
   }
 }
@@ -173,11 +173,15 @@ function buildMaterial(input: {
   const storedTax = {
     subscriptionId: snapshot.seenSubscriptionId,
     automaticTaxEnabled: snapshot.automaticTaxEnabled,
+    status: snapshot.stripeStatus,
+    cancelAt: null,
   };
   const targetTax = adopted
     ? {
         subscriptionId: adopted.id,
         automaticTaxEnabled: adopted.automatic_tax?.enabled === true,
+        status: adopted.status,
+        cancelAt: adopted.cancel_at ? new Date(adopted.cancel_at * 1000).toISOString() : null,
       }
     : null;
   const closeOut = closeOutFor({

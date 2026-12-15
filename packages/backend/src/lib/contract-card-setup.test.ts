@@ -122,7 +122,10 @@ describe('contract card setup', () => {
       const alreadySaved =
         input.ConditionExpression?.includes('attribute_not_exists(cardPaymentMethodId)') &&
         current?.cardPaymentMethodId !== undefined;
-      if (!current || !open || !sameSession || alreadySaved) {
+      const hashMismatch =
+        input.ConditionExpression?.includes('previewHash = :hash') &&
+        current?.previewHash !== values[':hash'];
+      if (!current || !open || !sameSession || alreadySaved || hashMismatch) {
         throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
       }
       const notedSessions = input.UpdateExpression?.includes('cardSetupSessionIds')
@@ -304,6 +307,36 @@ describe('contract card setup', () => {
     expect(first).toMatchObject({ outcome: 'saved' });
     expect(second).toMatchObject({ outcome: 'saved' });
     expect(stored().cardPaymentMethodId).toBe('pm_saved');
+  });
+
+  it('ignores a known session after the preview hash changes', async () => {
+    await startContractCardSetup(startInput(token()));
+    Object.assign(stored(), { previewHash: 'other-hash' });
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: true,
+    });
+    expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'preview_revised' });
+    expect(stored().cardPaymentMethodId).toBeUndefined();
+  });
+
+  it('refuses a new session after a card is saved', async () => {
+    await startContractCardSetup(startInput(token()));
+    await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: true,
+    });
+    await expect(startContractCardSetup(startInput(token()))).rejects.toMatchObject({
+      code: 'card_already_saved',
+    });
   });
 
   it('ignores completion while the card switch is off', async () => {
@@ -495,6 +528,7 @@ function session(id: string, setupIntentId: string): CheckoutSessionShape {
       orgId: 'any-org',
       filone_conversion_id: 'cc_any',
       recipient: 'ap@example.com',
+      previewHash: 'preview-hash',
     },
   };
 }

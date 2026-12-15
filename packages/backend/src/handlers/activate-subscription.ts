@@ -197,11 +197,13 @@ async function resolveSetupIntentPaymentMethod(
 ): Promise<PaymentMethodResolution> {
   const setupIntents = await stripe.setupIntents.list({
     customer: stripeCustomerId,
-    limit: 1,
+    limit: 10,
   });
 
-  const latestSetupIntent = setupIntents.data[0];
-  if (!latestSetupIntent || latestSetupIntent.status !== 'succeeded') {
+  const latestSetupIntent = setupIntents.data.find(
+    (intent) => intent.status === 'succeeded' && intent.metadata?.purpose !== 'save_card',
+  );
+  if (!latestSetupIntent) {
     return new ResponseBuilder()
       .status(400)
       .body({

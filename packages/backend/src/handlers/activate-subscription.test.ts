@@ -281,9 +281,73 @@ describe('activate-subscription baseHandler', () => {
     expect(mockSubscriptionsUpdate).toHaveBeenNthCalledWith(1, 'sub_org_1', {
       default_payment_method: 'pm_test_789',
     });
-    expect(mockSetupIntentsList).toHaveBeenCalledWith({ customer: 'cus_org_1', limit: 1 });
+    expect(mockSetupIntentsList).toHaveBeenCalledWith({ customer: 'cus_org_1', limit: 10 });
     expect(mockSubscriptionsCreate).not.toHaveBeenCalled();
     expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+  });
+
+  it('skips a contract card-setup SetupIntent and uses an older confirmed one', async () => {
+    ddbMock.on(GetItemCommand, { Key: ORG_KEY }).resolves({
+      Item: buildBillingRecord({
+        stripeCustomerId: 'cus_org_1',
+        subscriptionId: 'sub_org_1',
+        subscriptionStatus: SubscriptionStatus.Trialing,
+      }),
+    });
+    ddbMock.on(UpdateItemCommand).resolves({});
+    mockSetupIntentsList.mockResolvedValue({
+      data: [
+        {
+          status: 'succeeded',
+          payment_method: 'pm_contract',
+          metadata: { purpose: 'save_card' },
+        },
+        { status: 'succeeded', payment_method: 'pm_self_serve' },
+      ],
+    });
+    mockSubscriptionsUpdate.mockResolvedValue(mockSubscriptionResponse({ status: 'active' }));
+
+    await baseHandler(
+      buildEvent({
+        userInfo: { userId: 'user-1', email: 'test@example.com', orgId: 'org-1' },
+        method: 'POST',
+        rawPath: '/api/billing/activate',
+      }),
+    );
+
+    expect(mockSubscriptionsUpdate).toHaveBeenNthCalledWith(1, 'sub_org_1', {
+      default_payment_method: 'pm_self_serve',
+    });
+  });
+
+  it('refuses activation when the only confirmed SetupIntent saved a contract card', async () => {
+    ddbMock.on(GetItemCommand, { Key: ORG_KEY }).resolves({
+      Item: buildBillingRecord({
+        stripeCustomerId: 'cus_org_1',
+        subscriptionId: 'sub_org_1',
+        subscriptionStatus: SubscriptionStatus.Trialing,
+      }),
+    });
+    mockSetupIntentsList.mockResolvedValue({
+      data: [
+        {
+          status: 'succeeded',
+          payment_method: 'pm_contract',
+          metadata: { purpose: 'save_card' },
+        },
+      ],
+    });
+
+    const result = await baseHandler(
+      buildEvent({
+        userInfo: { userId: 'user-1', email: 'test@example.com', orgId: 'org-1' },
+        method: 'POST',
+        rawPath: '/api/billing/activate',
+      }),
+    );
+
+    expect(result).toMatchObject({ statusCode: 400 });
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
   });
 
   it('refuses to activate when the org has no billing row of its own', async () => {
