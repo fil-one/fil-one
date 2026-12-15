@@ -22,8 +22,11 @@ const SEEN_SUBSCRIPTION_ID = 'sub_trial';
 const METER_ID = 'mtr_any';
 const METER_EVENT = 'any-meter';
 const TABLE = 'BillingTable';
+const USER_INFO = 'UserInfoTable';
 const NOW = new Date('2026-11-04T12:00:00.000Z');
 const KEY = { pk: { S: `ORG#${ORG_ID}` }, sk: { S: 'SUBSCRIPTION' } };
+const PROFILE_KEY = { pk: { S: `ORG#${ORG_ID}` }, sk: { S: 'PROFILE' } };
+const DUE_AT = '2025-12-01T00:00:00.000Z';
 
 const ddbMock = mockClient(DynamoDBClient);
 
@@ -39,8 +42,9 @@ function missingStripe(): Error {
   return Object.assign(new Error('missing'), { code: 'resource_missing' });
 }
 
-function meteredPrice(meter: string | null): Stripe.SubscriptionItem {
+function meteredPrice(meter: string | null, id = 'si_meter'): Stripe.SubscriptionItem {
   return {
+    id,
     price: {
       id: 'price_any',
       recurring: { usage_type: 'metered', meter },
@@ -48,8 +52,9 @@ function meteredPrice(meter: string | null): Stripe.SubscriptionItem {
   } as unknown as Stripe.SubscriptionItem;
 }
 
-function licensedPrice(): Stripe.SubscriptionItem {
+function licensedPrice(id = 'si_base'): Stripe.SubscriptionItem {
   return {
+    id,
     price: { id: 'price_base', recurring: { usage_type: 'licensed' } },
   } as unknown as Stripe.SubscriptionItem;
 }
@@ -72,6 +77,8 @@ interface StripeDoubles {
   retrieveSubscription: ReturnType<typeof vi.fn>;
   retrieveCustomer: ReturnType<typeof vi.fn>;
   retrieveMeter: ReturnType<typeof vi.fn>;
+  listSubscriptionItems: ReturnType<typeof vi.fn>;
+  listInvoices: ReturnType<typeof vi.fn>;
   deps: ContractSubscriptionDeps;
 }
 
@@ -79,33 +86,55 @@ function stripeDoubles(): StripeDoubles {
   const retrieveSubscription = vi.fn(async () => subscription());
   const retrieveCustomer = vi.fn(async () => aliveCustomer());
   const retrieveMeter = vi.fn(async () => ({ event_name: METER_EVENT }));
+  const listSubscriptionItems = vi.fn(async () => ({
+    data: [licensedPrice(), meteredPrice(METER_ID)],
+    has_more: false,
+  }));
+  const listInvoices = vi.fn(async () => ({ data: [], has_more: false }));
   return {
     retrieveSubscription,
     retrieveCustomer,
     retrieveMeter,
+    listSubscriptionItems,
+    listInvoices,
     deps: {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
+      userInfoTableName: USER_INFO,
       stripe: {
         subscriptions: { retrieve: retrieveSubscription },
         customers: { retrieve: retrieveCustomer },
         billing: { meters: { retrieve: retrieveMeter } },
+        subscriptionItems: { list: listSubscriptionItems },
+        invoices: { list: listInvoices },
       },
       isResourceMissing,
     },
   };
 }
 
-function putRow(fields: Record<string, unknown> | undefined): void {
-  if (!fields) {
-    ddbMock.on(GetItemCommand).resolves({});
-    return;
-  }
-  ddbMock.on(GetItemCommand).resolves({
-    Item: marshall(
-      { pk: `ORG#${ORG_ID}`, sk: 'SUBSCRIPTION', orgId: ORG_ID, ...fields },
-      { removeUndefinedValues: true },
-    ),
+function putRow(
+  fields: Record<string, unknown> | undefined,
+  profile: { deleting?: boolean; missing?: boolean } = {},
+): void {
+  ddbMock.on(GetItemCommand).callsFake((input) => {
+    if (input.Key?.sk?.S === 'PROFILE') {
+      if (profile.missing) return {};
+      return {
+        Item: marshall({
+          pk: `ORG#${ORG_ID}`,
+          sk: 'PROFILE',
+          ...(profile.deleting ? { deleting: true } : {}),
+        }),
+      };
+    }
+    if (!fields) return {};
+    return {
+      Item: marshall(
+        { pk: `ORG#${ORG_ID}`, sk: 'SUBSCRIPTION', orgId: ORG_ID, ...fields },
+        { removeUndefinedValues: true },
+      ),
+    };
   });
 }
 
@@ -152,20 +181,32 @@ describe('verifyContractSubscription', () => {
       orgId: ORG_ID,
       subscriptionId: SUBSCRIPTION_ID,
       stripeCustomerId: CUSTOMER_ID,
+      stripeStatus: 'active',
+      openInvoices: [],
       subscriptionStatus: SubscriptionStatus.Trialing,
       seenSubscriptionId: SEEN_SUBSCRIPTION_ID,
     });
-    expect(ddbMock.commandCalls(GetItemCommand)[0]?.args[0].input).toStrictEqual({
-      TableName: TABLE,
-      Key: KEY,
-      ConsistentRead: true,
-    });
+    expect(ddbMock.commandCalls(GetItemCommand).map((call) => call.args[0].input)).toStrictEqual([
+      { TableName: TABLE, Key: KEY, ConsistentRead: true },
+      { TableName: USER_INFO, Key: PROFILE_KEY, ConsistentRead: true },
+    ]);
     expect(doubles.retrieveSubscription).toHaveBeenCalledTimes(1);
     expect(doubles.retrieveSubscription).toHaveBeenCalledWith(SUBSCRIPTION_ID);
     expect(doubles.retrieveCustomer).toHaveBeenCalledTimes(1);
     expect(doubles.retrieveCustomer).toHaveBeenCalledWith(CUSTOMER_ID);
+    expect(doubles.listSubscriptionItems).toHaveBeenCalledTimes(1);
+    expect(doubles.listSubscriptionItems).toHaveBeenCalledWith({
+      subscription: SUBSCRIPTION_ID,
+      limit: 100,
+    });
     expect(doubles.retrieveMeter).toHaveBeenCalledTimes(1);
     expect(doubles.retrieveMeter).toHaveBeenCalledWith(METER_ID);
+    expect(doubles.listInvoices).toHaveBeenCalledTimes(1);
+    expect(doubles.listInvoices).toHaveBeenCalledWith({
+      customer: CUSTOMER_ID,
+      status: 'open',
+      limit: 100,
+    });
     expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
     expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
   });
@@ -196,13 +237,116 @@ describe('verifyContractSubscription', () => {
     });
   });
 
-  it('returns the verified subscription when the subscription is incomplete and not expired', async () => {
+  it.each(['unpaid', 'past_due', 'trialing'] as const)(
+    'returns the verified subscription when the subscription is %s',
+    async (status) => {
+      const doubles = stripeDoubles();
+      doubles.retrieveSubscription.mockResolvedValue(subscription({ status }));
+
+      const { result } = check({ doubles });
+
+      await expect(result).resolves.toMatchObject({
+        ok: true,
+        subscriptionId: SUBSCRIPTION_ID,
+        stripeStatus: status,
+      });
+    },
+  );
+
+  it('returns the open invoices, including one whose metered item is on a later page', async () => {
     const doubles = stripeDoubles();
-    doubles.retrieveSubscription.mockResolvedValue(subscription({ status: 'incomplete' }));
+    doubles.listSubscriptionItems
+      .mockResolvedValueOnce({ data: [licensedPrice('si_base')], has_more: true })
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_meter')], has_more: false });
+    doubles.listInvoices
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: 'in_open',
+            amount_remaining: 2500,
+            currency: 'usd',
+            due_date: Date.parse(DUE_AT) / 1000,
+            status: 'open',
+          },
+          {
+            id: 'in_paid',
+            amount_remaining: 1,
+            currency: 'usd',
+            due_date: null,
+            status: 'paid',
+          },
+        ],
+        has_more: true,
+      })
+      .mockResolvedValueOnce({
+        data: [
+          {
+            id: 'in_later',
+            amount_remaining: 100,
+            currency: 'eur',
+            due_date: null,
+            status: 'open',
+          },
+        ],
+        has_more: false,
+      });
 
     const { result } = check({ doubles });
 
-    await expect(result).resolves.toMatchObject({ ok: true, subscriptionId: SUBSCRIPTION_ID });
+    await expect(result).resolves.toMatchObject({
+      ok: true,
+      openInvoices: [
+        { id: 'in_open', amount: 2500, currency: 'usd', dueDate: DUE_AT },
+        { id: 'in_later', amount: 100, currency: 'eur' },
+      ],
+    });
+    expect(doubles.listSubscriptionItems).toHaveBeenNthCalledWith(2, {
+      subscription: SUBSCRIPTION_ID,
+      limit: 100,
+      starting_after: 'si_base',
+    });
+    expect(doubles.listInvoices).toHaveBeenNthCalledWith(2, {
+      customer: CUSTOMER_ID,
+      status: 'open',
+      limit: 100,
+      starting_after: 'in_paid',
+    });
+    expect(doubles.listInvoices.mock.calls).toHaveLength(2);
+  });
+
+  it('returns org_deleting when the org profile is marked deleting, before it reads Stripe', async () => {
+    putRow(ownedRow, { deleting: true });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('returns org_deleting when the billing row has been scrubbed', async () => {
+    putRow({ ...ownedRow, deletedAt: '2026-08-12T00:00:00.000Z' });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+  });
+
+  it('returns org_deleting when the org profile is gone', async () => {
+    putRow(ownedRow, { missing: true });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
   });
 
   it('returns missing_billing_row when the org has no billing row', async () => {
@@ -326,8 +470,22 @@ describe('verifyContractSubscription', () => {
     expect(doubles.retrieveMeter).not.toHaveBeenCalled();
   });
 
-  it.each(['canceled', 'incomplete_expired'] as const)(
-    'returns subscription_ended when the subscription is %s',
+  it('returns subscription_ended when the subscription is canceled', async () => {
+    const doubles = stripeDoubles();
+    doubles.retrieveSubscription.mockResolvedValue(subscription({ status: 'canceled' }));
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.SubscriptionEnded,
+    });
+    expect(doubles.listSubscriptionItems).not.toHaveBeenCalled();
+    expect(doubles.listInvoices).not.toHaveBeenCalled();
+  });
+
+  it.each(['incomplete', 'incomplete_expired', 'paused'] as const)(
+    'returns subscription_not_convertible when the subscription is %s',
     async (status) => {
       const doubles = stripeDoubles();
       doubles.retrieveSubscription.mockResolvedValue(subscription({ status }));
@@ -336,17 +494,19 @@ describe('verifyContractSubscription', () => {
 
       await expect(result).resolves.toStrictEqual({
         ok: false,
-        reason: ContractSubscriptionRefusal.SubscriptionEnded,
+        reason: ContractSubscriptionRefusal.SubscriptionNotConvertible,
       });
-      expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+      expect(doubles.listSubscriptionItems).not.toHaveBeenCalled();
+      expect(doubles.listInvoices).not.toHaveBeenCalled();
     },
   );
 
-  it('returns metered_item_missing when the subscription has no metered item', async () => {
+  it('returns metered_item_missing when the listed items have no metered item', async () => {
     const doubles = stripeDoubles();
-    doubles.retrieveSubscription.mockResolvedValue(
-      subscription({ items: { data: [licensedPrice()] } }),
-    );
+    doubles.listSubscriptionItems.mockResolvedValue({
+      data: [licensedPrice()],
+      has_more: false,
+    });
 
     const { result } = check({ doubles });
 
@@ -355,13 +515,14 @@ describe('verifyContractSubscription', () => {
       reason: ContractSubscriptionRefusal.MeteredItemMissing,
     });
     expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+    expect(doubles.listInvoices).not.toHaveBeenCalled();
   });
 
-  it('returns ambiguous_metered_item when the subscription has two metered items', async () => {
+  it('returns ambiguous_metered_item when two pages each have a metered item', async () => {
     const doubles = stripeDoubles();
-    doubles.retrieveSubscription.mockResolvedValue(
-      subscription({ items: { data: [meteredPrice(METER_ID), meteredPrice('mtr_other')] } }),
-    );
+    doubles.listSubscriptionItems
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_one')], has_more: true })
+      .mockResolvedValueOnce({ data: [meteredPrice('mtr_other', 'si_two')], has_more: false });
 
     const { result } = check({ doubles });
 
@@ -369,14 +530,20 @@ describe('verifyContractSubscription', () => {
       ok: false,
       reason: ContractSubscriptionRefusal.AmbiguousMeteredItem,
     });
+    expect(doubles.listSubscriptionItems).toHaveBeenNthCalledWith(2, {
+      subscription: SUBSCRIPTION_ID,
+      limit: 100,
+      starting_after: 'si_one',
+    });
     expect(doubles.retrieveMeter).not.toHaveBeenCalled();
   });
 
   it('returns meter_missing when the metered item has no meter', async () => {
     const doubles = stripeDoubles();
-    doubles.retrieveSubscription.mockResolvedValue(
-      subscription({ items: { data: [meteredPrice(null)] } }),
-    );
+    doubles.listSubscriptionItems.mockResolvedValue({
+      data: [meteredPrice(null)],
+      has_more: false,
+    });
 
     const { result } = check({ doubles });
 
@@ -428,6 +595,8 @@ describe('verifyContractSubscription', () => {
     ['subscription', 'retrieveSubscription'],
     ['customer', 'retrieveCustomer'],
     ['meter', 'retrieveMeter'],
+    ['subscription item page', 'listSubscriptionItems'],
+    ['invoice page', 'listInvoices'],
   ] as const)('rethrows a %s lookup that failed for another reason', async (_case, method) => {
     const doubles = stripeDoubles();
     doubles[method].mockRejectedValue(new Error('stripe down'));
@@ -437,6 +606,7 @@ describe('verifyContractSubscription', () => {
 
   it.each([
     [ContractSubscriptionRefusal.MissingBillingRow, 'The org has no billing row.'],
+    [ContractSubscriptionRefusal.OrgDeleting, 'The org is deleted or being deleted.'],
     [
       ContractSubscriptionRefusal.MissingStripeCustomer,
       'The billing row has no Stripe customer. A missing customer is not a match.',
@@ -456,6 +626,10 @@ describe('verifyContractSubscription', () => {
       "Stripe has no customer with the billing row's id.",
     ],
     [ContractSubscriptionRefusal.SubscriptionEnded, 'The subscription has ended.'],
+    [
+      ContractSubscriptionRefusal.SubscriptionNotConvertible,
+      'The subscription is incomplete, incomplete_expired, or paused, so it cannot be converted.',
+    ],
     [ContractSubscriptionRefusal.MeteredItemMissing, 'The subscription has no metered item.'],
     [
       ContractSubscriptionRefusal.AmbiguousMeteredItem,
@@ -477,6 +651,8 @@ describe('writeContractBillingRow', () => {
     orgId: ORG_ID,
     subscriptionId: SUBSCRIPTION_ID,
     stripeCustomerId: CUSTOMER_ID,
+    stripeStatus: 'active',
+    openInvoices: [],
     subscriptionStatus: SubscriptionStatus.Manual,
     seenSubscriptionId: SEEN_SUBSCRIPTION_ID,
   };
@@ -503,7 +679,7 @@ describe('writeContractBillingRow', () => {
       UpdateExpression:
         'SET billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
       ConditionExpression:
-        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId',
+        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND attribute_not_exists(billingMode)',
       ExpressionAttributeValues: {
         ':billingMode': { S: BillingMode.Contract },
         ':subscriptionId': { S: SUBSCRIPTION_ID },
@@ -525,7 +701,7 @@ describe('writeContractBillingRow', () => {
       UpdateExpression:
         'SET subscriptionStatus = :to, billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
       ConditionExpression:
-        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId',
+        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND attribute_not_exists(billingMode)',
       ExpressionAttributeValues: {
         ':to': { S: SubscriptionStatus.Manual },
         ':from': { S: SubscriptionStatus.GracePeriod },
@@ -544,7 +720,7 @@ describe('writeContractBillingRow', () => {
 
     const input = ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input;
     expect(input?.ConditionExpression).toBe(
-      'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND attribute_not_exists(subscriptionId)',
+      'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND attribute_not_exists(subscriptionId) AND attribute_not_exists(billingMode)',
     );
     expect(input?.ExpressionAttributeValues).not.toHaveProperty(':seenSubscriptionId');
   });
@@ -561,7 +737,20 @@ describe('writeContractBillingRow', () => {
     expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
       UpdateExpression: expect.stringContaining('subscriptionStatus = :to'),
       ConditionExpression:
-        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND attribute_not_exists(subscriptionStatus) AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId',
+        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND attribute_not_exists(subscriptionStatus) AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND attribute_not_exists(billingMode)',
+    });
+  });
+
+  it('conditions on the billing mode that was read', async () => {
+    await writeContractBillingRow(
+      { ...verified, billingMode: BillingMode.Contract },
+      { dynamo: new DynamoDBClient({}), billingTableName: TABLE, now: NOW },
+    );
+
+    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+      ConditionExpression:
+        'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND billingMode = :seenBillingMode',
+      ExpressionAttributeValues: { ':seenBillingMode': { S: BillingMode.Contract } },
     });
   });
 
@@ -613,6 +802,7 @@ describe('verifyContractSubscription then writeContractBillingRow', () => {
 
     expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(1);
     expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+      ConditionExpression: expect.stringContaining('attribute_not_exists(billingMode)'),
       ExpressionAttributeValues: {
         ':subscriptionId': { S: SUBSCRIPTION_ID },
         ':stripeCustomerId': { S: CUSTOMER_ID },

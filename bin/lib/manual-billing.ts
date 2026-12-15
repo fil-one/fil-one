@@ -5,9 +5,11 @@ import { ConditionalCheckFailedException, type AttributeValue } from '@aws-sdk/c
 import {
   buildContractBillingRowUpdate,
   contractSubscriptionRefusalMessage,
+  isSameVerifiedContractSubscription,
   verifyContractSubscription,
   writeContractBillingRow,
   type ContractBillingRowUpdate,
+  type ContractOpenInvoice,
   type ContractSubscriptionDeps,
   type VerifiedContractSubscription,
 } from '@filone/backend/src/lib/contract-conversion.ts';
@@ -55,38 +57,19 @@ export function planManualBilling({
   mode,
   row,
   now,
-  contract = false,
-  subscriptionId,
 }: {
   mode: ManualBillingMode;
   row:
     | {
         subscriptionStatus?: SubscriptionStatus;
         billingMode?: string;
-        stripeCustomerId?: string;
-        /** The subscription id already on the row. The contract write conditions on it. */
-        subscriptionId?: string;
       }
     | undefined;
   now: Date;
-  /**
-   * Mark the row as a contract. The status stays, or becomes, `manual`, so
-   * the account is still never auto-locked and never auto-canceled. The
-   * contract subscription id is written on the row so usage reporting meters
-   * that subscription.
-   */
-  contract?: boolean;
-  /** The Stripe subscription that carries the contract. Required with `contract`. */
-  subscriptionId?: string;
 }): Result<ManualBillingPlan> {
   if (!row) return { ok: false, refusal: 'The org has no billing row.' };
-  if (mode === 'revert') return planRevert(row, now, contract);
-  if (subscriptionId && !contract) {
-    return { ok: false, refusal: '--subscription-id is only used with --contract.' };
-  }
+  if (mode === 'revert') return planRevert(row, now);
   const from = row.subscriptionStatus;
-
-  if (contract) return planContract(row, now, subscriptionId);
 
   const expected = expectedStatus(from);
 
@@ -120,55 +103,35 @@ export function planManualBilling({
   };
 }
 
-/**
- * The contract write. Status becomes, or stays, `manual`. The subscription id
- * replaces a leftover trial id, and grace markers are cleared so a job does
- * not lock the account again. The expression is the shared row write.
- */
-function planContract(
-  row: {
-    subscriptionStatus?: SubscriptionStatus;
-    stripeCustomerId?: string;
-    subscriptionId?: string;
-  },
-  now: Date,
-  subscriptionId: string | undefined,
-): Result<ManualBillingPlan> {
-  if (!isContractSubscriptionId(subscriptionId)) {
-    return {
-      ok: false,
-      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
-    };
-  }
-  const stripeCustomerId = row.stripeCustomerId?.trim();
-  if (!stripeCustomerId) {
-    return {
-      ok: false,
-      refusal: 'A contract conversion needs the billing row Stripe customer.',
-    };
-  }
-  const seenSubscriptionId = row.subscriptionId?.trim();
-  return {
-    ok: true,
-    value: {
-      update: buildContractBillingRowUpdate(
-        {
-          subscriptionId,
-          stripeCustomerId,
-          ...(row.subscriptionStatus ? { subscriptionStatus: row.subscriptionStatus } : {}),
-          ...(seenSubscriptionId ? { seenSubscriptionId } : {}),
-        },
-        now,
-      ),
-      warnings: [],
-      unlockTenants: true,
-    },
-  };
-}
-
 /** Stripe subscription ids. Anything else is not the contract subscription to meter. */
 function isContractSubscriptionId(id: string | undefined): id is string {
   return typeof id === 'string' && /^sub_[A-Za-z0-9]+$/.test(id);
+}
+
+/**
+ * The meter event the stage's usage worker reports.
+ *
+ * The shell value is not the source. When the operator set one, it has to
+ * equal the deployed value. The name the check uses is the deployed one.
+ */
+export function resolveStageMeterEventName(
+  deployed: string | undefined,
+  shell: string | undefined,
+): { ok: true; meterEventName: string } | { ok: false; refusal: string } {
+  const stageMeter = deployed?.trim() ?? '';
+  if (!stageMeter) {
+    return { ok: false, refusal: 'The stage usage worker has no STRIPE_METER_EVENT_NAME.' };
+  }
+  const shellMeter = shell?.trim() ?? '';
+  if (shellMeter && shellMeter !== stageMeter) {
+    return {
+      ok: false,
+      refusal:
+        `STRIPE_METER_EVENT_NAME in the shell is "${shellMeter}", ` +
+        `and the stage usage worker has "${stageMeter}".`,
+    };
+  }
+  return { ok: true, meterEventName: stageMeter };
 }
 
 /**
@@ -176,7 +139,8 @@ function isContractSubscriptionId(id: string | undefined): id is string {
  *
  * A subscription id that is not `sub_...`, and a missing meter name, are
  * operator input rather than a Stripe answer. The script checks this before
- * it reads the stage's Stripe secret.
+ * it reads the stage's Stripe secret. The meter name is the stage's, already
+ * resolved by {@link resolveStageMeterEventName}.
  */
 export function requireContractConversionInput(
   subscriptionId: string | undefined,
@@ -194,7 +158,12 @@ export function requireContractConversionInput(
 }
 
 export type ContractConversionResult =
-  | { ok: true; executed: boolean; update: ContractBillingRowUpdate }
+  | {
+      ok: true;
+      executed: boolean;
+      update: ContractBillingRowUpdate;
+      openInvoices: ContractOpenInvoice[];
+    }
   | { ok: false; written: false; refusal: string }
   | { ok: false; written: true; failure: unknown };
 
@@ -203,8 +172,10 @@ export type ContractConversionResult =
  * when `execute` is set.
  *
  * A dry run stops after the check. Execute runs the check again immediately
- * before the shared row write, then unlocks tenants. The write does not tag
- * Stripe, and this function does not tag Stripe before the write.
+ * before the shared row write and refuses when that check does not match the
+ * first, then unlocks tenants. The write does not tag Stripe, and this
+ * function does not tag Stripe before the write. Open invoices are returned
+ * for the preview and are not voided, deleted, or marked uncollectible.
  */
 export async function runContractConversion(input: {
   execute: boolean;
@@ -225,11 +196,19 @@ export async function runContractConversion(input: {
       ok: true,
       executed: false,
       update: buildContractBillingRowUpdate(preview.verified, input.now),
+      openInvoices: preview.verified.openInvoices,
     };
   }
 
   const again = await checkedSubscription(input.orgId, ready, input.deps);
   if (!again.ok) return { ok: false, written: false, refusal: again.refusal };
+  if (!isSameVerifiedContractSubscription(preview.verified, again.verified)) {
+    return {
+      ok: false,
+      written: false,
+      refusal: 'The subscription changed between the two checks.',
+    };
+  }
 
   const written = await writeContractBillingRow(again.verified, {
     dynamo: input.deps.dynamo,
@@ -253,6 +232,7 @@ export async function runContractConversion(input: {
     ok: true,
     executed: true,
     update: buildContractBillingRowUpdate(again.verified, input.now),
+    openInvoices: again.verified.openInvoices,
   };
 }
 
@@ -326,7 +306,6 @@ export async function runManualBillingUpdate({
 function planRevert(
   row: { subscriptionStatus?: SubscriptionStatus; billingMode?: string },
   now: Date,
-  contract: boolean,
 ): Result<ManualBillingPlan> {
   if (row.billingMode === BillingMode.Contract) {
     return {
@@ -334,9 +313,6 @@ function planRevert(
       refusal:
         'Cannot revert a contract into the grace period. The row stays billed manually until a person changes it.',
     };
-  }
-  if (contract) {
-    return { ok: false, refusal: 'Cannot mark a contract while reverting manual billing.' };
   }
   const from = row.subscriptionStatus;
   if (from !== SubscriptionStatus.Manual) {
