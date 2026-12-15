@@ -113,47 +113,89 @@ export async function completeContractCardSetup(input: {
   dynamo: DynamoDBClient;
   billingTableName: string;
   stripe: CardSetupStripe;
+  enabled: boolean;
 }): Promise<CardSetupCompletion> {
-  if (input.session.mode !== 'setup') return ignored('not_setup', false);
-  if (input.session.metadata?.purpose !== CARD_SETUP_PURPOSE)
-    return ignored('not_card_setup', false);
-  const orgId = input.session.metadata.orgId;
-  const conversionId = input.session.metadata.filone_conversion_id;
-  const customerId = idOf(input.session.customer);
+  if (!input.enabled) return ignored('card_conversion_off', false);
+  const ids = cardSessionIds(input.session);
+  if ('outcome' in ids) return ids;
+  const store = conversionStore(input.dynamo, input.billingTableName);
+  const record = await store.get(ids.orgId, ids.conversionId);
+  const rejected = rejectCardRecord(record, ids, input.session.id, input.now);
+  if (rejected) return rejected;
+  return saveCardFromSession(ids, input);
+}
+
+function cardSessionIds(
+  session: CheckoutSessionShape,
+): { orgId: string; conversionId: string; customerId: string } | CardSetupCompletion {
+  if (session.mode !== 'setup') return ignored('not_setup', false);
+  if (session.metadata?.purpose !== CARD_SETUP_PURPOSE) return ignored('not_card_setup', false);
+  const orgId = session.metadata.orgId;
+  const conversionId = session.metadata.filone_conversion_id;
+  const customerId = idOf(session.customer);
   if (!orgId || !conversionId || !customerId) {
     return ignored('missing_metadata', true, {
       ...(orgId ? { orgId } : {}),
       ...(customerId ? { customerId } : {}),
     });
   }
-  const store = conversionStore(input.dynamo, input.billingTableName);
-  const record = await store.get(orgId, conversionId);
+  return { orgId, conversionId, customerId };
+}
+
+function rejectCardRecord(
+  record: ConversionRecord | undefined,
+  ids: { orgId: string; conversionId: string; customerId: string },
+  sessionId: string,
+  now: Date,
+): CardSetupCompletion | undefined {
   const known =
-    record?.cardSetupSessionIds?.includes(input.session.id) === true ||
-    record?.cardSetupSessionId === input.session.id;
-  if (!record || !known) return ignored('unknown_session', true, { orgId, customerId });
-  if (record.material.snapshot.storedStripeCustomerId !== customerId) {
-    return ignored('wrong_customer', true, { orgId, customerId });
+    record?.cardSetupSessionIds?.includes(sessionId) === true ||
+    record?.cardSetupSessionId === sessionId;
+  if (!record || !known) return ignored('unknown_session', true, ids);
+  if (previewExpired(record.previewExpiresAt, now)) return ignored('preview_expired', true, ids);
+  if (record.material.snapshot.storedStripeCustomerId !== ids.customerId) {
+    return ignored('wrong_customer', true, ids);
   }
   if (record.material.terms.collectionMethod !== 'charge_automatically') {
-    return ignored('not_a_card_contract', true, { orgId, customerId });
+    return ignored('not_a_card_contract', true, ids);
   }
+  return undefined;
+}
+
+async function saveCardFromSession(
+  ids: { orgId: string; conversionId: string; customerId: string },
+  input: {
+    session: CheckoutSessionShape;
+    now: Date;
+    dynamo: DynamoDBClient;
+    billingTableName: string;
+    stripe: CardSetupStripe;
+  },
+): Promise<CardSetupCompletion> {
   const paymentMethodId = await cardFromThisSession(
     input.session,
-    customerId,
+    ids.customerId,
     input.stripe,
     input.now,
   );
-  if (!paymentMethodId) return ignored('unusable_card', true, { orgId, customerId });
+  if (!paymentMethodId) return ignored('unusable_card', true, ids);
+  const store = conversionStore(input.dynamo, input.billingTableName);
   const noted = await store.noteCardReady({
-    orgId,
-    conversionId,
+    orgId: ids.orgId,
+    conversionId: ids.conversionId,
     sessionId: input.session.id,
     paymentMethodId,
     now: input.now,
   });
-  if (!noted) return ignored('card_already_recorded', true, { orgId, customerId });
-  return { outcome: 'saved' };
+  if (noted) return { outcome: 'saved' };
+  const again = await store.get(ids.orgId, ids.conversionId);
+  if (again?.cardPaymentMethodId) return { outcome: 'saved' };
+  return ignored('card_already_recorded', true, ids);
+}
+
+function previewExpired(expiresAt: string | undefined, now: Date): boolean {
+  if (!expiresAt) return false;
+  return Date.parse(expiresAt) <= now.getTime();
 }
 
 function ignored(
@@ -207,7 +249,7 @@ function sessionMetadata(token: CardSetupToken): Record<string, string> {
 
 async function requireOpenHold(
   token: CardSetupToken,
-  input: { dynamo: DynamoDBClient; billingTableName: string },
+  input: { dynamo: DynamoDBClient; billingTableName: string; now: Date },
 ): Promise<ConversionRecord> {
   const record = await conversionStore(input.dynamo, input.billingTableName).get(
     token.orgId,
@@ -233,6 +275,12 @@ async function requireOpenHold(
   }
   if (record.state === 'succeeded' || record.state === 'closed') {
     refuseConversion('conversion_in_progress', 'This conversion is no longer waiting for a card.');
+  }
+  if (previewExpired(record.previewExpiresAt, input.now)) {
+    refuseConversion(
+      'preview_expired',
+      'This preview has expired. Preview again before saving a card.',
+    );
   }
   return record;
 }
@@ -283,6 +331,7 @@ export async function recordCheckoutCardSetup(input: {
   dynamo: DynamoDBClient;
   billingTableName: string;
   stripe: CardSetupStripe;
+  enabled: boolean;
 }): Promise<void> {
   const completion = await completeContractCardSetup(input);
   if (completion.outcome !== 'ignored' || !completion.alert) return;

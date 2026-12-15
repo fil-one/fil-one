@@ -1,56 +1,122 @@
-// Release collects a card invoice or sends an emailed one. An open unpaid
-// card invoice is not recorded as released.
+// Release collects a card invoice or sends an emailed one.
+//
+// The live invoice is read again and has to belong to this conversion and
+// match the approved amount before it is finalized. Pay and send use an
+// idempotency key. A decline is unpaid. A timeout is uncertain. Neither is
+// recorded as released.
+
+import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { assertApprovedInvoice } from './contract-conversion-invoice-match.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
+
+export type ReleaseCollection =
+  | { ok: true; id: string; status: string | null }
+  | { ok: false; kind: 'unpaid' | 'uncertain'; invoiceId: string };
 
 export async function collectInvoiceForRelease(
   record: ConversionRecord,
   deps: ContractConversionDeps,
-): Promise<{ id: string; status: string | null }> {
+): Promise<ReleaseCollection> {
   const invoiceId = record.firstInvoice?.id;
-  if (!invoiceId)
+  if (!invoiceId) {
     refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
+  }
   const invoice = await deps.stripe.invoices.retrieve(invoiceId);
+  assertThisConversion(invoice, record);
+  assertApprovedInvoice(invoice, record);
   if (record.material.terms.collectionMethod === 'charge_automatically') {
-    return collectCardInvoice(invoice, deps);
+    return collectCardInvoice(record, invoice, deps);
   }
   return sendEmailedInvoice(record, invoice, deps);
 }
 
 async function collectCardInvoice(
-  invoice: { id: string; status: string | null },
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
-): Promise<{ id: string; status: string | null }> {
+): Promise<ReleaseCollection> {
   let current = invoice;
-  if (current.status === 'paid') return current;
-  if (current.status === 'draft') {
-    await deps.stripe.invoices.update(current.id, { auto_advance: true });
-    current = await deps.stripe.invoices.finalizeInvoice(current.id);
+  if (current.status === 'paid') return { ok: true, id: current.id, status: current.status };
+  try {
+    if (current.status === 'draft') {
+      await deps.stripe.invoices.update(current.id, { auto_advance: true });
+      current = await deps.stripe.invoices.finalizeInvoice(current.id);
+    }
+    if (current.status === 'open') {
+      const method =
+        record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId ?? undefined;
+      current = await deps.stripe.invoices.pay(
+        current.id,
+        method ? { payment_method: method } : {},
+        { idempotencyKey: `contract-invoice-pay-${record.conversionId}` },
+      );
+    }
+  } catch (error) {
+    const kind = paymentFailureKind(error);
+    if (!kind) throw error;
+    return { ok: false, kind, invoiceId: invoice.id };
   }
-  if (current.status === 'open') current = await deps.stripe.invoices.pay(current.id);
-  if (current.status !== 'paid') {
-    refuseConversion(
-      'invoice_unpaid',
-      'The card invoice is not paid. It was not recorded as released.',
-    );
-  }
-  return current;
+  if (current.status !== 'paid') return { ok: false, kind: 'unpaid', invoiceId: current.id };
+  return { ok: true, id: current.id, status: current.status };
 }
 
 async function sendEmailedInvoice(
   record: ConversionRecord,
-  invoice: { id: string; status: string | null },
+  invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
-): Promise<{ id: string; status: string | null }> {
+): Promise<ReleaseCollection> {
   let current = invoice;
   if (current.status === 'draft') {
     await deps.stripe.invoices.update(current.id, { auto_advance: false });
     current = await deps.stripe.invoices.finalizeInvoice(current.id);
   }
-  if (!record.firstInvoice?.sentAt) {
-    current = await deps.stripe.invoices.sendInvoice(current.id);
+  if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
+  try {
+    current = await deps.stripe.invoices.sendInvoice(current.id, {
+      idempotencyKey: `contract-invoice-send-${record.conversionId}`,
+    });
+  } catch (error) {
+    const kind = paymentFailureKind(error);
+    if (!kind) throw error;
+    return { ok: false, kind, invoiceId: invoice.id };
   }
-  return current;
+  return { ok: true, id: current.id, status: current.status };
+}
+
+function assertThisConversion(invoice: Stripe.Invoice, record: ConversionRecord): void {
+  if (
+    invoice.metadata?.filone_conversion_id !== record.conversionId ||
+    invoice.metadata?.filone_invoice_role !== 'first'
+  ) {
+    refuseConversion('invoice_not_held', 'The invoice is not this conversion’s first invoice.');
+  }
+  const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+  if (customer && customer !== record.material.snapshot.storedStripeCustomerId) {
+    refuseConversion('wrong_customer', 'The invoice belongs to a different customer.');
+  }
+}
+
+export function paymentFailureKind(error: unknown): 'unpaid' | 'uncertain' | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  const type = 'type' in error && typeof error.type === 'string' ? error.type : '';
+  if (
+    code === 'card_declined' ||
+    code === 'card_decline_rate_limit_exceeded' ||
+    type === 'card_error'
+  ) {
+    return 'unpaid';
+  }
+  if (
+    code === 'timeout' ||
+    code === 'ETIMEDOUT' ||
+    type === 'StripeConnectionError' ||
+    type === 'api_connection_error'
+  ) {
+    return 'uncertain';
+  }
+  return undefined;
 }

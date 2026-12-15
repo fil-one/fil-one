@@ -15,6 +15,7 @@ import { refuseConversion } from './contract-conversion-terms.ts';
 export interface ReusablePrice {
   id: string;
   active?: boolean;
+  livemode?: boolean;
   lookup_key?: string | null;
   currency?: string;
   unit_amount?: number | null;
@@ -25,12 +26,30 @@ export interface ReusablePrice {
     up_to: number | null;
     unit_amount?: number | null;
     unit_amount_decimal?: string | null;
+    flat_amount?: number | null;
+    flat_amount_decimal?: string | null;
   }[];
   recurring?: {
     interval?: string;
+    interval_count?: number;
     usage_type?: string;
     meter?: string | null;
   } | null;
+}
+
+/** What a pre-created price has to match. `livemode` must be false. */
+export interface ContractPriceSpec {
+  currency: string;
+  unitAmount: number | null;
+  interval: string;
+  usageType: 'licensed' | 'metered';
+  meterId?: string;
+  tiers?: {
+    upTo: number | null;
+    unitAmount: number | null;
+    unitAmountDecimal: string | null;
+    flatAmount: number | null;
+  }[];
 }
 
 /** A Stripe test-mode key. Live keys are refused before any price is created. */
@@ -105,7 +124,7 @@ export function feePriceMatches(price: ReusablePrice, record: ConversionRecord):
   return (
     price.currency === terms.currency &&
     price.unit_amount === Number(terms.amountCents) &&
-    price.recurring?.interval === interval &&
+    recurringInterval(price, interval) &&
     price.recurring?.usage_type === 'licensed'
   );
 }
@@ -117,20 +136,82 @@ export function overagePriceMatches(
 ): boolean {
   const rate = record.material.charges.overageCentsPerTbMonth;
   const recurring = price.recurring;
-  if (recurring?.interval !== 'month' || recurring.usage_type !== 'metered') return false;
+  if (!recurring || !recurringInterval(price, 'month') || recurring.usage_type !== 'metered') {
+    return false;
+  }
   if (recurring.meter !== meterId) return false;
   if (price.currency !== record.material.terms.currency) return false;
   if (rate === '0') return price.unit_amount === 0;
+  return tieredOverageMatches(price, record, rate);
+}
+
+function tieredOverageMatches(
+  price: ReusablePrice,
+  record: ConversionRecord,
+  rate: string,
+): boolean {
   const included = price.tiers?.[0];
   const over = price.tiers?.[1];
-  return (
-    price.billing_scheme === 'tiered' &&
-    price.tiers_mode === 'graduated' &&
-    included?.up_to === includedUnits(record.material.extras.capTb) &&
-    included.unit_amount === 0 &&
-    (over?.up_to === null || over?.up_to === undefined) &&
-    over?.unit_amount_decimal === overageUnitAmount(rate)
-  );
+  if (price.billing_scheme !== 'tiered' || price.tiers_mode !== 'graduated') return false;
+  if (included?.up_to !== includedUnits(record.material.extras.capTb)) return false;
+  if (included.unit_amount !== 0 || !flatAmountClear(included)) return false;
+  if (over?.up_to !== null && over?.up_to !== undefined) return false;
+  return over?.unit_amount_decimal === overageUnitAmount(rate) && flatAmountClear(over);
+}
+
+/**
+ * Why a price found by lookup key cannot be reused.
+ *
+ * A live-mode price is never a match. A mismatch names the field and leaves
+ * the existing price unchanged.
+ */
+export function foundPriceProblem(
+  price: ReusablePrice,
+  spec: ContractPriceSpec,
+): string | undefined {
+  if (price.livemode !== false) return 'livemode is not false';
+  if (price.currency !== spec.currency) return 'currency';
+  if ((price.recurring?.interval_count ?? 1) !== 1) return 'interval_count';
+  if (price.recurring?.interval !== spec.interval) return 'interval';
+  if (price.recurring?.usage_type !== spec.usageType) return 'usage_type';
+  if (spec.meterId !== undefined && price.recurring?.meter !== spec.meterId) return 'meter';
+  if (spec.tiers) return tierProblem(price, spec.tiers);
+  if (price.unit_amount !== spec.unitAmount) return 'amount';
+  return undefined;
+}
+
+function tierProblem(
+  price: ReusablePrice,
+  tiers: NonNullable<ContractPriceSpec['tiers']>,
+): string | undefined {
+  const actual = price.tiers ?? [];
+  if (actual.length !== tiers.length) return 'tiers';
+  for (const [index, want] of tiers.entries()) {
+    const got = actual[index];
+    if (!got) return 'tiers';
+    if ((got.up_to ?? null) !== want.upTo) return 'tiers';
+    if ((got.flat_amount ?? 0) !== (want.flatAmount ?? 0)) return 'flat_amount';
+    if (want.unitAmount !== null && got.unit_amount !== want.unitAmount) return 'tier_amount';
+    if (
+      want.unitAmountDecimal !== null &&
+      String(got.unit_amount_decimal ?? '') !== want.unitAmountDecimal
+    ) {
+      return 'tier_amount';
+    }
+  }
+  return undefined;
+}
+
+function recurringInterval(price: ReusablePrice, interval: string): boolean {
+  return price.recurring?.interval === interval && (price.recurring.interval_count ?? 1) === 1;
+}
+
+function flatAmountClear(
+  tier: { flat_amount?: number | null; flat_amount_decimal?: string | null } | undefined,
+): boolean {
+  if (!tier) return false;
+  if ((tier.flat_amount ?? 0) !== 0) return false;
+  return tier.flat_amount_decimal == null || tier.flat_amount_decimal === '0';
 }
 
 /** The tier boundary the shared overage price uses for one included TB cap. */

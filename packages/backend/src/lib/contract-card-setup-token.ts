@@ -65,6 +65,12 @@ export function cardSetupLink(input: {
   if (!input.enabled || !input.secret || !input.baseUrl) return null;
   if (!input.record.material.card.held || input.record.cardPaymentMethodId) return null;
   if (!isOpenConversion(input.record.state)) return null;
+  if (
+    cardLinkExpiry(input.record.previewExpiresAt, input.now) <=
+    Math.floor(input.now.getTime() / 1000)
+  ) {
+    return null;
+  }
   const token = signCardSetupToken(
     {
       purpose: CARD_SETUP_PURPOSE,
@@ -73,12 +79,19 @@ export function cardSetupLink(input: {
       recipient: cardSetupRecipient(input.record),
       conversionId: input.record.conversionId,
       previewHash: input.record.previewHash,
-      exp: Math.floor((input.now.getTime() + CARD_SETUP_TOKEN_TTL_MS) / 1000),
+      exp: cardLinkExpiry(input.record.previewExpiresAt, input.now),
     },
     input.secret,
   );
   const base = input.baseUrl.replace(/\/$/, '');
   return `${base}/api/billing/contract-card-setup?token=${encodeURIComponent(token)}`;
+}
+
+function cardLinkExpiry(previewExpiresAt: string, now: Date): number {
+  const ttl = Math.floor((now.getTime() + CARD_SETUP_TOKEN_TTL_MS) / 1000);
+  const previewEnd = Math.floor(Date.parse(previewExpiresAt) / 1000);
+  if (!Number.isFinite(previewEnd)) return ttl;
+  return Math.min(ttl, previewEnd);
 }
 
 function isOpenConversion(state: ConversionRecord['state']): boolean {

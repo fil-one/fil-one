@@ -12,6 +12,7 @@ import { Resource } from 'sst';
 import {
   applyContractConversion,
   closeContractConversion,
+  handoffContractConversion,
   holdContractInvoice,
   releaseFirstInvoice,
   statusContractConversion,
@@ -79,7 +80,7 @@ export async function handler(event: unknown): Promise<ConversionOutcome> {
 
 async function dispatch(event: unknown): Promise<ConversionOutcome> {
   if (!isRecord(event) || typeof event.action !== 'string') {
-    refuse('action must be preview, apply, status, release, close, or hold_invoice.');
+    refuse('action must be preview, apply, status, release, close, handoff, or hold_invoice.');
   }
   if (event.action === 'preview')
     return previewContractConversion(previewInput(event), dependencies());
@@ -88,8 +89,10 @@ async function dispatch(event: unknown): Promise<ConversionOutcome> {
     return statusContractConversion(idInput(event, STATUS_FIELDS), dependencies());
   if (event.action === 'release') return releaseFirstInvoice(actorInput(event), dependencies());
   if (event.action === 'close') return closeContractConversion(actorInput(event), dependencies());
+  if (event.action === 'handoff')
+    return handoffContractConversion(actorInput(event), dependencies());
   if (event.action === 'hold_invoice') return holdContractInvoice(holdInput(event), dependencies());
-  refuse('action must be preview, apply, status, release, close, or hold_invoice.');
+  refuse('action must be preview, apply, status, release, close, handoff, or hold_invoice.');
 }
 
 function previewInput(event: Record<string, unknown>) {

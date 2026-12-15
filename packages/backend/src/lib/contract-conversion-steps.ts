@@ -25,7 +25,11 @@ import type { ContractSnapshot } from './contract-conversion-material.ts';
 import { adoptShapeMismatch } from './contract-conversion-adopt-check.ts';
 
 export { adoptShapeMismatch };
-import { closeOutOld } from './contract-conversion-close-out.ts';
+import { assertEligibleCloseOut, closeOutOld } from './contract-conversion-close-out.ts';
+import {
+  contractRowAlreadyWritten,
+  manualRowAlreadyWritten,
+} from './contract-conversion-recover.ts';
 import { holdFirstInvoice } from './contract-conversion-invoice-draft.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
 import { activeMeterId, ensureContractPrices } from './contract-conversion-prices.ts';
@@ -100,6 +104,7 @@ const STEP: Record<
   string,
   (record: ConversionRecord, deps: ContractConversionDeps) => Promise<void>
 > = {
+  validate: assertEligibleCloseOut,
   manual_row: markManual,
   tenants_active: activateTenants,
   create_subscription: createSubscription,
@@ -132,6 +137,10 @@ async function writeAuditIntent(
     actorId: approverId,
     at: deps.now.toISOString(),
     previewHash: record.previewHash,
+    requesterId: record.requesterId,
+    approverId,
+    attempt: record.attempt,
+    outcome: 'approved',
   });
 }
 
@@ -146,7 +155,11 @@ async function markManual(record: ConversionRecord, deps: ContractConversionDeps
       now: deps.now,
     },
   );
-  if (!written.ok) refuseConversion(written.reason, 'The billing row could not be marked manual.');
+  if (written.ok) return;
+  if (written.reason === 'concurrent_change' && (await manualRowAlreadyWritten(record, deps))) {
+    return;
+  }
+  refuseConversion(written.reason, 'The billing row could not be marked manual.');
 }
 
 function manualSnapshot(snapshot: ContractSnapshot): ManualOnlySnapshot {
@@ -232,9 +245,6 @@ function subscriptionParams(
     automatic_tax: { enabled: false },
     payment_behavior: 'allow_incomplete',
     billing_mode: { type: 'flexible' },
-    ...(terms.collectionMethod === 'charge_automatically'
-      ? { default_payment_method: cardForNewSubscription(record) }
-      : {}),
     metadata: {
       [CONTRACT_CONVERSION_METADATA_KEY]: record.conversionId,
       orgId: record.orgId,
@@ -283,6 +293,7 @@ async function verifyNewSubscription(
   if (verified.stripeCustomerId !== record.material.snapshot.storedStripeCustomerId) {
     refuseConversion('wrong_customer', 'The new subscription belongs to a different customer.');
   }
+  record.targetStripeStatus = subscription.status;
 }
 
 async function verifyAdoption(
@@ -294,14 +305,11 @@ async function verifyAdoption(
     refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
   await verifyOwned(record, subscriptionId, deps);
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const items = await deps.stripe.subscriptionItems.list({
-    subscription: subscriptionId,
-    limit: 100,
-  });
+  const items = await listSubscriptionItems(subscriptionId, deps);
   const meterId = await activeMeterId(deps);
   const mismatch = adoptShapeMismatch({
     subscription,
-    items: items.data,
+    items,
     material: record.material,
     meterId,
     now: deps.now,
@@ -313,6 +321,21 @@ async function verifyAdoption(
     );
   }
   record.stripeSubscriptionId = subscriptionId;
+  record.targetStripeStatus = subscription.status;
+}
+
+async function listSubscriptionItems(
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<Stripe.SubscriptionItem[]> {
+  return collectStripePages((startingAfter) =>
+    deps.stripe.subscriptionItems.list({
+      subscription: subscriptionId,
+      limit: 100,
+      expand: ['data.price.tiers'],
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    }),
+  );
 }
 
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
@@ -345,8 +368,14 @@ async function commitRow(record: ConversionRecord, deps: ContractConversionDeps)
     },
     deps,
   );
-  if (!written.ok)
-    refuseConversion(written.reason, 'The billing row could not be marked as a contract.');
+  if (written.ok) return;
+  if (
+    (written.reason === 'subscription_changed' || written.reason === 'concurrent_change') &&
+    (await contractRowAlreadyWritten(record, deps))
+  ) {
+    return;
+  }
+  refuseConversion(written.reason, 'The billing row could not be marked as a contract.');
 }
 
 async function verifyOwned(
@@ -464,14 +493,12 @@ function requiredSubscription(record: ConversionRecord): string {
   return record.stripeSubscriptionId;
 }
 
-function cardForNewSubscription(record: ConversionRecord): string {
-  const saved = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
-  if (!saved)
-    refuseConversion(
-      'card_required',
-      'A card contract has no card to put on the new subscription.',
-    );
-  return saved;
+export async function findConversionSubscription(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Subscription | undefined> {
+  const existing = await listSubscriptions(record.material.snapshot.storedStripeCustomerId, deps);
+  return existing.find((subscription) => belongsToConversion(subscription, record.conversionId));
 }
 
 async function assertStripeDidNotInvoice(

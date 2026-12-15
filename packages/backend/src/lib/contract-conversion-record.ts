@@ -7,9 +7,17 @@
 import {
   GetItemCommand,
   PutItemCommand,
+  TransactWriteItemsCommand,
   UpdateItemCommand,
   type DynamoDBClient,
 } from '@aws-sdk/client-dynamodb';
+
+import {
+  beginStoredRelease,
+  claimStoredFirstInvoice,
+  finishStoredRelease,
+  markStoredReleasePayment,
+} from './contract-conversion-record-release.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import type { PreviewMaterial } from './contract-conversion-material.ts';
@@ -65,6 +73,13 @@ export interface ConversionRecord {
   cardSetupSessionIds?: string[];
   /** The card this conversion's own setup session saved. */
   cardPaymentMethodId?: string;
+  /** Set while a release is in progress, so a second release waits. */
+  releasingBy?: string;
+  releasingUntil?: string;
+  handedOffTo?: string;
+  handedOffAt?: string;
+  /** Status of the new subscription when verify read it. */
+  targetStripeStatus?: string;
 }
 
 export interface ConversionStore {
@@ -79,9 +94,41 @@ export interface ConversionStore {
     attempt: number;
     approverId: string;
     now: Date;
+    version: number;
+    previewHash: string;
   }): Promise<boolean>;
-  /** Drops the org's open-conversion lease. The record itself stays. */
-  release(orgId: string): Promise<void>;
+  /** Drops this conversion's lease. A different conversion's lease is left alone. */
+  release(orgId: string, conversionId: string): Promise<void>;
+  /** Records the first invoice once. `other` means a different invoice already won. */
+  claimFirstInvoice(input: {
+    orgId: string;
+    conversionId: string;
+    invoice: StoredInvoice;
+    invoiceId: string;
+    version: number;
+  }): Promise<'claimed' | 'same' | 'other'>;
+  /** One release at a time. `already` keeps the original actor. */
+  beginRelease(input: {
+    orgId: string;
+    conversionId: string;
+    actorId: string;
+    now: Date;
+  }): Promise<'claimed' | 'already' | 'unavailable'>;
+  finishRelease(input: {
+    orgId: string;
+    conversionId: string;
+    actorId: string;
+    at: string;
+    invoice: StoredInvoice;
+    version: number;
+  }): Promise<boolean>;
+  /** Records an unpaid or uncertain collection without marking the invoice released. */
+  markReleasePayment(input: {
+    orgId: string;
+    conversionId: string;
+    invoice: StoredInvoice;
+    version: number;
+  }): Promise<void>;
   /** Remembers the latest Checkout session. False when the conversion is not open. */
   noteCardSetupSession(input: {
     orgId: string;
@@ -108,7 +155,11 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     putPreview: (record) => writePreview(client, tableName, record),
     save: (record) => writeRecord(client, tableName, record),
     claim: (input) => claimRecord(client, tableName, input),
-    release: (orgId) => releaseLease(client, tableName, orgId),
+    release: (orgId, conversionId) => releaseLease(client, tableName, orgId, conversionId),
+    claimFirstInvoice: (input) => claimStoredFirstInvoice(client, tableName, input),
+    beginRelease: (input) => beginStoredRelease(client, tableName, input),
+    finishRelease: (input) => finishStoredRelease(client, tableName, input),
+    markReleasePayment: (input) => markStoredReleasePayment(client, tableName, input),
     noteCardSetupSession: (input) => noteSession(client, tableName, input),
     noteCardReady: (input) => noteReady(client, tableName, input),
     recordAudit: (item) => writeAudit(client, tableName, item),
@@ -118,10 +169,14 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
 export interface ConversionAudit {
   orgId: string;
   conversionId: string;
-  kind: 'intent' | 'release' | 'close';
+  kind: 'intent' | 'release' | 'close' | 'handoff' | 'apply';
   actorId: string;
   at: string;
   previewHash: string;
+  requesterId: string;
+  approverId?: string;
+  attempt: number;
+  outcome: string;
 }
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
@@ -167,6 +222,8 @@ async function readOpen(
   return record;
 }
 
+const CARD_FIELDS = new Set(['cardSetupSessionId', 'cardSetupSessionIds', 'cardPaymentMethodId']);
+
 async function writePreview(
   client: DynamoDBClient,
   tableName: string,
@@ -174,24 +231,35 @@ async function writePreview(
 ): Promise<void> {
   const prior = record.version - 1;
   await client.send(
-    new PutItemCommand({
-      TableName: tableName,
-      Item: marshall(
-        { ...recordKey(record.orgId, record.conversionId), ...record },
-        { removeUndefinedValues: true },
-      ),
-      ConditionExpression: 'attribute_not_exists(sk) OR (#state = :previewed AND version = :prior)',
-      ExpressionAttributeNames: { '#state': 'state' },
-      ExpressionAttributeValues: marshall({ ':previewed': 'previewed', ':prior': prior }),
-    }),
-  );
-  await client.send(
-    new PutItemCommand({
-      TableName: tableName,
-      Item: marshall({ pk: `ORG#${record.orgId}`, sk: LEASE, conversionId: record.conversionId }),
-      ConditionExpression:
-        'attribute_not_exists(pk) OR conversionId = :id OR conversionId = :none OR attribute_not_exists(conversionId)',
-      ExpressionAttributeValues: marshall({ ':id': record.conversionId, ':none': '' }),
+    new TransactWriteItemsCommand({
+      TransactItems: [
+        {
+          Put: {
+            TableName: tableName,
+            Item: marshall(
+              { ...recordKey(record.orgId, record.conversionId), ...record },
+              { removeUndefinedValues: true },
+            ),
+            ConditionExpression:
+              'attribute_not_exists(sk) OR (#state = :previewed AND version = :prior)',
+            ExpressionAttributeNames: { '#state': 'state' },
+            ExpressionAttributeValues: marshall({ ':previewed': 'previewed', ':prior': prior }),
+          },
+        },
+        {
+          Put: {
+            TableName: tableName,
+            Item: marshall({
+              pk: `ORG#${record.orgId}`,
+              sk: LEASE,
+              conversionId: record.conversionId,
+            }),
+            ConditionExpression:
+              'attribute_not_exists(pk) OR conversionId = :id OR conversionId = :none OR attribute_not_exists(conversionId)',
+            ExpressionAttributeValues: marshall({ ':id': record.conversionId, ':none': '' }),
+          },
+        },
+      ],
     }),
   );
 }
@@ -203,15 +271,23 @@ async function writeRecord(
 ): Promise<void> {
   const seen = record.version;
   const next = seen + 1;
+  const names: Record<string, string> = { '#version': 'version' };
+  const values: Record<string, unknown> = { ':seen': seen, ':version': next };
+  const sets = ['#version = :version'];
+  for (const [key, value] of Object.entries(record)) {
+    if (CARD_FIELDS.has(key) || key === 'version' || value === undefined) continue;
+    names[`#${key}`] = key;
+    values[`:${key}`] = value;
+    sets.push(`#${key} = :${key}`);
+  }
   await client.send(
-    new PutItemCommand({
+    new UpdateItemCommand({
       TableName: tableName,
-      Item: marshall(
-        { ...recordKey(record.orgId, record.conversionId), ...record, version: next },
-        { removeUndefinedValues: true },
-      ),
-      ConditionExpression: 'version = :seen',
-      ExpressionAttributeValues: marshall({ ':seen': seen }),
+      Key: marshall(recordKey(record.orgId, record.conversionId)),
+      UpdateExpression: `SET ${sets.join(', ')}`,
+      ConditionExpression: '#version = :seen',
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: marshall(values, { removeUndefinedValues: true }),
     }),
   );
   record.version = next;
@@ -220,48 +296,67 @@ async function writeRecord(
 async function claimRecord(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; attempt: number; approverId: string; now: Date },
+  input: {
+    orgId: string;
+    conversionId: string;
+    attempt: number;
+    approverId: string;
+    now: Date;
+    version: number;
+    previewHash: string;
+  },
 ): Promise<boolean> {
-  const { orgId, conversionId, attempt, approverId, now } = input;
-  const lease = await client.send(
-    new GetItemCommand({
-      TableName: tableName,
-      Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
-      ConsistentRead: true,
-    }),
-  );
-  const holder = lease.Item
-    ? (unmarshall(lease.Item) as { conversionId?: string }).conversionId
-    : '';
-  if (holder && holder !== conversionId) return false;
-  const key = marshall(recordKey(orgId, conversionId));
+  const { orgId, conversionId, attempt, approverId, now, version, previewHash } = input;
+  const expires = new Date(now.getTime() + 2 * 60 * 1000).toISOString();
   try {
     await client.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: key,
-        ConditionExpression:
-          '(#state = :previewed AND :attempt = :one) OR (#state = :failed AND #attempt = :prior) OR ' +
-          '(#state = :applying AND #attempt = :attempt AND (attribute_not_exists(applyExpiresAt) OR applyExpiresAt < :now))',
-        UpdateExpression:
-          'SET #state = :applying, #attempt = :attempt, approverId = :approver, updatedAt = :now, applyExpiresAt = :expires',
-        ExpressionAttributeNames: { '#state': 'state', '#attempt': 'attempt' },
-        ExpressionAttributeValues: marshall({
-          ':previewed': 'previewed',
-          ':failed': 'failed',
-          ':applying': 'applying',
-          ':attempt': attempt,
-          ':prior': attempt - 1,
-          ':one': 1,
-          ':approver': approverId,
-          ':now': now.toISOString(),
-          ':expires': new Date(now.getTime() + 2 * 60 * 1000).toISOString(),
-        }),
+      new TransactWriteItemsCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: tableName,
+              Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
+              ConditionExpression: 'conversionId = :id',
+              UpdateExpression: 'SET touchedAt = :now',
+              ExpressionAttributeValues: marshall({
+                ':id': conversionId,
+                ':now': now.toISOString(),
+              }),
+            },
+          },
+          {
+            Update: {
+              TableName: tableName,
+              Key: marshall(recordKey(orgId, conversionId)),
+              ConditionExpression:
+                'version = :version AND previewHash = :hash AND ' +
+                '((#state = :previewed AND :attempt = :one) OR (#state = :failed AND #attempt = :prior) OR ' +
+                '(#state = :applying AND #attempt = :attempt AND (attribute_not_exists(applyExpiresAt) OR applyExpiresAt < :now)))',
+              UpdateExpression:
+                'SET #state = :applying, #attempt = :attempt, approverId = :approver, updatedAt = :now, applyExpiresAt = :expires, version = :next',
+              ExpressionAttributeNames: { '#state': 'state', '#attempt': 'attempt' },
+              ExpressionAttributeValues: marshall({
+                ':previewed': 'previewed',
+                ':failed': 'failed',
+                ':applying': 'applying',
+                ':attempt': attempt,
+                ':prior': attempt - 1,
+                ':one': 1,
+                ':approver': approverId,
+                ':now': now.toISOString(),
+                ':expires': expires,
+                ':version': version,
+                ':hash': previewHash,
+                ':next': version + 1,
+              }),
+            },
+          },
+        ],
       }),
     );
     return true;
   } catch (error) {
-    if (isConditional(error)) return false;
+    if (isConditional(error) || isCanceled(error)) return false;
     throw error;
   }
 }
@@ -270,15 +365,22 @@ async function releaseLease(
   client: DynamoDBClient,
   tableName: string,
   orgId: string,
+  conversionId: string,
 ): Promise<void> {
-  await client.send(
-    new UpdateItemCommand({
-      TableName: tableName,
-      Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
-      UpdateExpression: 'SET conversionId = :none',
-      ExpressionAttributeValues: marshall({ ':none': '' }),
-    }),
-  );
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
+        ConditionExpression: 'conversionId = :id',
+        UpdateExpression: 'SET conversionId = :none',
+        ExpressionAttributeValues: marshall({ ':id': conversionId, ':none': '' }),
+      }),
+    );
+  } catch (error) {
+    if (isConditional(error)) return;
+    throw error;
+  }
 }
 
 const OPEN_CONVERSION = '#state IN (:previewed, :applying, :failed)';
@@ -290,13 +392,15 @@ async function noteSession(
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
     update:
-      'SET cardSetupSessionId = :session, cardSetupSessionIds = list_append(if_not_exists(cardSetupSessionIds, :empty), :one), updatedAt = :now',
+      'SET cardSetupSessionId = :session, cardSetupSessionIds = list_append(if_not_exists(cardSetupSessionIds, :empty), :one), updatedAt = :now, version = if_not_exists(version, :zero) + :step',
     condition: OPEN_CONVERSION,
     values: {
       ':session': input.sessionId,
       ':now': input.now.toISOString(),
       ':empty': [],
       ':one': [input.sessionId],
+      ':zero': 0,
+      ':step': 1,
     },
   });
 }
@@ -313,12 +417,15 @@ async function noteReady(
   },
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
-    update: 'SET cardPaymentMethodId = :pm, updatedAt = :now',
+    update:
+      'SET cardPaymentMethodId = :pm, updatedAt = :now, version = if_not_exists(version, :zero) + :step',
     condition: `contains(cardSetupSessionIds, :session) AND attribute_not_exists(cardPaymentMethodId) AND ${OPEN_CONVERSION}`,
     values: {
       ':session': input.sessionId,
       ':pm': input.paymentMethodId,
       ':now': input.now.toISOString(),
+      ':zero': 0,
+      ':step': 1,
     },
   });
 }
@@ -364,7 +471,7 @@ async function writeAudit(
         Item: marshall(
           {
             pk: `ORG#${item.orgId}`,
-            sk: `CONTRACT_AUDIT#${item.conversionId}#${item.kind}`,
+            sk: auditKey(item),
             ...item,
           },
           { removeUndefinedValues: true },
@@ -378,11 +485,24 @@ async function writeAudit(
   }
 }
 
+function auditKey(item: ConversionAudit): string {
+  if (item.kind === 'apply' || item.kind === 'handoff') {
+    return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}#${item.attempt}`;
+  }
+  if (item.kind === 'release' && item.outcome !== 'released') {
+    return `CONTRACT_AUDIT#${item.conversionId}#release#${item.outcome}`;
+  }
+  return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}`;
+}
+
 function isConditional(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    error.name === 'ConditionalCheckFailedException'
-  );
+  return named(error, 'ConditionalCheckFailedException');
+}
+
+function isCanceled(error: unknown): boolean {
+  return named(error, 'TransactionCanceledException');
+}
+
+function named(error: unknown, name: string): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === name;
 }

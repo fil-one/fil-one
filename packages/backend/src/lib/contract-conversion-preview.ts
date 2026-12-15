@@ -25,6 +25,7 @@ import {
 } from './contract-conversion-material.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { findContractReplacementRefusal } from './contract-conversion-replace.ts';
+import { collectStripePages } from './contract-conversion-pages.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
 import { adoptShapeMismatch } from './contract-conversion-steps.ts';
 import {
@@ -133,13 +134,17 @@ async function assertAdoptedItems(
 ): Promise<void> {
   const subscriptionId = material.terms.stripeSubscriptionId;
   if (!subscriptionId) return;
-  const items = await deps.stripe.subscriptionItems.list({
-    subscription: subscriptionId,
-    limit: 100,
-  });
+  const items = await collectStripePages((startingAfter) =>
+    deps.stripe.subscriptionItems.list({
+      subscription: subscriptionId,
+      limit: 100,
+      expand: ['data.price.tiers'],
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    }),
+  );
   const mismatch = adoptShapeMismatch({
     subscription,
-    items: items.data,
+    items,
     material,
     meterId,
     now: deps.now,
@@ -164,11 +169,17 @@ function buildMaterial(input: {
   const charges = contractCharges(parsed.terms, parsed.extras, anchor, now);
   const cardOnFile = loaded.snapshot.defaultPaymentMethodId !== null;
   const held = parsed.terms.collectionMethod === 'charge_automatically' && !cardOnFile;
-  const taxFromAdopt = adopted ? adopted.automatic_tax?.enabled === true : undefined;
-  const snapshot =
-    taxFromAdopt === undefined
-      ? loaded.snapshot
-      : { ...loaded.snapshot, automaticTaxEnabled: taxFromAdopt };
+  const snapshot = loaded.snapshot;
+  const storedTax = {
+    subscriptionId: snapshot.seenSubscriptionId,
+    automaticTaxEnabled: snapshot.automaticTaxEnabled,
+  };
+  const targetTax = adopted
+    ? {
+        subscriptionId: adopted.id,
+        automaticTaxEnabled: adopted.automatic_tax?.enabled === true,
+      }
+    : null;
   const closeOut = closeOutFor({
     mode: parsed.mode,
     targetSubscriptionId: parsed.terms.stripeSubscriptionId,
@@ -191,9 +202,10 @@ function buildMaterial(input: {
     customerChanges: customerChangesFor({
       billingEmail: parsed.extras.billingEmail,
       customerEmail: snapshot.customerEmail,
-      automaticTaxEnabled: snapshot.automaticTaxEnabled,
+      automaticTaxEnabled: targetTax?.automaticTaxEnabled ?? snapshot.automaticTaxEnabled,
       taxId: parsed.extras.taxId,
     }),
+    tax: { stored: storedTax, target: targetTax },
     card: {
       onFile: cardOnFile,
       defaultPaymentMethodId: loaded.snapshot.defaultPaymentMethodId,
@@ -243,6 +255,9 @@ async function storePreview(
     anythingWritten: false,
     safeToClose: true,
     outcomeUncertain: false,
+    ...(open?.cardPaymentMethodId ? { cardPaymentMethodId: open.cardPaymentMethodId } : {}),
+    ...(open?.cardSetupSessionId ? { cardSetupSessionId: open.cardSetupSessionId } : {}),
+    ...(open?.cardSetupSessionIds ? { cardSetupSessionIds: open.cardSetupSessionIds } : {}),
   };
   await store.putPreview(record);
   return record;

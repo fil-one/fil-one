@@ -13,7 +13,13 @@ import {
   type CardSetupStripe,
   type CheckoutSessionShape,
 } from './contract-card-setup.ts';
-import { CARD_SETUP_CONSENT, signCardSetupToken } from './contract-card-setup-token.ts';
+import {
+  CARD_SETUP_CONSENT,
+  cardSetupLink,
+  signCardSetupToken,
+  verifyCardSetupToken,
+} from './contract-card-setup-token.ts';
+import type { ConversionRecord } from './contract-conversion-record.ts';
 
 vi.mock('sst', () => sstResourceMock());
 
@@ -165,6 +171,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
     expect(outcome).toMatchObject({ outcome: 'saved' });
     expect(calls.filter((call) => call.name === 'customers.update')).toStrictEqual([]);
@@ -191,6 +198,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
 
     expect(outcome).toMatchObject({ outcome: 'saved' });
@@ -210,6 +218,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
 
     expect(outcome).toMatchObject({ outcome: 'saved' });
@@ -226,6 +235,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
     expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'unknown_session' });
     expect(stored().cardPaymentMethodId).toBeUndefined();
@@ -245,6 +255,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
 
     expect(outcome).toMatchObject({ outcome: 'ignored', alert: true });
@@ -265,10 +276,96 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     });
 
     expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'unusable_card' });
     expect(calls.map((call) => call.name)).not.toContain('customers.update');
+  });
+
+  it('treats a second completion of the same session as saved', async () => {
+    await startContractCardSetup(startInput(token()));
+    const first = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: true,
+    });
+    const second = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: true,
+    });
+    expect(first).toMatchObject({ outcome: 'saved' });
+    expect(second).toMatchObject({ outcome: 'saved' });
+    expect(stored().cardPaymentMethodId).toBe('pm_saved');
+  });
+
+  it('ignores completion while the card switch is off', async () => {
+    await startContractCardSetup(startInput(token()));
+    calls.length = 0;
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: false,
+    });
+    expect(outcome).toMatchObject({
+      outcome: 'ignored',
+      alert: false,
+      reason: 'card_conversion_off',
+    });
+    expect(calls).toStrictEqual([]);
+    expect(stored().cardPaymentMethodId).toBeUndefined();
+  });
+
+  it('ignores a completion after the preview has expired', async () => {
+    await startContractCardSetup(startInput(token()));
+    Object.assign(stored(), { previewExpiresAt: '2026-12-15T17:00:00.000Z' });
+    calls.length = 0;
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+      enabled: true,
+    });
+    expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'preview_expired' });
+    expect(calls).toStrictEqual([]);
+  });
+
+  it('ties the card link lifetime to the preview', () => {
+    const record = stored() as unknown as ConversionRecord;
+    record.previewExpiresAt = '2026-12-15T19:00:00.000Z';
+    const link = cardSetupLink({
+      secret: SECRET,
+      baseUrl: 'https://console.test.invalid',
+      enabled: true,
+      record,
+      now: NOW,
+    });
+    const token = new URL(link ?? '').searchParams.get('token') ?? '';
+    expect(verifyCardSetupToken(token, SECRET, NOW)?.exp).toBe(
+      Math.floor(Date.parse('2026-12-15T19:00:00.000Z') / 1000),
+    );
+    record.previewExpiresAt = '2026-12-15T17:00:00.000Z';
+    expect(
+      cardSetupLink({
+        secret: SECRET,
+        baseUrl: 'https://console.test.invalid',
+        enabled: true,
+        record,
+        now: NOW,
+      }),
+    ).toBeNull();
   });
 
   it('refuses an expired or altered token before Stripe', async () => {

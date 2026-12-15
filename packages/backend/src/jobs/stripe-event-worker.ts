@@ -147,6 +147,7 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
         dynamo: getDynamoClient(),
         billingTableName: Resource.BillingTable.name,
         stripe: cardSetupStripe(getStripeClient()),
+        enabled: process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true',
       });
       return;
     }

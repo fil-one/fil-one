@@ -73,10 +73,14 @@ function priceOf(item: Stripe.SubscriptionItem): ReusablePrice {
       unit_amount: tier.unit_amount,
       unit_amount_decimal:
         tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
+      flat_amount: tier.flat_amount,
+      flat_amount_decimal:
+        tier.flat_amount_decimal == null ? null : String(tier.flat_amount_decimal),
     })),
     recurring: price?.recurring
       ? {
           interval: price.recurring.interval,
+          interval_count: price.recurring.interval_count ?? 1,
           usage_type: price.recurring.usage_type,
           meter: typeof price.recurring.meter === 'string' ? price.recurring.meter : null,
         }

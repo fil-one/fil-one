@@ -175,6 +175,7 @@ export interface ContractStripeReader {
       subscription: string;
       limit?: number;
       starting_after?: string;
+      expand?: string[];
     }) => Promise<{ data: Stripe.SubscriptionItem[]; has_more: boolean }>;
   };
   invoices: {

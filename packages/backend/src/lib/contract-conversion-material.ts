@@ -48,6 +48,12 @@ export interface CustomerChanges {
   taxId: { type: string; value: string } | null;
 }
 
+/** Automatic tax on one subscription. Stored and adopt-target views stay separate. */
+export interface TaxView {
+  subscriptionId: string | null;
+  automaticTaxEnabled: boolean;
+}
+
 /** The object that is hashed. Every field is present so a missing one cannot hide. */
 export interface PreviewMaterial {
   orgId: string;
@@ -61,6 +67,8 @@ export interface PreviewMaterial {
   charges: ContractCharges;
   snapshot: ContractSnapshot;
   customerChanges: CustomerChanges;
+  /** The billing row's subscription, and the adopt target when there is one. */
+  tax: { stored: TaxView; target: TaxView | null };
   card: {
     onFile: boolean;
     defaultPaymentMethodId: string | null;
@@ -103,10 +111,10 @@ export function sameSnapshotIgnoringCard(left: ContractSnapshot, right: Contract
 /**
  * The billing snapshot a retry should still see.
  *
- * Steps that already ran changed the row on purpose. A later write compares
- * against that expected row, not against the preview's original copy, and
- * not against a row that drifted further. The card is ignored: a saved card
- * is checked on its own.
+ * This is the target: the billing row and the subscription it points at.
+ * The old plan is `expectedOldPlan`, not these fields. Steps that already
+ * ran changed the row on purpose. The card is ignored and checked on its own.
+ * After commit, tax is the target subscription's tax, not the old plan's.
  */
 export function snapshotExpectedNow(
   material: PreviewMaterial,
@@ -121,6 +129,7 @@ export function snapshotExpectedNow(
     material.snapshot.subscriptionStatus === 'manual';
   const emailChanged =
     completedSteps.includes('customer_updates') && material.customerChanges.email;
+  const taxOff = targetTaxOff(material, completedSteps, committed);
   return {
     ...material.snapshot,
     subscriptionStatus: manual ? 'manual' : material.snapshot.subscriptionStatus,
@@ -130,12 +139,112 @@ export function snapshotExpectedNow(
           seenSubscriptionId: stripeSubscriptionId,
           stripeStatus: loaded.stripeStatus,
           openInvoices: loaded.openInvoices,
-          automaticTaxEnabled: loaded.automaticTaxEnabled,
+          automaticTaxEnabled: taxOff
+            ? false
+            : (material.tax.target?.automaticTaxEnabled ?? material.snapshot.automaticTaxEnabled),
         }
       : {}),
     ...(emailChanged
       ? { customerEmail: material.customerChanges.email?.to ?? loaded.customerEmail }
       : {}),
+  };
+}
+
+function targetTaxOff(
+  material: PreviewMaterial,
+  completedSteps: readonly string[],
+  committed: boolean,
+): boolean {
+  if (!committed) return false;
+  if (material.mode === 'create') return true;
+  return (
+    completedSteps.includes('customer_updates') && material.customerChanges.automaticTax !== null
+  );
+}
+
+/**
+ * Snapshots a retry may see when a checkpoint was lost.
+ *
+ * The recorded steps describe the before state. The after state of a manual
+ * row, a contract row, or this conversion's own customer update is also
+ * expected. A change that is none of those is still drift.
+ */
+export function driftCandidates(input: {
+  material: PreviewMaterial;
+  completedSteps: readonly string[];
+  stripeSubscriptionId: string | undefined;
+  loaded: ContractSnapshot;
+  recovering: boolean;
+}): ContractSnapshot[] {
+  const expected = snapshotExpectedNow(
+    input.material,
+    input.completedSteps,
+    input.stripeSubscriptionId,
+    input.loaded,
+  );
+  if (!input.recovering) return [expected];
+  return [
+    expected,
+    ...manualCandidate(input, expected),
+    ...commitCandidate(input),
+    ...customerCandidates(input, expected),
+  ];
+}
+
+function manualCandidate(
+  input: { material: PreviewMaterial; completedSteps: readonly string[] },
+  expected: ContractSnapshot,
+): ContractSnapshot[] {
+  if (input.material.mode !== 'create' || input.completedSteps.includes('manual_row')) return [];
+  return [{ ...expected, subscriptionStatus: 'manual' }];
+}
+
+function commitCandidate(input: {
+  material: PreviewMaterial;
+  completedSteps: readonly string[];
+  stripeSubscriptionId: string | undefined;
+  loaded: ContractSnapshot;
+}): ContractSnapshot[] {
+  if (input.completedSteps.includes('commit_contract_row') || !input.stripeSubscriptionId)
+    return [];
+  return [
+    snapshotExpectedNow(
+      input.material,
+      [...input.completedSteps, 'manual_row', 'commit_contract_row'],
+      input.stripeSubscriptionId,
+      input.loaded,
+    ),
+  ];
+}
+
+function customerCandidates(
+  input: { material: PreviewMaterial; completedSteps: readonly string[] },
+  expected: ContractSnapshot,
+): ContractSnapshot[] {
+  if (input.completedSteps.includes('customer_updates')) return [];
+  const email = input.material.customerChanges.email;
+  const tax = input.material.customerChanges.automaticTax;
+  const withEmail = email ? [{ ...expected, customerEmail: email.to }] : [];
+  const withTax = tax ? [{ ...expected, automaticTaxEnabled: false as const }] : [];
+  const withBoth =
+    email && tax
+      ? [{ ...expected, customerEmail: email.to, automaticTaxEnabled: false as const }]
+      : [];
+  return [...withEmail, ...withTax, ...withBoth];
+}
+
+/** The subscription close-out will end. Separate from the billing-row target. */
+export function expectedOldPlan(
+  material: PreviewMaterial,
+  completedSteps: readonly string[],
+): { subscriptionId: string; status: string | null; ended: boolean } | undefined {
+  const subscriptionId = material.closeOut.subscriptionId;
+  if (!subscriptionId) return undefined;
+  const ended = completedSteps.includes('close_out_old');
+  return {
+    subscriptionId,
+    status: ended ? 'canceled' : material.snapshot.stripeStatus,
+    ended,
   };
 }
 

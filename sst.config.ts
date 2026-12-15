@@ -1238,6 +1238,7 @@ export default $config({
         ...orchestratorEnv,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
         CONTRACT_CONVERSION_FUNCTION_NAME: contractConversion.name,
+        CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
         ...contractAlertEnv,
       },
       // Each region's status sync retries with 1s/2s/4s backoff on both its

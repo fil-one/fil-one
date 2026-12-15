@@ -15,8 +15,11 @@ import Stripe from 'stripe';
 
 import {
   assertStripeTestModeKey,
+  foundPriceProblem,
   includedUnits,
   overageUnitAmount,
+  type ContractPriceSpec,
+  type ReusablePrice,
 } from '@filone/backend/src/lib/contract-conversion-prices.ts';
 
 const key = process.env.STRIPE_SECRET_KEY ?? '';
@@ -75,7 +78,66 @@ async function ensure(
 ): Promise<string> {
   const listed = await client.prices.list({ lookup_keys: [lookupKey], limit: 1 });
   const found = listed.data.find((price) => price.active && price.lookup_key === lookupKey);
-  if (found) return found.id;
+  if (found) {
+    const problem = foundPriceProblem(asReusable(found), specOf(params));
+    if (problem) {
+      throw new Error(`Existing price ${found.id} for ${lookupKey} was not reused: ${problem}`);
+    }
+    return found.id;
+  }
   const created = await client.prices.create({ ...params, lookup_key: lookupKey });
+  if (created.livemode !== false) {
+    throw new Error(`Created price ${created.id} for ${lookupKey} is not test mode.`);
+  }
   return created.id;
+}
+
+function specOf(params: Stripe.PriceCreateParams): ContractPriceSpec {
+  const recurring = params.recurring;
+  return {
+    currency: params.currency ?? 'usd',
+    unitAmount: typeof params.unit_amount === 'number' ? params.unit_amount : null,
+    interval: recurring?.interval ?? 'month',
+    usageType: recurring?.usage_type === 'metered' ? 'metered' : 'licensed',
+    ...(typeof recurring?.meter === 'string' ? { meterId: recurring.meter } : {}),
+    ...(params.tiers
+      ? {
+          tiers: params.tiers.map((tier) => ({
+            upTo: tier.up_to === 'inf' ? null : (tier.up_to ?? null),
+            unitAmount: typeof tier.unit_amount === 'number' ? tier.unit_amount : null,
+            unitAmountDecimal:
+              tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
+            flatAmount: typeof tier.flat_amount === 'number' ? tier.flat_amount : 0,
+          })),
+        }
+      : {}),
+  };
+}
+
+function asReusable(price: Stripe.Price): ReusablePrice {
+  return {
+    id: price.id,
+    livemode: price.livemode,
+    currency: price.currency,
+    unit_amount: price.unit_amount,
+    billing_scheme: price.billing_scheme,
+    tiers_mode: price.tiers_mode,
+    tiers: price.tiers?.map((tier) => ({
+      up_to: tier.up_to,
+      unit_amount: tier.unit_amount,
+      unit_amount_decimal:
+        tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
+      flat_amount: tier.flat_amount,
+      flat_amount_decimal:
+        tier.flat_amount_decimal == null ? null : String(tier.flat_amount_decimal),
+    })),
+    recurring: price.recurring
+      ? {
+          interval: price.recurring.interval,
+          interval_count: price.recurring.interval_count ?? 1,
+          usage_type: price.recurring.usage_type,
+          meter: typeof price.recurring.meter === 'string' ? price.recurring.meter : null,
+        }
+      : null,
+  };
 }

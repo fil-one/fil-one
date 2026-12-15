@@ -3578,6 +3578,7 @@ describe('stripe-event-worker handler', () => {
 
   describe('checkout.session.completed', () => {
     it('records the card from this session and does not make it the customer default', async () => {
+      process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
       mockSetupIntentsRetrieve.mockResolvedValue({
         id: 'seti_one',
         status: 'succeeded',
