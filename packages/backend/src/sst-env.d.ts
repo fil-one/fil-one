@@ -76,6 +76,10 @@ declare module "sst" {
       value: string;
       type: "sst.Secret";
     };
+    MarketingConsentQueue: {
+      url: string;
+      type: "sst.aws.Queue";
+    };
     TurnstileSecretKey: {
       value: string;
       type: "sst.Secret";

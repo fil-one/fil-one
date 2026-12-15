@@ -15,9 +15,10 @@ vi.mock('sst', () =>
   }),
 );
 
-const mockRecordMarketingConsent = vi.fn();
-vi.mock('../lib/marketing-consent.ts', () => ({
-  recordMarketingConsent: (...args: unknown[]) => mockRecordMarketingConsent(...args),
+const mockEnqueueMarketingConsentChanges = vi.fn();
+vi.mock('../lib/marketing-consent-queue.ts', () => ({
+  enqueueMarketingConsentChanges: (...args: unknown[]) =>
+    mockEnqueueMarketingConsentChanges(...args),
 }));
 
 import { getMarketingGroupChange, handler } from './sendgrid-webhook.ts';
@@ -57,7 +58,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  mockRecordMarketingConsent.mockResolvedValue(undefined);
+  mockEnqueueMarketingConsentChanges.mockResolvedValue(undefined);
   process.env.FILONE_STAGE = Stage.Production;
 });
 
@@ -66,25 +67,34 @@ afterEach(() => {
 });
 
 describe('sendgrid-webhook handler', () => {
-  it('records a marketing unsubscribe in Attio at the time of the event', async () => {
+  it('queues a marketing unsubscribe at the time of the event', async () => {
     const result = await handler(delivery([unsubscribe]));
 
     expect(result).toMatchObject({ statusCode: 200 });
-    expect(mockRecordMarketingConsent).toHaveBeenCalledWith({
-      email: 'any@example.com',
-      optedIn: false,
-      at: new Date(1765368000 * 1000),
-    });
+    expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
+      { email: 'any@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
+    ]);
   });
 
-  it('refuses a delivery without a signature and records nothing', async () => {
+  it('queues only the marketing group changes of a mixed batch', async () => {
+    const resubscribe = { ...unsubscribe, event: 'group_resubscribe', email: 'other@example.com' };
+
+    await handler(delivery([unsubscribe, { ...unsubscribe, event: 'delivered' }, resubscribe]));
+
+    expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
+      { email: 'any@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
+      { email: 'other@example.com', optedIn: true, at: new Date(1765368000 * 1000) },
+    ]);
+  });
+
+  it('refuses a delivery without a signature and queues nothing', async () => {
     const result = await handler(delivery([unsubscribe], null));
 
     expect(result).toMatchObject({
       statusCode: 400,
       body: JSON.stringify({ message: 'Missing SendGrid signature headers' }),
     });
-    expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
+    expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
   });
 
   it('refuses a delivery whose body was changed after signing', async () => {
@@ -97,7 +107,7 @@ describe('sendgrid-webhook handler', () => {
       statusCode: 400,
       body: JSON.stringify({ message: 'Invalid signature' }),
     });
-    expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
+    expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
   });
 
   it('answers 404 on a stage with no SendGrid webhook', async () => {
@@ -106,11 +116,11 @@ describe('sendgrid-webhook handler', () => {
     const result = await handler(delivery([unsubscribe]));
 
     expect(result).toMatchObject({ statusCode: 404 });
-    expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
+    expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
   });
 
-  it('answers 500 so SendGrid delivers again when Attio fails', async () => {
-    mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
+  it('answers 500 so SendGrid delivers again when the changes cannot be queued', async () => {
+    mockEnqueueMarketingConsentChanges.mockRejectedValue(new Error('any SQS failure'));
 
     const result = await handler(delivery([unsubscribe]));
 

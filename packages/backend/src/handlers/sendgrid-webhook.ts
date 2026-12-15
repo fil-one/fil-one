@@ -1,6 +1,7 @@
 import { createPublicKey, verify } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
-import { recordMarketingConsent } from '../lib/marketing-consent.ts';
+import type { MarketingConsentChange } from '../lib/marketing-consent-queue.ts';
+import { enqueueMarketingConsentChanges } from '../lib/marketing-consent-queue.ts';
 import { isSendGridMarketingEnabled } from '../lib/sendgrid-marketing.ts';
 
 /**
@@ -14,18 +15,16 @@ import { isSendGridMarketingEnabled } from '../lib/sendgrid-marketing.ts';
  * SendGrid has already applied the change, so nothing here sends or stops
  * email.
  *
+ * The handler only verifies the batch and queues its marketing group changes;
+ * a worker records each in Attio (jobs/marketing-consent-worker.ts). A batch
+ * then never has to finish its Attio writes within one request, which a large
+ * one could not, and SendGrid gives up retrying after 24 hours.
+ *
  * Only staging and production have the verification key and the group.
  */
 
 const SIGNATURE_HEADER = 'x-twilio-email-event-webhook-signature';
 const TIMESTAMP_HEADER = 'x-twilio-email-event-webhook-timestamp';
-
-/** A change to someone's suppression in the marketing group. */
-interface MarketingGroupChange {
-  email: string;
-  optedIn: boolean;
-  at: Date;
-}
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const signature = event.headers[SIGNATURE_HEADER];
@@ -62,21 +61,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     (e: unknown) => getMarketingGroupChange(e, Resource.SendGridMarketingGroupId.value) ?? [],
   );
 
-  // A failure answers 500 so SendGrid delivers the batch again. Writing a
-  // change twice is harmless: it records the event's own time, not the time it
-  // arrived.
+  // A failure answers 500 so SendGrid delivers the batch again. Queuing a
+  // change twice is harmless: SQS drops the duplicate, and the worker skips a
+  // time Attio already holds.
   try {
-    for (const change of changes) {
-      await recordMarketingConsent(change);
-    }
+    await enqueueMarketingConsentChanges(changes);
   } catch (err) {
-    console.error('[sendgrid-webhook] Attio consent record failed', { error: err });
+    console.error('[sendgrid-webhook] Queuing marketing consent changes failed', { error: err });
     return response(500, 'Could not record the events');
   }
 
-  console.log('[sendgrid-webhook] Recorded marketing consent changes', {
+  console.log('[sendgrid-webhook] Queued marketing consent changes', {
     received: events.length,
-    recorded: changes.length,
+    queued: changes.length,
   });
   return { statusCode: 200, body: JSON.stringify({ received: true }) };
 }
@@ -89,7 +86,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 export function getMarketingGroupChange(
   event: unknown,
   marketingGroupId: string,
-): MarketingGroupChange | undefined {
+): MarketingConsentChange | undefined {
   if (typeof event !== 'object' || event === null) return undefined;
   const { event: type, email, timestamp, asm_group_id: groupId } = event as Record<string, unknown>;
 
