@@ -118,6 +118,14 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "ContractConversion": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
+    "ContractConversionStripeKey": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
     "CreateAccessKey": {
       "name": string
       "type": "sst.aws.Function"

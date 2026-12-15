@@ -48,6 +48,10 @@ import {
 } from '../lib/region-helpers.ts';
 import { subscriptionSuperseded } from '../lib/billing-identity.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
+import {
+  conversionHoldInvoker,
+  maybeHoldConversionInvoice,
+} from '../lib/contract-conversion-invoice-hold.ts';
 import { getStripeClient } from '../lib/stripe-client.ts';
 import {
   GRACE_STATE_PROJECTION,
@@ -133,6 +137,15 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     case 'customer.subscription.trial_will_end': {
       const subscription = stripeEvent.data.object as Stripe.Subscription;
       console.log('[stripe-webhook] Trial ending soon for customer:', subscription.customer);
+      return;
+    }
+    case 'invoice.created': {
+      const invoice = stripeEvent.data.object as Stripe.Invoice;
+      const hold = conversionHoldInvoker(process.env.CONTRACT_CONVERSION_FUNCTION_NAME);
+      await maybeHoldConversionInvoice(invoice, {
+        ...hold,
+        retrieveSubscription: (id) => getStripeClient().subscriptions.retrieve(id),
+      });
       return;
     }
     case 'invoice.payment_succeeded': {

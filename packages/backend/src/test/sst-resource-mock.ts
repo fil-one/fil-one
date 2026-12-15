@@ -40,6 +40,7 @@ export function sstResourceMock(resources: Record<string, unknown> = {}): {
       AuroraBackofficeToken: { value: 'test-aurora-token' },
       HubSpotServiceKey: { value: 'test-hubspot-key' },
       SendGridApiKey: { value: 'test-sendgrid-key' },
+      ContractConversionStripeKey: { value: 'test-contract-conversion-key' },
       ...resources,
     },
   };

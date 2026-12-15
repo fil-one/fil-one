@@ -71,6 +71,9 @@ export default $config({
     const auth0MgmtRuntimeClientId = new sst.Secret('Auth0MgmtRuntimeClientId');
     const auth0MgmtRuntimeClientSecret = new sst.Secret('Auth0MgmtRuntimeClientSecret');
     const stripeSecretKey = new sst.Secret('StripeSecretKey');
+    // Restricted key for the conversion function only. No value in this repo.
+    // Dom creates it and runs `sst secret set ContractConversionStripeKey`.
+    const contractConversionStripeKey = new sst.Secret('ContractConversionStripeKey');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
     // Contract alerts DM one Slack user while that path is in testing.
@@ -1070,6 +1073,11 @@ export default $config({
     // letting the customer cancel the subscription. See contract-card-setup-flag.ts.
     const contractCardSetupEnabled = 'false';
 
+    // Off on every stage, including production. Preview and status still run.
+    // Apply, release, and holding a first invoice write nothing until Dom
+    // sets this to true after a sandbox rehearsal.
+    const contractConversionApplyEnabled = 'false';
+
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
     // rather than recovery.
@@ -1168,20 +1176,57 @@ export default $config({
       dlq: { queue: stripeEventDlq.arn, retry: 3 },
     });
 
+    // Invoke-only. No URL and not in the route manifest. The dashboard role is
+    // not granted invoke here; that stays a separate approval. Apply is off
+    // until CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
+    // linked: the actions below are the whole grant. UserInfoTable is linked
+    // because tenant sync reads the profile through Resource.UserInfoTable,
+    // which is wider than the GetItem and ConditionCheck the conversion itself
+    // uses. StripeSecretKey is not linked. The restricted key is.
+    const contractConversion = createFn('ContractConversion', {
+      handler: 'packages/backend/src/handlers/convert-contract.handler',
+      link: [contractConversionStripeKey, stripePriceId, userInfoTable, ...managementApiTokens],
+      environment: {
+        ...orchestratorEnv,
+        BILLING_TABLE_NAME: billingTable.name,
+        USER_INFO_TABLE_NAME: userInfoTable.name,
+        STRIPE_METER_EVENT_NAME: stripeMeterEventName,
+        STRIPE_PRICE_ID: stripePriceId.value,
+        CONTRACT_CONVERSION_APPLY_ENABLED: contractConversionApplyEnabled,
+        CONTRACT_CONVERSION_ALLOWLIST: '',
+      },
+      permissions: [
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
+          resources: [billingTable.arn],
+        },
+      ],
+      timeout: '60 seconds',
+      memory: '512 MB',
+    });
+
     const stripeEventWorker = createFn('StripeEventWorker', {
       handler: 'packages/backend/src/jobs/stripe-event-worker.handler',
       // Billing and user tables, Stripe secrets and orchestrator tokens, plus
       // the queue it consumes. Slack secrets are the contract-alert DM only.
+      // The conversion function is invoked for invoice.created holds. That
+      // invoke does not link the restricted Stripe key to this worker.
       link: [...allResources, stripeEventQueue, slackBotToken, slackAlertsDmUserId],
       environment: {
         ...orchestratorEnv,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        CONTRACT_CONVERSION_FUNCTION_NAME: contractConversion.name,
         ...contractAlertEnv,
       },
       // Each region's status sync retries with 1s/2s/4s backoff on both its
       // probe and its update.
       timeout: '60 seconds',
-      permissions: [{ actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] }],
+      permissions: [
+        {
+          actions: ['lambda:InvokeFunction'],
+          resources: [accountDeletionWorker.arn, contractConversion.arn],
+        },
+      ],
     });
     // Subscribed by ARN so the worker keeps the logging and defaults createFn
     // applies. One event at a time, so a failure redelivers only that event.

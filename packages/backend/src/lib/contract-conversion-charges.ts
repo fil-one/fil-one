@@ -1,0 +1,299 @@
+// Anchor, proration, overage rate, and the preview hash.
+//
+// The anchor is the 1st at 08:00 America/Phoenix (15:00 UTC). A signup on
+// that morning, at or before 08:00, has no stub. Any later signup pays a
+// day-prorated fee for the rest of that month, and a yearly contract's full
+// year is the next automatic invoice on the 1st.
+
+import { createHash } from 'node:crypto';
+
+import {
+  ANCHOR_HOUR_PHOENIX,
+  PHOENIX_UTC_OFFSET_HOURS,
+  refuseConversion,
+  type CanonicalContractTerms,
+  type ContractConversionExtras,
+} from './contract-conversion-terms.ts';
+
+export interface ContractAnchor {
+  anchorAt: string;
+  signingDate: string;
+  stubDays: number;
+  daysInMonth: number;
+}
+
+export interface ContractCharges {
+  billingMode: 2 | 3 | 4 | 5 | 6;
+  stubFeeCents: string;
+  stubIncludedTb: string;
+  /** The recurring fee for one full period, in cents. */
+  periodFeeCents: string;
+  overageCentsPerTbMonth: string;
+  cancelAt: string | null;
+  firstInvoice: {
+    amountCents: string;
+    lines: { kind: string; description: string; amountCents: string }[];
+    heldAsDraft: true;
+    dueDate: string | null;
+  };
+  /** The next automatic invoice, when the first one is only the stub. */
+  nextAutomatic: { at: string; amountCents: string; description: string } | null;
+}
+
+export function contractAnchor(now: Date): ContractAnchor {
+  const parts = phoenixParts(now);
+  const monthDays = daysInMonth(parts.year, parts.month);
+  if (onAnchorBoundary(parts)) {
+    return {
+      anchorAt: phoenixInstant(parts.year, parts.month, 1, ANCHOR_HOUR_PHOENIX),
+      signingDate: formatDay(parts),
+      stubDays: 0,
+      daysInMonth: monthDays,
+    };
+  }
+  const next =
+    parts.month === 12
+      ? { year: parts.year + 1, month: 1 }
+      : { year: parts.year, month: parts.month + 1 };
+  return {
+    anchorAt: phoenixInstant(next.year, next.month, 1, ANCHOR_HOUR_PHOENIX),
+    signingDate: formatDay(parts),
+    stubDays: monthDays - parts.day + 1,
+    daysInMonth: monthDays,
+  };
+}
+
+export function contractCharges(
+  terms: CanonicalContractTerms,
+  extras: ContractConversionExtras,
+  anchor: ContractAnchor,
+  now: Date,
+): ContractCharges {
+  const periodFeeCents = terms.amountCents;
+  const stubFeeCents =
+    terms.proration === 'none'
+      ? '0'
+      : prorateCents(terms.amountCents, terms.billingCadence, anchor);
+  const overageCentsPerTbMonth = terms.overageEnabled
+    ? (terms.overageCentsPerTbMonth ??
+      derivedOverageCents(periodFeeCents, terms.billingCadence, extras.capTb))
+    : '0';
+  const stubIncludedTb =
+    terms.proration === 'none' || anchor.stubDays === 0
+      ? '0'
+      : prorateDecimal(extras.capTb, anchor.stubDays, anchor.daysInMonth);
+  const cancelAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
+  if (cancelAt !== null && cancelAt <= now.toISOString()) {
+    refuseConversion('invalid_input', 'stopDate is already past.');
+  }
+  return {
+    billingMode: billingModeOf(terms),
+    stubFeeCents,
+    stubIncludedTb,
+    periodFeeCents,
+    overageCentsPerTbMonth,
+    cancelAt,
+    ...invoicePlan({ terms, anchor, stubFeeCents, periodFeeCents, now }),
+  };
+}
+
+function invoicePlan(input: {
+  terms: CanonicalContractTerms;
+  anchor: ContractAnchor;
+  stubFeeCents: string;
+  periodFeeCents: string;
+  now: Date;
+}): Pick<ContractCharges, 'firstInvoice' | 'nextAutomatic'> {
+  const { terms, anchor, stubFeeCents, periodFeeCents, now } = input;
+  const dueDate = dueDateFor(terms, now);
+  if (stubFeeCents === '0') {
+    return {
+      firstInvoice: {
+        amountCents: periodFeeCents,
+        heldAsDraft: true,
+        dueDate,
+        lines: [
+          {
+            kind: 'period_fee',
+            description: periodDescription(terms),
+            amountCents: periodFeeCents,
+          },
+        ],
+      },
+      nextAutomatic: null,
+    };
+  }
+  return {
+    firstInvoice: {
+      amountCents: stubFeeCents,
+      heldAsDraft: true,
+      dueDate,
+      lines: [
+        {
+          kind: 'stub',
+          description: `Contract fee for the rest of the signing month (${anchor.stubDays}/${anchor.daysInMonth} days)`,
+          amountCents: stubFeeCents,
+        },
+      ],
+    },
+    nextAutomatic: {
+      at: anchor.anchorAt,
+      amountCents: periodFeeCents,
+      description: periodDescription(terms),
+    },
+  };
+}
+
+function periodDescription(terms: CanonicalContractTerms): string {
+  return terms.billingCadence === 'annual'
+    ? 'Contract fee for the year from the 1st'
+    : 'Contract fee for the month';
+}
+
+function dueDateFor(terms: CanonicalContractTerms, now: Date): string | null {
+  if (terms.daysUntilDue === null) return null;
+  return new Date(now.getTime() + terms.daysUntilDue * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function billingModeOf(terms: CanonicalContractTerms): 2 | 3 | 4 | 5 | 6 {
+  if (!terms.overageEnabled) return 6;
+  if (terms.collectionMethod === 'send_invoice') return terms.billingCadence === 'annual' ? 2 : 3;
+  return terms.billingCadence === 'annual' ? 4 : 5;
+}
+
+export function feeLookupKey(terms: CanonicalContractTerms): string {
+  const interval = terms.billingCadence === 'annual' ? 'year' : 'month';
+  return `filone_contract_fee_${terms.currency}_${interval}_${terms.amountCents}`.slice(0, 200);
+}
+
+export function overageLookupKey(
+  terms: CanonicalContractTerms,
+  capTb: string,
+  rateCents: string,
+): string {
+  const cap = capTb.replaceAll('.', 'p');
+  return `filone_contract_overage_${terms.currency}_${rateCents}_${cap}`.slice(0, 200);
+}
+
+/** sha256 hex of the material. Key order is fixed by sorting. */
+export function hashContractPreview(material: unknown): string {
+  return createHash('sha256').update(canonicalJson(material)).digest('hex');
+}
+
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(sortKeys(value));
+}
+
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (!isRecord(value)) return value;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) sorted[key] = sortKeys(value[key]);
+  return sorted;
+}
+
+function prorateCents(
+  amountCents: string,
+  cadence: 'monthly' | 'annual',
+  anchor: ContractAnchor,
+): string {
+  if (anchor.stubDays === 0) return '0';
+  const months = cadence === 'annual' ? 12n : 1n;
+  return divideRoundHalfUp(
+    BigInt(amountCents) * BigInt(anchor.stubDays),
+    months * BigInt(anchor.daysInMonth),
+  ).toString();
+}
+
+function derivedOverageCents(
+  amountCents: string,
+  cadence: 'monthly' | 'annual',
+  capTb: string,
+): string {
+  const months = cadence === 'annual' ? 12n : 1n;
+  const monthly = divideRoundHalfUp(BigInt(amountCents), months);
+  return divideRoundHalfUp(monthly * 1_000_000n, decimalToMicros(capTb)).toString();
+}
+
+function prorateDecimal(capTb: string, stubDays: number, days: number): string {
+  const micros = divideRoundHalfUp(decimalToMicros(capTb) * BigInt(stubDays), BigInt(days));
+  return microsToDecimal(micros);
+}
+
+function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator / 2n) / denominator;
+}
+
+function decimalToMicros(value: string): bigint {
+  const [whole, frac = ''] = value.split('.');
+  return BigInt(whole ?? '0') * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
+}
+
+function microsToDecimal(micros: bigint): string {
+  const whole = micros / 1_000_000n;
+  const frac = (micros % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+  return frac === '' ? whole.toString() : `${whole}.${frac}`;
+}
+
+function phoenixInstant(year: number, month: number, day: number, hour: number): string {
+  return new Date(
+    Date.UTC(year, month - 1, day, hour + PHOENIX_UTC_OFFSET_HOURS, 0, 0),
+  ).toISOString();
+}
+
+function phoenixInstantFromDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  return phoenixInstant(year ?? 0, month ?? 1, date ?? 1, ANCHOR_HOUR_PHOENIX);
+}
+
+interface PhoenixParts {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+function phoenixParts(now: Date): PhoenixParts {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Phoenix',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const bag = Object.fromEntries(fmt.formatToParts(now).map((part) => [part.type, part.value]));
+  return {
+    year: Number(bag.year),
+    month: Number(bag.month),
+    day: Number(bag.day),
+    hour: Number(bag.hour) % 24,
+    minute: Number(bag.minute),
+    second: Number(bag.second),
+  };
+}
+
+/** The 1st at 08:00:00 Phoenix, and any earlier time that same morning. */
+function onAnchorBoundary(parts: PhoenixParts): boolean {
+  if (parts.day !== 1) return false;
+  if (parts.hour < ANCHOR_HOUR_PHOENIX) return true;
+  return parts.hour === ANCHOR_HOUR_PHOENIX && parts.minute === 0 && parts.second === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function formatDay(parts: PhoenixParts): string {
+  const month = String(parts.month).padStart(2, '0');
+  const day = String(parts.day).padStart(2, '0');
+  return `${parts.year}-${month}-${day}`;
+}

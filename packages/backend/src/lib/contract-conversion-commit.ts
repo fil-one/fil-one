@@ -1,4 +1,7 @@
-// The only billing-row write for a contract conversion.
+// The billing-row write that stores billingMode and the contract subscription
+// together. A conversion sets status to manual first, without those fields,
+// in contract-conversion-manual.ts. This write is the one that makes the row
+// a contract. Tag Stripe only after it returns ok.
 //
 // It re-runs the ownership check, refuses when that check is not the one the
 // caller already accepted, then sends one transaction. Item 0 checks that the
@@ -26,6 +29,19 @@ import {
   type VerifiedContractSubscription,
   type VerifyContractSubscriptionInput,
 } from './contract-conversion.ts';
+
+/**
+ * The `TransactWriteItems` call was sent and did not come back as a refusal.
+ *
+ * The row might or might not have changed. A throw from the re-check, before
+ * this send, is not this error.
+ */
+export class ContractBillingWriteUnknown extends Error {
+  constructor(cause: unknown) {
+    super('The billing write outcome is unknown.', { cause });
+    this.name = 'ContractBillingWriteUnknown';
+  }
+}
 
 /**
  * The fields the contract write conditions on and stores.
@@ -149,7 +165,10 @@ async function transactContractBillingRow(
       const reason = refusalForCanceledTransaction(canceled);
       if (reason) return { ok: false, reason };
     }
-    throw error;
+    // Only a throw from the send is an unknown outcome. A throw from the
+    // re-check above never reaches this catch, so the caller can still say
+    // the row was not written.
+    throw new ContractBillingWriteUnknown(error);
   }
   return { ok: true };
 }

@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  contractAnchor,
+  contractCharges,
+  hashContractPreview,
+} from './contract-conversion-charges.ts';
+import {
+  parseConversionRequest,
+  type CanonicalContractTerms,
+} from './contract-conversion-terms.ts';
+
+const NOW = new Date('2026-12-15T18:00:00.000Z');
+
+function terms(overrides: Partial<CanonicalContractTerms> = {}): CanonicalContractTerms {
+  return {
+    amountCents: '120000',
+    currency: 'usd',
+    billingCadence: 'monthly',
+    contractStartDate: '2026-12-15',
+    contractEndDate: '2027-12-15',
+    autoRenew: true,
+    proration: 'create_prorations',
+    overageEnabled: true,
+    overageCentsPerTbMonth: null,
+    collectionMethod: 'charge_automatically',
+    stripeSubscriptionId: null,
+    daysUntilDue: null,
+    stopDate: null,
+    orderFormUrl: 'https://example.com/order',
+    ...overrides,
+  };
+}
+
+const extras = {
+  billingEmail: null,
+  taxId: null,
+  capTb: '10',
+  feeKind: 'flat' as const,
+  feeTiming: 'advance' as const,
+};
+
+describe('contract anchor', () => {
+  it('anchors a mid-month signup on the next 1st at 08:00 Phoenix and prorates the stub by days', () => {
+    const anchor = contractAnchor(NOW);
+    expect(anchor).toStrictEqual({
+      anchorAt: '2027-01-01T15:00:00.000Z',
+      signingDate: '2026-12-15',
+      stubDays: 17,
+      daysInMonth: 31,
+    });
+    expect(contractCharges(terms(), extras, anchor, NOW).stubFeeCents).toBe('65806');
+  });
+
+  it('has no stub on the 1st at or before 08:00 Phoenix', () => {
+    expect(contractAnchor(new Date('2026-12-01T14:00:00.000Z'))).toMatchObject({
+      anchorAt: '2026-12-01T15:00:00.000Z',
+      stubDays: 0,
+    });
+    expect(contractAnchor(new Date('2026-12-01T15:00:00.000Z'))).toMatchObject({
+      anchorAt: '2026-12-01T15:00:00.000Z',
+      stubDays: 0,
+    });
+  });
+
+  it('uses a full-month stub one second after 08:00 Phoenix on the 1st', () => {
+    expect(contractAnchor(new Date('2026-12-01T15:00:01.000Z'))).toMatchObject({
+      anchorAt: '2027-01-01T15:00:00.000Z',
+      stubDays: 31,
+    });
+  });
+
+  it('bills a yearly contract the prorated stub now and the full year on the 1st', () => {
+    const anchor = contractAnchor(NOW);
+    const charges = contractCharges(terms({ billingCadence: 'annual' }), extras, anchor, NOW);
+    expect(charges.stubFeeCents).toBe('5484');
+    expect(charges.firstInvoice.amountCents).toBe('5484');
+    expect(charges.nextAutomatic).toStrictEqual({
+      at: '2027-01-01T15:00:00.000Z',
+      amountCents: '120000',
+      description: 'Contract fee for the year from the 1st',
+    });
+  });
+});
+
+describe('overage rate and billing mode', () => {
+  it('uses the flat fee divided by the cap when the terms do not name a rate', () => {
+    const charges = contractCharges(terms(), extras, contractAnchor(NOW), NOW);
+    expect(charges.overageCentsPerTbMonth).toBe('12000');
+    expect(charges.billingMode).toBe(5);
+  });
+
+  it('uses the rate the terms name', () => {
+    const charges = contractCharges(
+      terms({ overageCentsPerTbMonth: '5000' }),
+      extras,
+      contractAnchor(NOW),
+      NOW,
+    );
+    expect(charges.overageCentsPerTbMonth).toBe('5000');
+  });
+
+  it('prices mode 6 overage at zero and keeps the metered item in the plan', () => {
+    const charges = contractCharges(
+      terms({ overageEnabled: false, overageCentsPerTbMonth: null }),
+      extras,
+      contractAnchor(NOW),
+      NOW,
+    );
+    expect(charges).toMatchObject({ billingMode: 6, overageCentsPerTbMonth: '0' });
+  });
+
+  it('changes the preview hash when the overage rate changes', () => {
+    const anchor = contractAnchor(NOW);
+    const first = hashContractPreview(contractCharges(terms(), extras, anchor, NOW));
+    const second = hashContractPreview(
+      contractCharges(terms({ overageCentsPerTbMonth: '5000' }), extras, anchor, NOW),
+    );
+    expect(first).not.toBe(second);
+  });
+});
+
+describe('parseConversionRequest', () => {
+  const request = {
+    orgId: 'any-org',
+    mode: 'create',
+    requester: { id: 'requester-1' },
+    terms: terms(),
+    billingEmail: null,
+    taxId: null,
+    capTb: '10',
+    feeKind: 'flat',
+    feeTiming: 'advance',
+  };
+
+  it('refuses arrears billing', () => {
+    expect(() => parseConversionRequest({ ...request, feeTiming: 'arrears' }, NOW)).toThrow(
+      expect.objectContaining({ code: 'arrears_not_supported' }),
+    );
+  });
+
+  it('refuses a future service start', () => {
+    expect(() =>
+      parseConversionRequest(
+        {
+          ...request,
+          terms: terms({ contractStartDate: '2027-01-02', contractEndDate: '2028-01-02' }),
+        },
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'future_service_start' }));
+  });
+
+  it('allows an adopted future start when proration is explicitly none', () => {
+    const parsed = parseConversionRequest(
+      {
+        ...request,
+        mode: 'adopt',
+        terms: terms({
+          stripeSubscriptionId: 'sub_handbuilt',
+          proration: 'none',
+          contractStartDate: '2027-01-01',
+          contractEndDate: '2028-01-01',
+        }),
+      },
+      NOW,
+    );
+    expect(parsed.mode).toBe('adopt');
+  });
+
+  it('refuses an emailed invoice with no billing email and accepts a card without one', () => {
+    expect(() =>
+      parseConversionRequest(
+        {
+          ...request,
+          billingEmail: null,
+          terms: terms({ collectionMethod: 'send_invoice', daysUntilDue: 30 }),
+        },
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'billing_email_required' }));
+    expect(
+      parseConversionRequest({ ...request, billingEmail: null }, NOW).extras.billingEmail,
+    ).toBeNull();
+  });
+
+  it('refuses a missing collection method', () => {
+    const without = terms();
+    delete (without as { collectionMethod?: string }).collectionMethod;
+    expect(() => parseConversionRequest({ ...request, terms: without }, NOW)).toThrow(
+      expect.objectContaining({ code: 'collection_method_required' }),
+    );
+  });
+
+  it('refuses quarterly and one-time cadences', () => {
+    expect(() =>
+      parseConversionRequest(
+        { ...request, terms: { ...terms(), billingCadence: 'quarterly' } },
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'cadence_not_supported' }));
+  });
+
+  it('sets cancel_at only from a stop date inside the term', () => {
+    const parsed = parseConversionRequest(
+      {
+        ...request,
+        terms: terms({ autoRenew: false, stopDate: '2027-06-01' }),
+      },
+      NOW,
+    );
+    const charges = contractCharges(parsed.terms, parsed.extras, contractAnchor(NOW), NOW);
+    expect(charges.cancelAt).toBe('2027-06-01T15:00:00.000Z');
+  });
+});

@@ -1,0 +1,230 @@
+// Preview stores the plan and writes nothing to the billing row, tenants, or Stripe.
+//
+// A second preview while this one is still only previewed refreshes the same
+// conversion id. The hash changes when any material field changes, including
+// the charges and the Stripe snapshot, not only the fourteen dashboard terms.
+
+import { BillingMode } from '@filone/shared';
+
+import {
+  contractAnchor,
+  contractCharges,
+  feeLookupKey,
+  hashContractPreview,
+  overageLookupKey,
+} from './contract-conversion-charges.ts';
+import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { loadOrg, type LoadedOrg } from './contract-conversion-load.ts';
+import {
+  closeOutFor,
+  customerChangesFor,
+  type PreviewMaterial,
+} from './contract-conversion-material.ts';
+import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
+import { findContractReplacementRefusal } from './contract-conversion-replace.ts';
+import { adoptionMismatch } from './contract-conversion-steps.ts';
+import {
+  PREVIEW_TTL_MS,
+  parseConversionRequest,
+  refuseConversion,
+  type ParsedConversionRequest,
+} from './contract-conversion-terms.ts';
+
+export interface PreviewSuccess {
+  ok: true;
+  action: 'preview';
+  backendConversionId: string;
+  backendPreviewHash: string;
+  backendPreviewExpiresAt: string;
+  heldForCard: boolean;
+  cardSetupUrl: null;
+  billingMode: number;
+  mode: 'create' | 'adopt';
+  anchorAt: string;
+  signingDate: string;
+  stubDays: number;
+  daysInMonth: number;
+  stubFeeCents: string;
+  stubIncludedTb: string;
+  periodFeeCents: string;
+  overageCentsPerTbMonth: string;
+  cancelAt: string | null;
+  firstInvoice: PreviewMaterial['charges']['firstInvoice'];
+  nextAutomatic: PreviewMaterial['charges']['nextAutomatic'];
+  prices: { feeLookupKey: string; overageLookupKey: string; action: 'reuse_or_create' };
+  closeOut: PreviewMaterial['closeOut'];
+  openInvoices: PreviewMaterial['snapshot']['openInvoices'];
+  customerChanges: PreviewMaterial['customerChanges'];
+  cardOnFile: boolean;
+}
+
+export async function previewContractConversion(
+  input: Parameters<typeof parseConversionRequest>[0],
+  deps: ContractConversionDeps,
+): Promise<PreviewSuccess> {
+  const parsed = parseConversionRequest(input, deps.now);
+  const loaded = await loadOrg(parsed.orgId, deps);
+  assertConvertible(parsed, loaded);
+  await assertAdoptShape(parsed, deps);
+  const material = buildMaterial(parsed, loaded, deps.now);
+  const record = await storePreview(parsed, material, hashContractPreview(material), deps);
+  return previewView(record);
+}
+
+function assertConvertible(parsed: ParsedConversionRequest, loaded: LoadedOrg): void {
+  if (parsed.mode === 'create' && loaded.snapshot.billingMode === BillingMode.Contract) {
+    refuseConversion(
+      'already_contract',
+      'Create mode does not change a contract row. Adopt the hand-built subscription.',
+    );
+  }
+  if (parsed.mode !== 'adopt' || !parsed.terms.stripeSubscriptionId) return;
+  const seen = loaded.snapshot.seenSubscriptionId;
+  const message = findContractReplacementRefusal(
+    {
+      ...(loaded.snapshot.billingMode !== null ? { billingMode: loaded.snapshot.billingMode } : {}),
+      ...(seen !== null ? { seenSubscriptionId: seen } : {}),
+      subscriptionId: parsed.terms.stripeSubscriptionId,
+    },
+    seen ?? undefined,
+  );
+  if (message) refuseConversion('stored_subscription_unusable', message);
+}
+
+async function assertAdoptShape(
+  parsed: ParsedConversionRequest,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const subscriptionId = parsed.terms.stripeSubscriptionId;
+  if (parsed.mode !== 'adopt' || !subscriptionId) return;
+  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  const cancelAt = parsed.terms.stopDate === null ? null : `${parsed.terms.stopDate}T15:00:00.000Z`;
+  const mismatch = adoptionMismatch(subscription, parsed.terms, cancelAt, deps.now);
+  if (mismatch) {
+    refuseConversion(
+      'adopt_shape_mismatch',
+      `The hand-built subscription does not match the terms (${mismatch}).`,
+    );
+  }
+  const items = await deps.stripe.subscriptionItems.list({
+    subscription: subscriptionId,
+    limit: 100,
+  });
+  const licensed = items.data.filter((item) => item.price?.recurring?.usage_type === 'licensed');
+  if (licensed.length !== 1) {
+    refuseConversion(
+      'adopt_shape_mismatch',
+      'The hand-built subscription needs one licensed item.',
+    );
+  }
+}
+
+function buildMaterial(
+  parsed: ParsedConversionRequest,
+  loaded: LoadedOrg,
+  now: Date,
+): PreviewMaterial {
+  const anchor = contractAnchor(now);
+  const charges = contractCharges(parsed.terms, parsed.extras, anchor, now);
+  const cardOnFile = loaded.snapshot.defaultPaymentMethodId !== null;
+  const held = parsed.terms.collectionMethod === 'charge_automatically' && !cardOnFile;
+  return {
+    orgId: parsed.orgId,
+    mode: parsed.mode,
+    terms: parsed.terms,
+    extras: parsed.extras,
+    anchorAt: anchor.anchorAt,
+    signingDate: anchor.signingDate,
+    stubDays: anchor.stubDays,
+    daysInMonth: anchor.daysInMonth,
+    charges,
+    snapshot: loaded.snapshot,
+    customerChanges: customerChangesFor({
+      billingEmail: parsed.extras.billingEmail,
+      customerEmail: loaded.snapshot.customerEmail,
+      automaticTaxEnabled: loaded.snapshot.automaticTaxEnabled,
+      taxId: parsed.extras.taxId,
+    }),
+    card: {
+      onFile: cardOnFile,
+      defaultPaymentMethodId: loaded.snapshot.defaultPaymentMethodId,
+      held,
+      setupUrl: null,
+    },
+    closeOut: closeOutFor({
+      mode: parsed.mode,
+      targetSubscriptionId: parsed.terms.stripeSubscriptionId,
+      seenSubscriptionId: loaded.snapshot.seenSubscriptionId,
+      stripeStatus: loaded.snapshot.stripeStatus,
+      cardOnFile,
+    }),
+    prices: {
+      feeLookupKey: feeLookupKey(parsed.terms),
+      overageLookupKey: overageLookupKey(
+        parsed.terms,
+        parsed.extras.capTb,
+        charges.overageCentsPerTbMonth,
+      ),
+    },
+  };
+}
+
+async function storePreview(
+  parsed: ParsedConversionRequest,
+  material: PreviewMaterial,
+  hash: string,
+  deps: ContractConversionDeps,
+): Promise<ConversionRecord> {
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
+  const open = await store.openFor(parsed.orgId);
+  if (open && open.state !== 'previewed') {
+    refuseConversion('conversion_in_progress', 'This org already has an open conversion.');
+  }
+  const record: ConversionRecord = {
+    orgId: parsed.orgId,
+    conversionId: open?.conversionId ?? deps.newId(),
+    state: 'previewed',
+    attempt: 0,
+    previewHash: hash,
+    previewExpiresAt: new Date(deps.now.getTime() + PREVIEW_TTL_MS).toISOString(),
+    material,
+    requesterId: parsed.requester.id,
+    completedSteps: [],
+    anythingWritten: false,
+    safeToClose: true,
+    outcomeUncertain: false,
+  };
+  await store.putPreview(record);
+  return record;
+}
+
+export function previewView(record: ConversionRecord): PreviewSuccess {
+  const material = record.material;
+  return {
+    ok: true,
+    action: 'preview',
+    backendConversionId: record.conversionId,
+    backendPreviewHash: record.previewHash,
+    backendPreviewExpiresAt: record.previewExpiresAt,
+    heldForCard: material.card.held,
+    cardSetupUrl: null,
+    billingMode: material.charges.billingMode,
+    mode: material.mode,
+    anchorAt: material.anchorAt,
+    signingDate: material.signingDate,
+    stubDays: material.stubDays,
+    daysInMonth: material.daysInMonth,
+    stubFeeCents: material.charges.stubFeeCents,
+    stubIncludedTb: material.charges.stubIncludedTb,
+    periodFeeCents: material.charges.periodFeeCents,
+    overageCentsPerTbMonth: material.charges.overageCentsPerTbMonth,
+    cancelAt: material.charges.cancelAt,
+    firstInvoice: material.charges.firstInvoice,
+    nextAutomatic: material.charges.nextAutomatic,
+    prices: { ...material.prices, action: 'reuse_or_create' },
+    closeOut: material.closeOut,
+    openInvoices: material.snapshot.openInvoices,
+    customerChanges: material.customerChanges,
+    cardOnFile: material.card.onFile,
+  };
+}
