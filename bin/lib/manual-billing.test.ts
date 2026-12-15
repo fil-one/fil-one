@@ -2,6 +2,8 @@ import {
   ConditionalCheckFailedException,
   DynamoDBClient,
   GetItemCommand,
+  TransactionCanceledException,
+  TransactWriteItemsCommand,
   UpdateItemCommand,
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
@@ -12,6 +14,8 @@ import type { ContractSubscriptionDeps } from '@filone/backend/src/lib/contract-
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import {
+  describeOpenInvoices,
+  formatInvoiceAmount,
   manualBillingExecuteFailure,
   planManualBilling,
   resolveStageMeterEventName,
@@ -359,7 +363,9 @@ function contractDeps(): {
       subscriptions: { retrieve: retrieveSubscription },
       customers: { retrieve: vi.fn(async () => ({ id: CONTRACT_CUSTOMER }) as Stripe.Customer) },
       billing: {
-        meters: { retrieve: vi.fn(async () => ({ event_name: CONTRACT_METER })) },
+        meters: {
+          retrieve: vi.fn(async () => ({ event_name: CONTRACT_METER, status: 'active' })),
+        },
       },
       subscriptionItems: {
         list: vi.fn(async () => ({
@@ -401,6 +407,7 @@ describe('runContractConversion', () => {
       return contractRow(subscriptionId ?? 'sub_trial');
     });
     contractDdb.on(UpdateItemCommand).resolves({});
+    contractDdb.on(TransactWriteItemsCommand).resolves({});
   });
 
   const base = {
@@ -440,6 +447,7 @@ describe('runContractConversion', () => {
       { pk: { S: `ORG#${CONTRACT_ORG}` }, sk: { S: 'PROFILE' } },
     ]);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
     expect(unlockTenants).not.toHaveBeenCalled();
   });
 
@@ -461,11 +469,12 @@ describe('runContractConversion', () => {
     });
     expect(retrieveSubscription).not.toHaveBeenCalled();
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('writes the subscription both checks agreed on, then unlocks, when executed', async () => {
     const order: string[] = [];
-    contractDdb.on(UpdateItemCommand).callsFake(() => {
+    contractDdb.on(TransactWriteItemsCommand).callsFake(() => {
       order.push('write');
       return {};
     });
@@ -484,7 +493,13 @@ describe('runContractConversion', () => {
     expect(result).toMatchObject({ ok: true, executed: true, openInvoices: [] });
     expect(retrieveSubscription).toHaveBeenCalledTimes(2);
     expect(order).toStrictEqual(['write', 'unlock']);
-    expect(contractDdb.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+    const items =
+      contractDdb.commandCalls(TransactWriteItemsCommand)[0]?.args[0].input.TransactItems;
+    expect(items?.[0]?.ConditionCheck).toMatchObject({
+      Key: { pk: { S: `ORG#${CONTRACT_ORG}` }, sk: { S: 'PROFILE' } },
+      ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(deleting)',
+    });
+    expect(items?.[1]?.Update).toMatchObject({
       UpdateExpression: expect.stringContaining(
         'billingMode = :billingMode, subscriptionId = :subscriptionId',
       ),
@@ -495,6 +510,7 @@ describe('runContractConversion', () => {
         ':stripeCustomerId': { S: CONTRACT_CUSTOMER },
       },
     });
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 
   it('does not write when the billing row subscription changes between the two checks', async () => {
@@ -512,10 +528,11 @@ describe('runContractConversion', () => {
     expect(result).toStrictEqual({
       ok: false,
       written: false,
-      refusal: 'The subscription changed between the two checks.',
+      refusal: 'The subscription or the billing row changed between the check and the write.',
     });
     expect(retrieveSubscription).toHaveBeenCalledTimes(2);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
     expect(unlockTenants).not.toHaveBeenCalled();
   });
 
@@ -535,9 +552,10 @@ describe('runContractConversion', () => {
     expect(result).toStrictEqual({
       ok: false,
       written: false,
-      refusal: 'The subscription changed between the two checks.',
+      refusal: 'The subscription or the billing row changed between the check and the write.',
     });
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('writes when only the open invoices change between the two checks', async () => {
@@ -565,7 +583,8 @@ describe('runContractConversion', () => {
     });
 
     expect(result).toMatchObject({ ok: true, executed: true, openInvoices: [] });
-    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(1);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 
   it('does not write when the second check finds the subscription has ended', async () => {
@@ -589,6 +608,7 @@ describe('runContractConversion', () => {
     });
     expect(retrieveSubscription).toHaveBeenCalledTimes(2);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
     expect(unlockTenants).not.toHaveBeenCalled();
   });
 
@@ -607,11 +627,12 @@ describe('runContractConversion', () => {
     expect(result).toMatchObject({
       ok: false,
       written: false,
-      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
+      refusal: 'Pass the contract subscription id (sub_ followed by letters and digits).',
     });
     expect(retrieveSubscription).not.toHaveBeenCalled();
     expect(contractDdb.commandCalls(GetItemCommand)).toHaveLength(0);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('does not call Stripe when the meter event name is missing', async () => {
@@ -632,6 +653,7 @@ describe('runContractConversion', () => {
     });
     expect(retrieveSubscription).not.toHaveBeenCalled();
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it('returns the ownership refusal and does not write when the subscription belongs to someone else', async () => {
@@ -654,12 +676,17 @@ describe('runContractConversion', () => {
       refusal: 'The subscription belongs to a different Stripe customer.',
     });
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
-  it('does not unlock when the conditional write loses a race', async () => {
-    contractDdb
-      .on(UpdateItemCommand)
-      .rejects(new ConditionalCheckFailedException({ message: 'changed', $metadata: {} }));
+  it('does not unlock when deletion starts after the checks', async () => {
+    contractDdb.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      }),
+    );
     const { deps } = contractDeps();
     const unlockTenants = vi.fn(async () => undefined);
 
@@ -673,7 +700,34 @@ describe('runContractConversion', () => {
     expect(result).toStrictEqual({
       ok: false,
       written: false,
-      refusal: 'the row changed since it was read, or account teardown has scrubbed it.',
+      refusal: 'The org is deleted or being deleted.',
+    });
+    expect(unlockTenants).not.toHaveBeenCalled();
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('does not unlock when the conditional write loses a race', async () => {
+    contractDdb.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+    const { deps } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal: 'The billing row changed during the write.',
     });
     expect(unlockTenants).not.toHaveBeenCalled();
   });
@@ -695,7 +749,8 @@ describe('runContractConversion', () => {
       written: true,
       failure: { message: 'tenant unlock failed' },
     });
-    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(1);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+    expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 });
 
@@ -727,5 +782,42 @@ describe('resolveStageMeterEventName', () => {
       ok: false,
       refusal: 'The stage usage worker has no STRIPE_METER_EVENT_NAME.',
     });
+  });
+});
+
+describe('formatInvoiceAmount', () => {
+  it('prints US dollars in major units with the currency code', () => {
+    expect(formatInvoiceAmount(2500, 'usd')).toBe('$25.00 USD');
+  });
+
+  it('prints a zero-decimal currency without a fractional part', () => {
+    expect(formatInvoiceAmount(2500, 'jpy')).toBe('¥2500 JPY');
+  });
+
+  it('prints a three-decimal currency', () => {
+    expect(formatInvoiceAmount(1234, 'bhd')).toBe('1.234 BHD');
+  });
+
+  it('describes invoices in major units and leaves drafts marked', () => {
+    expect(
+      describeOpenInvoices([
+        {
+          id: 'in_open',
+          amount: 2500,
+          currency: 'usd',
+          status: 'open',
+          dueDate: '2025-12-01T00:00:00.000Z',
+        },
+        { id: 'in_draft', amount: 0, currency: 'usd', status: 'draft' },
+      ]),
+    ).toStrictEqual([
+      '  invoices on this subscription (left as they are):',
+      '    in_open: $25.00 USD, due 2025-12-01T00:00:00.000Z',
+      '    in_draft: $0.00 USD, draft',
+    ]);
+  });
+
+  it('says when the subscription has no invoices', () => {
+    expect(describeOpenInvoices([])).toStrictEqual(['  invoices on this subscription: none']);
   });
 });

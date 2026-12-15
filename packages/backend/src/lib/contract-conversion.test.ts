@@ -1,5 +1,11 @@
-import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { GetItemCommand, PutItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, TransactionCanceledException } from '@aws-sdk/client-dynamodb';
+import {
+  GetItemCommand,
+  PutItemCommand,
+  TransactWriteItemsCommand,
+  UpdateItemCommand,
+} from '@aws-sdk/client-dynamodb';
+import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -7,12 +13,18 @@ import type Stripe from 'stripe';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  buildContractBillingRowUpdate,
+  commitContractBillingRow,
+} from './contract-conversion-commit.ts';
+import {
   ContractSubscriptionRefusal,
+  contractCommitRefusalMessage,
   contractSubscriptionRefusalMessage,
   verifyContractSubscription,
-  writeContractBillingRow,
   type ContractSubscriptionDeps,
 } from './contract-conversion.ts';
+import * as contractConversion from './contract-conversion.ts';
+import * as contractConversionCommit from './contract-conversion-commit.ts';
 
 const ORG_ID = 'any-org';
 const CUSTOMER_ID = 'cus_any';
@@ -85,7 +97,7 @@ interface StripeDoubles {
 function stripeDoubles(): StripeDoubles {
   const retrieveSubscription = vi.fn(async () => subscription());
   const retrieveCustomer = vi.fn(async () => aliveCustomer());
-  const retrieveMeter = vi.fn(async () => ({ event_name: METER_EVENT }));
+  const retrieveMeter = vi.fn(async () => ({ event_name: METER_EVENT, status: 'active' }));
   const listSubscriptionItems = vi.fn(async () => ({
     data: [licensedPrice(), meteredPrice(METER_ID)],
     has_more: false,
@@ -115,18 +127,15 @@ function stripeDoubles(): StripeDoubles {
 
 function putRow(
   fields: Record<string, unknown> | undefined,
-  profile: { deleting?: boolean; missing?: boolean } = {},
+  profile: { deleting?: boolean; missing?: boolean; rawDeleting?: AttributeValue } = {},
 ): void {
   ddbMock.on(GetItemCommand).callsFake((input) => {
     if (input.Key?.sk?.S === 'PROFILE') {
       if (profile.missing) return {};
-      return {
-        Item: marshall({
-          pk: `ORG#${ORG_ID}`,
-          sk: 'PROFILE',
-          ...(profile.deleting ? { deleting: true } : {}),
-        }),
-      };
+      const item = marshall({ pk: `ORG#${ORG_ID}`, sk: 'PROFILE' });
+      if (profile.rawDeleting) item.deleting = profile.rawDeleting;
+      else if (profile.deleting) item.deleting = { BOOL: true };
+      return { Item: item };
     }
     if (!fields) return {};
     return {
@@ -181,6 +190,7 @@ describe('verifyContractSubscription', () => {
       orgId: ORG_ID,
       subscriptionId: SUBSCRIPTION_ID,
       stripeCustomerId: CUSTOMER_ID,
+      storedStripeCustomerId: CUSTOMER_ID,
       stripeStatus: 'active',
       openInvoices: [],
       subscriptionStatus: SubscriptionStatus.Trialing,
@@ -203,11 +213,12 @@ describe('verifyContractSubscription', () => {
     expect(doubles.retrieveMeter).toHaveBeenCalledWith(METER_ID);
     expect(doubles.listInvoices).toHaveBeenCalledTimes(1);
     expect(doubles.listInvoices).toHaveBeenCalledWith({
-      customer: CUSTOMER_ID,
+      subscription: SUBSCRIPTION_ID,
       status: 'open',
       limit: 100,
     });
     expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
     expect(ddbMock.commandCalls(PutItemCommand)).toHaveLength(0);
   });
 
@@ -296,8 +307,8 @@ describe('verifyContractSubscription', () => {
     await expect(result).resolves.toMatchObject({
       ok: true,
       openInvoices: [
-        { id: 'in_open', amount: 2500, currency: 'usd', dueDate: DUE_AT },
-        { id: 'in_later', amount: 100, currency: 'eur' },
+        { id: 'in_open', amount: 2500, currency: 'usd', dueDate: DUE_AT, status: 'open' },
+        { id: 'in_later', amount: 100, currency: 'eur', status: 'open' },
       ],
     });
     expect(doubles.listSubscriptionItems).toHaveBeenNthCalledWith(2, {
@@ -306,12 +317,36 @@ describe('verifyContractSubscription', () => {
       starting_after: 'si_base',
     });
     expect(doubles.listInvoices).toHaveBeenNthCalledWith(2, {
-      customer: CUSTOMER_ID,
+      subscription: SUBSCRIPTION_ID,
       status: 'open',
       limit: 100,
       starting_after: 'in_paid',
     });
     expect(doubles.listInvoices.mock.calls).toHaveLength(2);
+  });
+
+  it('returns org_deleting when the profile deleting attribute is not a boolean', async () => {
+    putRow(ownedRow, { rawDeleting: { S: 'true' } });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(GetItemCommand)[1]?.args[0].input.Key).toStrictEqual(PROFILE_KEY);
+  });
+
+  it('returns org_deleting when the billing row has a blank deletedAt', async () => {
+    putRow({ ...ownedRow, deletedAt: '' });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
   });
 
   it('returns org_deleting when the org profile is marked deleting, before it reads Stripe', async () => {
@@ -394,6 +429,19 @@ describe('verifyContractSubscription', () => {
     expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
   });
 
+  it.each(['', '   ', '\t'])(
+    'returns supplied_customer_blank when the supplied customer id is %j',
+    async (stripeCustomerId) => {
+      const { doubles, result } = check({ stripeCustomerId });
+
+      await expect(result).resolves.toStrictEqual({
+        ok: false,
+        reason: ContractSubscriptionRefusal.SuppliedCustomerBlank,
+      });
+      expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    },
+  );
+
   it('returns supplied_customer_differs when the supplied customer id is not the row’s', async () => {
     const { doubles, result } = check({ stripeCustomerId: OTHER_CUSTOMER_ID });
 
@@ -417,15 +465,18 @@ describe('verifyContractSubscription', () => {
     expect(doubles.retrieveCustomer).not.toHaveBeenCalled();
   });
 
-  it('returns subscription_missing when the subscription id is blank', async () => {
-    const { doubles, result } = check({ subscriptionId: '   ' });
+  it.each(['   ', 'not-a-subscription', 'sub_', 'sub_has-dash'])(
+    'returns invalid_subscription_id when the subscription id is %j',
+    async (subscriptionId) => {
+      const { doubles, result } = check({ subscriptionId });
 
-    await expect(result).resolves.toStrictEqual({
-      ok: false,
-      reason: ContractSubscriptionRefusal.SubscriptionMissing,
-    });
-    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
-  });
+      await expect(result).resolves.toStrictEqual({
+        ok: false,
+        reason: ContractSubscriptionRefusal.InvalidSubscriptionId,
+      });
+      expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['a customer id', 'cus_other' as const],
@@ -501,6 +552,19 @@ describe('verifyContractSubscription', () => {
     },
   );
 
+  it('returns subscription_not_convertible when Stripe reports a status that is not in the allow list', async () => {
+    const doubles = stripeDoubles();
+    doubles.retrieveSubscription.mockResolvedValue(subscription({ status: 'future_status' }));
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.SubscriptionNotConvertible,
+    });
+    expect(doubles.listInvoices).not.toHaveBeenCalled();
+  });
+
   it('returns metered_item_missing when the listed items have no metered item', async () => {
     const doubles = stripeDoubles();
     doubles.listSubscriptionItems.mockResolvedValue({
@@ -566,6 +630,19 @@ describe('verifyContractSubscription', () => {
     });
   });
 
+  it('returns meter_deactivated when the meter is not active', async () => {
+    const doubles = stripeDoubles();
+    doubles.retrieveMeter.mockResolvedValue({ event_name: METER_EVENT, status: 'inactive' });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.MeterDeactivated,
+    });
+    expect(doubles.listInvoices).not.toHaveBeenCalled();
+  });
+
   it('returns meter_mismatch when the meter event is not the one the caller reports', async () => {
     const doubles = stripeDoubles();
     doubles.retrieveMeter.mockResolvedValue({ event_name: 'other-meter' });
@@ -605,6 +682,77 @@ describe('verifyContractSubscription', () => {
   });
 
   it.each([
+    ['an empty page that still says there is more', { data: [], has_more: true }],
+    ['a page whose last item has no id', { data: [meteredPrice(METER_ID, '')], has_more: true }],
+    ['the same item cursor again', { data: [meteredPrice(METER_ID, 'si_same')], has_more: true }],
+  ])('returns stripe_page_incomplete when Stripe returns %s', async (_case, page) => {
+    const doubles = stripeDoubles();
+    doubles.listSubscriptionItems.mockResolvedValue(page);
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.StripePageIncomplete,
+    });
+    expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+  });
+
+  it('lists draft invoices on an unpaid subscription and no drafts on an active one', async () => {
+    const unpaid = stripeDoubles();
+    unpaid.retrieveSubscription.mockResolvedValue(subscription({ status: 'unpaid' }));
+    unpaid.listInvoices.mockImplementation(async (params: { status: string }) => {
+      if (params.status === 'draft') {
+        return {
+          data: [
+            {
+              id: 'in_draft',
+              amount_remaining: 500,
+              currency: 'usd',
+              due_date: null,
+              status: 'draft',
+            },
+          ],
+          has_more: false,
+        };
+      }
+      return {
+        data: [
+          {
+            id: 'in_open',
+            amount_remaining: 2500,
+            currency: 'usd',
+            due_date: null,
+            status: 'open',
+          },
+        ],
+        has_more: false,
+      };
+    });
+
+    const { result } = check({ doubles: unpaid });
+
+    await expect(result).resolves.toMatchObject({
+      ok: true,
+      stripeStatus: 'unpaid',
+      openInvoices: [
+        { id: 'in_open', amount: 2500, currency: 'usd', status: 'open' },
+        { id: 'in_draft', amount: 500, currency: 'usd', status: 'draft' },
+      ],
+    });
+    expect(unpaid.listInvoices).toHaveBeenNthCalledWith(1, {
+      subscription: SUBSCRIPTION_ID,
+      status: 'open',
+      limit: 100,
+    });
+    expect(unpaid.listInvoices).toHaveBeenNthCalledWith(2, {
+      subscription: SUBSCRIPTION_ID,
+      status: 'draft',
+      limit: 100,
+    });
+  });
+
+  it.each([
     [ContractSubscriptionRefusal.MissingBillingRow, 'The org has no billing row.'],
     [ContractSubscriptionRefusal.OrgDeleting, 'The org is deleted or being deleted.'],
     [
@@ -612,8 +760,16 @@ describe('verifyContractSubscription', () => {
       'The billing row has no Stripe customer. A missing customer is not a match.',
     ],
     [
+      ContractSubscriptionRefusal.SuppliedCustomerBlank,
+      'The Stripe customer id is blank. Leave it out, or pass the customer id on the billing row.',
+    ],
+    [
       ContractSubscriptionRefusal.SuppliedCustomerDiffers,
       'The Stripe customer does not match the billing row.',
+    ],
+    [
+      ContractSubscriptionRefusal.InvalidSubscriptionId,
+      'Pass the contract subscription id (sub_ followed by letters and digits).',
     ],
     [ContractSubscriptionRefusal.SubscriptionMissing, 'Stripe has no subscription with that id.'],
     [
@@ -628,7 +784,7 @@ describe('verifyContractSubscription', () => {
     [ContractSubscriptionRefusal.SubscriptionEnded, 'The subscription has ended.'],
     [
       ContractSubscriptionRefusal.SubscriptionNotConvertible,
-      'The subscription is incomplete, incomplete_expired, or paused, so it cannot be converted.',
+      'Only a trialing, active, past_due, or unpaid subscription can be converted.',
     ],
     [ContractSubscriptionRefusal.MeteredItemMissing, 'The subscription has no metered item.'],
     [
@@ -639,43 +795,48 @@ describe('verifyContractSubscription', () => {
       ContractSubscriptionRefusal.MeterMissing,
       'The metered item has no meter the usage worker reports to.',
     ],
+    [
+      ContractSubscriptionRefusal.MeterDeactivated,
+      'The meter on this subscription is deactivated, so usage cannot be reported to it.',
+    ],
     [ContractSubscriptionRefusal.MeterMismatch, 'The metered item is not on the configured meter.'],
+    [
+      ContractSubscriptionRefusal.StripePageIncomplete,
+      'Stripe returned a page that cannot be continued, so the check stopped instead of treating it as the full list.',
+    ],
   ] as const)('describes %s as %s', (reason, message) => {
     expect(contractSubscriptionRefusalMessage(reason)).toBe(message);
   });
+
+  it('describes a changed subscription and a lost write', () => {
+    expect(contractCommitRefusalMessage(ContractSubscriptionRefusal.OrgDeleting)).toBe(
+      'The org is deleted or being deleted.',
+    );
+    expect(contractCommitRefusalMessage('subscription_changed')).toBe(
+      'The subscription or the billing row changed between the check and the write.',
+    );
+    expect(contractCommitRefusalMessage('concurrent_change')).toBe(
+      'The billing row changed during the write.',
+    );
+  });
 });
 
-describe('writeContractBillingRow', () => {
+const CHECK_INPUT = {
+  orgId: ORG_ID,
+  subscriptionId: SUBSCRIPTION_ID,
+  meterEventName: METER_EVENT,
+};
+
+describe('buildContractBillingRowUpdate', () => {
   const verified = {
-    ok: true as const,
-    orgId: ORG_ID,
     subscriptionId: SUBSCRIPTION_ID,
-    stripeCustomerId: CUSTOMER_ID,
-    stripeStatus: 'active',
-    openInvoices: [],
+    storedStripeCustomerId: CUSTOMER_ID,
     subscriptionStatus: SubscriptionStatus.Manual,
     seenSubscriptionId: SEEN_SUBSCRIPTION_ID,
   };
 
-  beforeEach(() => {
-    ddbMock.reset();
-    ddbMock.on(UpdateItemCommand).resolves({});
-  });
-
-  it('sets the contract mark and the verified subscription id on a manual row in one write', async () => {
-    await expect(
-      writeContractBillingRow(verified, {
-        dynamo: new DynamoDBClient({}),
-        billingTableName: TABLE,
-        now: NOW,
-      }),
-    ).resolves.toStrictEqual({ ok: true });
-
-    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(0);
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(1);
-    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toStrictEqual({
-      TableName: TABLE,
-      Key: KEY,
+  it('sets the contract mark and the verified subscription id on a manual row', () => {
+    expect(buildContractBillingRowUpdate(verified, NOW)).toStrictEqual({
       UpdateExpression:
         'SET billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
       ConditionExpression:
@@ -684,20 +845,20 @@ describe('writeContractBillingRow', () => {
         ':billingMode': { S: BillingMode.Contract },
         ':subscriptionId': { S: SUBSCRIPTION_ID },
         ':now': { S: NOW.toISOString() },
-        ':from': { S: SubscriptionStatus.Manual },
         ':stripeCustomerId': { S: CUSTOMER_ID },
+        ':from': { S: SubscriptionStatus.Manual },
         ':seenSubscriptionId': { S: SEEN_SUBSCRIPTION_ID },
       },
     });
   });
 
-  it('sets manual status when the row is not manual yet', async () => {
-    await writeContractBillingRow(
-      { ...verified, subscriptionStatus: SubscriptionStatus.GracePeriod },
-      { dynamo: new DynamoDBClient({}), billingTableName: TABLE, now: NOW },
-    );
-
-    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+  it('sets manual status when the row is not manual yet', () => {
+    expect(
+      buildContractBillingRowUpdate(
+        { ...verified, subscriptionStatus: SubscriptionStatus.GracePeriod },
+        NOW,
+      ),
+    ).toMatchObject({
       UpdateExpression:
         'SET subscriptionStatus = :to, billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
       ConditionExpression:
@@ -709,99 +870,93 @@ describe('writeContractBillingRow', () => {
     });
   });
 
-  it('conditions on the subscription id still being absent when the row has none', async () => {
+  it('conditions on the subscription id still being absent when the row has none', () => {
     const { seenSubscriptionId: _seen, ...withoutSubscription } = verified;
+    const update = buildContractBillingRowUpdate(withoutSubscription, NOW);
 
-    await writeContractBillingRow(withoutSubscription, {
-      dynamo: new DynamoDBClient({}),
-      billingTableName: TABLE,
-      now: NOW,
-    });
-
-    const input = ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input;
-    expect(input?.ConditionExpression).toBe(
+    expect(update.ConditionExpression).toBe(
       'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND attribute_not_exists(subscriptionId) AND attribute_not_exists(billingMode)',
     );
-    expect(input?.ExpressionAttributeValues).not.toHaveProperty(':seenSubscriptionId');
+    expect(update.ExpressionAttributeValues).not.toHaveProperty(':seenSubscriptionId');
   });
 
-  it('conditions on the status still being absent when the row has none', async () => {
+  it('conditions on the status still being absent when the row has none', () => {
     const { subscriptionStatus: _status, ...withoutStatus } = verified;
 
-    await writeContractBillingRow(withoutStatus, {
-      dynamo: new DynamoDBClient({}),
-      billingTableName: TABLE,
-      now: NOW,
-    });
-
-    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+    expect(buildContractBillingRowUpdate(withoutStatus, NOW)).toMatchObject({
       UpdateExpression: expect.stringContaining('subscriptionStatus = :to'),
       ConditionExpression:
         'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND attribute_not_exists(subscriptionStatus) AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND attribute_not_exists(billingMode)',
     });
   });
 
-  it('conditions on the billing mode that was read', async () => {
-    await writeContractBillingRow(
-      { ...verified, billingMode: BillingMode.Contract },
-      { dynamo: new DynamoDBClient({}), billingTableName: TABLE, now: NOW },
-    );
-
-    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+  it('conditions on the billing mode that was read', () => {
+    expect(
+      buildContractBillingRowUpdate({ ...verified, billingMode: BillingMode.Contract }, NOW),
+    ).toMatchObject({
       ConditionExpression:
         'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND billingMode = :seenBillingMode',
       ExpressionAttributeValues: { ':seenBillingMode': { S: BillingMode.Contract } },
     });
   });
 
-  it('returns concurrent_change when the conditional write loses a race', async () => {
-    ddbMock
-      .on(UpdateItemCommand)
-      .rejects(new ConditionalCheckFailedException({ message: 'changed', $metadata: {} }));
+  it('conditions on a blank or padded stored value instead of treating it as absent', () => {
+    const update = buildContractBillingRowUpdate(
+      {
+        ...verified,
+        subscriptionStatus: 'manual ',
+        seenSubscriptionId: ' ',
+        billingMode: '',
+        storedStripeCustomerId: ` ${CUSTOMER_ID} `,
+      },
+      NOW,
+    );
 
-    await expect(
-      writeContractBillingRow(verified, {
-        dynamo: new DynamoDBClient({}),
-        billingTableName: TABLE,
-        now: NOW,
-      }),
-    ).resolves.toStrictEqual({ ok: false, reason: 'concurrent_change' });
-  });
-
-  it('rethrows a write that failed for another reason', async () => {
-    ddbMock.on(UpdateItemCommand).rejects(new Error('throttled'));
-
-    await expect(
-      writeContractBillingRow(verified, {
-        dynamo: new DynamoDBClient({}),
-        billingTableName: TABLE,
-        now: NOW,
-      }),
-    ).rejects.toThrow('throttled');
+    expect(update.ConditionExpression).toBe(
+      'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND subscriptionStatus = :from AND stripeCustomerId = :stripeCustomerId AND subscriptionId = :seenSubscriptionId AND billingMode = :seenBillingMode',
+    );
+    expect(update.ExpressionAttributeValues).toMatchObject({
+      ':from': { S: 'manual ' },
+      ':seenSubscriptionId': { S: ' ' },
+      ':seenBillingMode': { S: '' },
+      ':stripeCustomerId': { S: ` ${CUSTOMER_ID} ` },
+    });
+    expect(update.UpdateExpression).toContain('subscriptionStatus = :to');
   });
 });
 
-describe('verifyContractSubscription then writeContractBillingRow', () => {
-  beforeEach(() => ddbMock.reset());
-
-  it('writes the customer and subscription id from the check, not a later guess', async () => {
+describe('commitContractBillingRow', () => {
+  beforeEach(() => {
+    ddbMock.reset();
     putRow(ownedRow);
-    ddbMock.on(UpdateItemCommand).resolves({});
+    ddbMock.on(TransactWriteItemsCommand).resolves({});
+  });
+
+  it('does not export a writer that skips the ownership check', () => {
+    expect(contractConversion).not.toHaveProperty('writeContractBillingRow');
+    expect(contractConversionCommit).not.toHaveProperty('writeContractBillingRow');
+  });
+
+  it('writes the dry-run snapshot in one transaction with the profile fence', async () => {
     const doubles = stripeDoubles();
-    const verified = await verifyContractSubscription(
-      { orgId: ORG_ID, subscriptionId: SUBSCRIPTION_ID, meterEventName: METER_EVENT },
-      doubles.deps,
-    );
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
     if (!verified.ok) throw new Error(verified.reason);
 
-    await writeContractBillingRow(verified, {
-      dynamo: new DynamoDBClient({}),
-      billingTableName: TABLE,
-      now: NOW,
-    });
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toMatchObject({ ok: true, openInvoices: [] });
 
-    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(1);
-    expect(ddbMock.commandCalls(UpdateItemCommand)[0]?.args[0].input).toMatchObject({
+    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+    const items = ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0].input.TransactItems;
+    expect(items?.[0]?.ConditionCheck).toMatchObject({
+      TableName: USER_INFO,
+      Key: PROFILE_KEY,
+      ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(deleting)',
+    });
+    expect(items?.[1]?.Update).toMatchObject({
+      TableName: TABLE,
+      Key: KEY,
       ConditionExpression: expect.stringContaining('attribute_not_exists(billingMode)'),
       ExpressionAttributeValues: {
         ':subscriptionId': { S: SUBSCRIPTION_ID },
@@ -811,5 +966,115 @@ describe('verifyContractSubscription then writeContractBillingRow', () => {
         ':to': { S: SubscriptionStatus.Manual },
       },
     });
+  });
+
+  it('refuses the write when deletion starts after the check', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      }),
+    );
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toStrictEqual({ ok: false, reason: ContractSubscriptionRefusal.OrgDeleting });
+    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+  });
+
+  it('refuses when another operator already converted the row', async () => {
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+    putRow({
+      ...ownedRow,
+      subscriptionId: SUBSCRIPTION_ID,
+      billingMode: BillingMode.Contract,
+    });
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toStrictEqual({ ok: false, reason: 'subscription_changed' });
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+    expect(buildContractBillingRowUpdate(verified, NOW)).toMatchObject({
+      ConditionExpression: expect.stringContaining(
+        'subscriptionId = :seenSubscriptionId AND attribute_not_exists(billingMode)',
+      ),
+      ExpressionAttributeValues: { ':seenSubscriptionId': { S: SEEN_SUBSCRIPTION_ID } },
+    });
+  });
+
+  it('does not write a hand-built snapshot the re-check does not match', async () => {
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow({ ...verified, seenSubscriptionId: 'sub_made_up' }, CHECK_INPUT, {
+        ...doubles.deps,
+        now: NOW,
+      }),
+    ).resolves.toStrictEqual({ ok: false, reason: 'subscription_changed' });
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('conditions the write on padded and blank stored attributes', async () => {
+    putRow({
+      stripeCustomerId: ` ${CUSTOMER_ID} `,
+      subscriptionStatus: 'manual ',
+      subscriptionId: ` ${SEEN_SUBSCRIPTION_ID} `,
+      billingMode: '',
+    });
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toMatchObject({ ok: true });
+    expect(doubles.retrieveCustomer).toHaveBeenCalledWith(CUSTOMER_ID);
+    const update =
+      ddbMock.commandCalls(TransactWriteItemsCommand)[0]?.args[0].input.TransactItems?.[1]?.Update;
+    expect(update?.ExpressionAttributeValues).toMatchObject({
+      ':stripeCustomerId': { S: ` ${CUSTOMER_ID} ` },
+      ':from': { S: 'manual ' },
+      ':seenSubscriptionId': { S: ` ${SEEN_SUBSCRIPTION_ID} ` },
+      ':seenBillingMode': { S: '' },
+    });
+    expect(update?.ConditionExpression).not.toContain('attribute_not_exists(billingMode)');
+    expect(update?.ConditionExpression).not.toContain('attribute_not_exists(subscriptionStatus)');
+  });
+
+  it('returns concurrent_change when the billing row changes after the re-check', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects(
+      new TransactionCanceledException({
+        message: 'cancelled',
+        $metadata: {},
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      }),
+    );
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toStrictEqual({ ok: false, reason: 'concurrent_change' });
+  });
+
+  it('rethrows a transaction that failed for another reason', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects(new Error('throttled'));
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).rejects.toThrow('throttled');
   });
 });

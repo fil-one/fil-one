@@ -3,25 +3,23 @@
 //
 // The check reads the billing row, the org profile's deletion fence, and
 // Stripe, and writes nothing. A missing Stripe customer on the row is a
-// refusal, not a match. Open invoices are listed so a preview can show the
-// balance. This module has no call that voids, deletes, or marks an invoice
-// uncollectible. The write sets `billingMode` and `subscriptionId` together
-// and does not call Stripe. A caller that tags the subscription or the
-// customer `billing_mode=contract` does that only after the write succeeds.
-// Tagging first would leave Stripe calling the account a contract while the
-// row still names another subscription.
+// refusal, not a match. Invoices on the subscription are listed so a preview
+// can show the balance. This module has no call that voids, deletes, or
+// marks an invoice uncollectible. The only write is
+// `commitContractBillingRow` in `contract-conversion-commit.ts`: it re-checks,
+// then sends one transaction. The profile must not be deleting, and the
+// billing row must still match the check the caller accepted. That
+// transaction sets `billingMode` and `subscriptionId` together and does not
+// call Stripe. A caller that tags `billing_mode=contract` does that only
+// after the write succeeds. Tagging first would leave Stripe calling the
+// account a contract while the row still names another subscription.
 
-import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
 import type { AttributeValue } from '@aws-sdk/client-dynamodb';
 import { unmarshall } from '@aws-sdk/util-dynamodb';
-import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import type Stripe from 'stripe';
 
-import {
-  hasAmbiguousMeteredPrice,
-  meteredSubscriptionItem,
-  stripeCustomerIdOf,
-} from './contract-billing.ts';
+import { listMeteredSubscriptionItems, stripeCustomerIdOf } from './contract-billing.ts';
 
 /**
  * Why a subscription cannot be stored as this org's contract.
@@ -34,7 +32,9 @@ export const ContractSubscriptionRefusal = {
   MissingBillingRow: 'missing_billing_row',
   OrgDeleting: 'org_deleting',
   MissingStripeCustomer: 'missing_stripe_customer',
+  SuppliedCustomerBlank: 'supplied_customer_blank',
   SuppliedCustomerDiffers: 'supplied_customer_differs',
+  InvalidSubscriptionId: 'invalid_subscription_id',
   SubscriptionMissing: 'subscription_missing',
   WrongCustomer: 'wrong_customer',
   CustomerDeleted: 'customer_deleted',
@@ -44,14 +44,22 @@ export const ContractSubscriptionRefusal = {
   MeteredItemMissing: 'metered_item_missing',
   AmbiguousMeteredItem: 'ambiguous_metered_item',
   MeterMissing: 'meter_missing',
+  MeterDeactivated: 'meter_deactivated',
   MeterMismatch: 'meter_mismatch',
+  StripePageIncomplete: 'stripe_page_incomplete',
 } as const;
 export type ContractSubscriptionRefusal =
   (typeof ContractSubscriptionRefusal)[keyof typeof ContractSubscriptionRefusal];
 
-/** The conditional write lost. The row changed, or teardown scrubbed it. */
+/**
+ * The write did not land.
+ *
+ * `concurrent_change` is the billing-row condition. `subscription_changed` is
+ * the re-check disagreeing with the check the caller already showed.
+ */
 export const ContractRowWriteRefusal = {
   ConcurrentChange: 'concurrent_change',
+  SubscriptionChanged: 'subscription_changed',
 } as const;
 export type ContractRowWriteRefusal =
   (typeof ContractRowWriteRefusal)[keyof typeof ContractRowWriteRefusal];
@@ -61,8 +69,12 @@ const REFUSAL_MESSAGES: Record<ContractSubscriptionRefusal, string> = {
   [ContractSubscriptionRefusal.OrgDeleting]: 'The org is deleted or being deleted.',
   [ContractSubscriptionRefusal.MissingStripeCustomer]:
     'The billing row has no Stripe customer. A missing customer is not a match.',
+  [ContractSubscriptionRefusal.SuppliedCustomerBlank]:
+    'The Stripe customer id is blank. Leave it out, or pass the customer id on the billing row.',
   [ContractSubscriptionRefusal.SuppliedCustomerDiffers]:
     'The Stripe customer does not match the billing row.',
+  [ContractSubscriptionRefusal.InvalidSubscriptionId]:
+    'Pass the contract subscription id (sub_ followed by letters and digits).',
   [ContractSubscriptionRefusal.SubscriptionMissing]: 'Stripe has no subscription with that id.',
   [ContractSubscriptionRefusal.WrongCustomer]:
     'The subscription belongs to a different Stripe customer.',
@@ -71,20 +83,41 @@ const REFUSAL_MESSAGES: Record<ContractSubscriptionRefusal, string> = {
     "Stripe has no customer with the billing row's id.",
   [ContractSubscriptionRefusal.SubscriptionEnded]: 'The subscription has ended.',
   [ContractSubscriptionRefusal.SubscriptionNotConvertible]:
-    'The subscription is incomplete, incomplete_expired, or paused, so it cannot be converted.',
+    'Only a trialing, active, past_due, or unpaid subscription can be converted.',
   [ContractSubscriptionRefusal.MeteredItemMissing]: 'The subscription has no metered item.',
   [ContractSubscriptionRefusal.AmbiguousMeteredItem]:
     'The subscription has more than one metered item.',
   [ContractSubscriptionRefusal.MeterMissing]:
     'The metered item has no meter the usage worker reports to.',
+  [ContractSubscriptionRefusal.MeterDeactivated]:
+    'The meter on this subscription is deactivated, so usage cannot be reported to it.',
   [ContractSubscriptionRefusal.MeterMismatch]: 'The metered item is not on the configured meter.',
+  [ContractSubscriptionRefusal.StripePageIncomplete]:
+    'Stripe returned a page that cannot be continued, so the check stopped instead of treating it as the full list.',
 };
+
+export function contractCommitRefusalMessage(
+  reason: ContractSubscriptionRefusal | ContractRowWriteRefusal,
+): string {
+  if (reason === ContractRowWriteRefusal.ConcurrentChange) {
+    return 'The billing row changed during the write.';
+  }
+  if (reason === ContractRowWriteRefusal.SubscriptionChanged) {
+    return 'The subscription or the billing row changed between the check and the write.';
+  }
+  return contractSubscriptionRefusalMessage(reason);
+}
 
 export function contractSubscriptionRefusalMessage(reason: ContractSubscriptionRefusal): string {
   return REFUSAL_MESSAGES[reason];
 }
 
-/** An open invoice still owed by the customer. Listed, never changed. */
+/**
+ * An invoice on the subscription being converted. Listed, never changed.
+ *
+ * `amount` is `amount_remaining` in minor units. The operator script prints
+ * major units. `draft` is included only when the subscription is `unpaid`.
+ */
 export interface ContractOpenInvoice {
   id: string;
   /** Unpaid balance in `currency`'s minor unit (`amount_remaining`). */
@@ -92,6 +125,7 @@ export interface ContractOpenInvoice {
   currency: string;
   /** ISO-8601 due date. Absent when the invoice has none. */
   dueDate?: string;
+  status: 'open' | 'draft';
 }
 
 /** One page of Stripe invoices. Only the fields the preview keeps. */
@@ -119,7 +153,7 @@ export interface ContractStripeReader {
   };
   billing: {
     meters: {
-      retrieve: (id: string) => Promise<{ event_name: string }>;
+      retrieve: (id: string) => Promise<{ event_name: string; status?: string | null }>;
     };
   };
   subscriptionItems: {
@@ -131,8 +165,8 @@ export interface ContractStripeReader {
   };
   invoices: {
     list: (params: {
-      customer: string;
-      status: 'open';
+      subscription: string;
+      status: 'open' | 'draft';
       limit?: number;
       starting_after?: string;
     }) => Promise<{ data: ListedInvoice[]; has_more: boolean }>;
@@ -153,7 +187,8 @@ export interface VerifyContractSubscriptionInput {
   subscriptionId: string;
   /**
    * When the caller already has a customer id, it has to be the billing
-   * row's. Omit it to check the subscription against the row alone.
+   * row's. Omit it to check the subscription against the row alone. A blank
+   * or whitespace value is a refusal, not an omitted id.
    */
   stripeCustomerId?: string;
   /** The meter event the usage worker reports (`STRIPE_METER_EVENT_NAME`). */
@@ -166,17 +201,28 @@ export interface VerifiedContractSubscription {
   orgId: string;
   /** The subscription id that was checked. The write stores this id. */
   subscriptionId: string;
-  /** The billing row's customer. The subscription's customer matched it. */
+  /** The billing row's customer, trimmed. The subscription's customer matched it. */
   stripeCustomerId: string;
+  /**
+   * The exact `stripeCustomerId` attribute. The write conditions on this,
+   * including surrounding space, so a trimmed copy cannot miss the row.
+   */
+  storedStripeCustomerId: string;
   /** Stripe's status at the check. `unpaid` and `past_due` are convertible. */
   stripeStatus: string;
-  /** Open invoices, for a preview of the balance. Not written, not changed. */
+  /**
+   * Invoices on this subscription, for a preview of the balance. Not written
+   * and not changed. Includes drafts when the subscription is `unpaid`.
+   */
   openInvoices: ContractOpenInvoice[];
-  /** Status on the consistent read. Absent when the row has none. */
+  /**
+   * Exact `subscriptionStatus` attribute. Absent when the row has no such
+   * attribute. A blank or padded string is present and is conditioned on.
+   */
   subscriptionStatus?: string;
-  /** Subscription id on the row at the read. Absent when the row has none. */
+  /** Exact `subscriptionId` attribute. Absent when the row has no such attribute. */
   seenSubscriptionId?: string;
-  /** Present when the row is already marked, so a second run can see that. */
+  /** Exact `billingMode` attribute. Absent when the row has no such attribute. */
   billingMode?: string;
 }
 
@@ -193,9 +239,9 @@ export interface ContractBillingRowUpdate {
   ExpressionAttributeValues: Record<string, AttributeValue>;
 }
 
-export type ContractBillingRowWriteResult =
-  | { ok: true }
-  | { ok: false; reason: ContractRowWriteRefusal };
+export type ContractCommitResult =
+  | { ok: true; openInvoices: ContractOpenInvoice[] }
+  | { ok: false; reason: ContractSubscriptionRefusal | ContractRowWriteRefusal };
 
 interface BillingRowSnapshot {
   stripeCustomerId?: string;
@@ -228,11 +274,11 @@ export async function verifyContractSubscription(
   }
 
   const stripeCustomerId = nonEmpty(row.stripeCustomerId);
-  if (!stripeCustomerId) return refused(ContractSubscriptionRefusal.MissingStripeCustomer);
-  const suppliedCustomerId = nonEmpty(input.stripeCustomerId);
-  if (suppliedCustomerId && suppliedCustomerId !== stripeCustomerId) {
-    return refused(ContractSubscriptionRefusal.SuppliedCustomerDiffers);
+  if (!stripeCustomerId || row.stripeCustomerId === undefined) {
+    return refused(ContractSubscriptionRefusal.MissingStripeCustomer);
   }
+  const supplied = refusalForSuppliedCustomer(input.stripeCustomerId, stripeCustomerId);
+  if (supplied) return refused(supplied);
 
   const owned = await readOwnedSubscription(input.subscriptionId, stripeCustomerId, deps);
   if (!owned.ok) return owned;
@@ -243,13 +289,21 @@ export async function verifyContractSubscription(
   const meter = await readConfiguredMeter(owned.subscriptionId, meterEventName, deps);
   if (!meter.ok) return meter;
 
+  const openInvoices = await listConvertibleInvoices(
+    owned.subscriptionId,
+    owned.subscription.status,
+    deps,
+  );
+  if (!isInvoiceList(openInvoices)) return openInvoices;
+
   return {
     ok: true,
     orgId: input.orgId,
     subscriptionId: owned.subscriptionId,
     stripeCustomerId,
+    storedStripeCustomerId: row.stripeCustomerId,
     stripeStatus: owned.subscription.status,
-    openInvoices: await listOpenInvoices(stripeCustomerId, deps),
+    openInvoices,
     ...optionalRowFields(row),
   };
 }
@@ -270,6 +324,7 @@ export function isSameVerifiedContractSubscription(
     first.orgId === second.orgId &&
     first.subscriptionId === second.subscriptionId &&
     first.stripeCustomerId === second.stripeCustomerId &&
+    first.storedStripeCustomerId === second.storedStripeCustomerId &&
     first.stripeStatus === second.stripeStatus &&
     first.subscriptionStatus === second.subscriptionStatus &&
     first.seenSubscriptionId === second.seenSubscriptionId &&
@@ -277,103 +332,15 @@ export function isSameVerifiedContractSubscription(
   );
 }
 
-/**
- * The fields the contract write conditions on and stores.
- *
- * `orgId` is not one of them: the caller already knows which row it is writing.
- */
-export interface ContractRowWriteInput {
-  /** The subscription id the check accepted. The write stores this id. */
-  subscriptionId: string;
-  stripeCustomerId: string;
-  /** Status on the consistent read. Absent when the row has none. */
-  subscriptionStatus?: string;
-  /** Subscription id on the row at the read. Absent when the row has none. */
-  seenSubscriptionId?: string;
-  /** Billing mode on the row at the read. Absent when the row has none. */
-  billingMode?: string;
-}
-
-/**
- * The update that marks the row as a contract.
- *
- * Status becomes `manual` when it is not already. A manual row's status is
- * left as it is. The condition names the status, customer, subscription id,
- * and billing mode from the check, so a row that changed in between is not
- * updated.
- */
-export function buildContractBillingRowUpdate(
-  verified: ContractRowWriteInput,
-  now: Date,
-): ContractBillingRowUpdate {
-  const settingStatus = verified.subscriptionStatus !== SubscriptionStatus.Manual;
-  const values: Record<string, AttributeValue> = {};
-  if (settingStatus) values[':to'] = { S: SubscriptionStatus.Manual };
-  values[':billingMode'] = { S: BillingMode.Contract };
-  values[':subscriptionId'] = { S: verified.subscriptionId };
-  values[':now'] = { S: now.toISOString() };
-
-  const statusCondition = verified.subscriptionStatus
-    ? 'subscriptionStatus = :from'
-    : 'attribute_not_exists(subscriptionStatus)';
-  if (verified.subscriptionStatus) values[':from'] = { S: verified.subscriptionStatus };
-  values[':stripeCustomerId'] = { S: verified.stripeCustomerId };
-
-  const seenSubscriptionCondition = verified.seenSubscriptionId
-    ? 'subscriptionId = :seenSubscriptionId'
-    : 'attribute_not_exists(subscriptionId)';
-  if (verified.seenSubscriptionId) {
-    values[':seenSubscriptionId'] = { S: verified.seenSubscriptionId };
-  }
-
-  const seenBillingMode = seenBillingModeCondition(verified.billingMode);
-  if (seenBillingMode.value) values[':seenBillingMode'] = seenBillingMode.value;
-
-  const statusSet = settingStatus ? 'subscriptionStatus = :to, ' : '';
-  return {
-    UpdateExpression:
-      `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ` +
-      'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
-    ConditionExpression:
-      'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND ' +
-      `${statusCondition} AND stripeCustomerId = :stripeCustomerId AND ` +
-      `${seenSubscriptionCondition} AND ${seenBillingMode.condition}`,
-    ExpressionAttributeValues: values,
-  };
-}
-
-/**
- * Writes the verified subscription onto the billing row.
- *
- * One conditional update. It does not read Stripe and it does not tag
- * `billing_mode`. Callers re-check with {@link verifyContractSubscription}
- * immediately before this, and tag Stripe only after it returns ok.
- */
-export async function writeContractBillingRow(
-  verified: VerifiedContractSubscription,
-  deps: { dynamo: DynamoDBClient; billingTableName: string; now: Date },
-): Promise<ContractBillingRowWriteResult> {
-  try {
-    await deps.dynamo.send(
-      new UpdateItemCommand({
-        TableName: deps.billingTableName,
-        Key: billingKey(verified.orgId),
-        ...buildContractBillingRowUpdate(verified, deps.now),
-      }),
-    );
-  } catch (error) {
-    if (isConditionalCheckFailure(error)) {
-      return { ok: false, reason: ContractRowWriteRefusal.ConcurrentChange };
-    }
-    throw error;
-  }
-  return { ok: true };
-}
-
 function requireMeterEventName(meterEventName: string): string {
   const trimmed = meterEventName.trim();
   if (!trimmed) throw new Error('STRIPE_METER_EVENT_NAME is not set');
   return trimmed;
+}
+
+/** A Stripe subscription id: `sub_` plus letters and digits. */
+export function isContractSubscriptionId(id: string): boolean {
+  return /^sub_[A-Za-z0-9]+$/.test(id);
 }
 
 /**
@@ -384,12 +351,12 @@ function requireMeterEventName(meterEventName: string): string {
  * including the manual-billing script, pass their own client and table. The
  * key is the one `SubscriptionKeys` builds.
  */
-function billingKey(orgId: string): { pk: AttributeValue; sk: AttributeValue } {
+export function billingKey(orgId: string): { pk: AttributeValue; sk: AttributeValue } {
   return { pk: { S: `ORG#${orgId}` }, sk: { S: 'SUBSCRIPTION' } };
 }
 
 /** UserInfoTable key `ORG#{orgId}` / `PROFILE`, the row that carries `deleting`. */
-function profileKey(orgId: string): { pk: AttributeValue; sk: AttributeValue } {
+export function profileKey(orgId: string): { pk: AttributeValue; sk: AttributeValue } {
   return { pk: { S: `ORG#${orgId}` }, sk: { S: 'PROFILE' } };
 }
 
@@ -419,16 +386,18 @@ async function readBillingRow(
  * The account deletion fence, read before any Stripe call so a dry run
  * refuses too.
  *
- * `deleting` on the org profile is the fence account deletion raises and
- * never lowers. `deletedAt` on the billing row is the scrub's terminal
- * stamp. A missing profile cannot show the org is still live.
+ * Account deletion sets `deleting` to boolean true on UserInfoTable
+ * `ORG#{orgId}` / `PROFILE` and never clears it. Any present `deleting`
+ * attribute is that fence, whatever its type. `deletedAt` on the billing
+ * row is the scrub's terminal stamp, including a blank one. A missing
+ * profile cannot show the org is still live.
  */
 async function isOrgDeleted(
   orgId: string,
   row: BillingRowSnapshot,
   deps: ContractSubscriptionDeps,
 ): Promise<boolean> {
-  if (nonEmpty(row.deletedAt)) return true;
+  if (row.deletedAt !== undefined) return true;
   const { Item } = await deps.dynamo.send(
     new GetItemCommand({
       TableName: deps.userInfoTableName,
@@ -437,18 +406,16 @@ async function isOrgDeleted(
     }),
   );
   if (!Item) return true;
-  return unmarshall(Item).deleting === true;
+  return Object.hasOwn(Item, 'deleting');
 }
 
 function optionalRowFields(
   row: BillingRowSnapshot,
 ): Pick<VerifiedContractSubscription, 'subscriptionStatus' | 'seenSubscriptionId' | 'billingMode'> {
   return {
-    ...(nonEmpty(row.subscriptionStatus)
-      ? { subscriptionStatus: nonEmpty(row.subscriptionStatus) }
-      : {}),
-    ...(nonEmpty(row.subscriptionId) ? { seenSubscriptionId: nonEmpty(row.subscriptionId) } : {}),
-    ...(nonEmpty(row.billingMode) ? { billingMode: nonEmpty(row.billingMode) } : {}),
+    ...(row.subscriptionStatus !== undefined ? { subscriptionStatus: row.subscriptionStatus } : {}),
+    ...(row.subscriptionId !== undefined ? { seenSubscriptionId: row.subscriptionId } : {}),
+    ...(row.billingMode !== undefined ? { billingMode: row.billingMode } : {}),
   };
 }
 
@@ -462,7 +429,8 @@ async function readOwnedSubscription(
   deps: ContractSubscriptionDeps,
 ): Promise<OwnedSubscription> {
   const id = subscriptionId.trim();
-  if (!id) return refused(ContractSubscriptionRefusal.SubscriptionMissing);
+  if (!isContractSubscriptionId(id))
+    return refused(ContractSubscriptionRefusal.InvalidSubscriptionId);
   const subscription = await readSubscription(id, deps);
   if (!subscription) return refused(ContractSubscriptionRefusal.SubscriptionMissing);
   if (stripeCustomerIdOf(subscription.customer) !== stripeCustomerId) {
@@ -499,25 +467,24 @@ async function readCustomer(
 }
 
 /**
- * A status Stripe is not billing.
+ * Statuses Stripe is still billing.
  *
- * `canceled` has ended. The set is the statuses that never became payable,
- * plus paused. `unpaid` and `past_due` stay convertible: Stripe is still
- * billing them, and their open invoices are returned and left open.
+ * Anything else is refused, including a status Stripe adds later. `canceled`
+ * has ended, so it is named on its own. `unpaid` and `past_due` stay in the
+ * set: their invoices are returned and left open.
  */
-function refusalForStripeStatus(status: string): ContractSubscriptionRefusal | undefined {
-  if (status === 'canceled') return ContractSubscriptionRefusal.SubscriptionEnded;
-  if (NOT_CONVERTIBLE_STATUSES.has(status)) {
-    return ContractSubscriptionRefusal.SubscriptionNotConvertible;
-  }
-  return undefined;
-}
-
-const NOT_CONVERTIBLE_STATUSES: ReadonlySet<string> = new Set([
-  'incomplete',
-  'incomplete_expired',
-  'paused',
+const CONVERTIBLE_STRIPE_STATUSES: ReadonlySet<string> = new Set([
+  'trialing',
+  'active',
+  'past_due',
+  'unpaid',
 ]);
+
+function refusalForStripeStatus(status: string): ContractSubscriptionRefusal | undefined {
+  if (CONVERTIBLE_STRIPE_STATUSES.has(status)) return undefined;
+  if (status === 'canceled') return ContractSubscriptionRefusal.SubscriptionEnded;
+  return ContractSubscriptionRefusal.SubscriptionNotConvertible;
+}
 
 function isDeletedCustomer(
   customer: Stripe.Customer | Stripe.DeletedCustomer,
@@ -525,34 +492,22 @@ function isDeletedCustomer(
   return 'deleted' in customer && customer.deleted === true;
 }
 
-/** The refusal, or ok when the one metered item, across every page, bills `meterEventName`. */
+/** The refusal, or ok when the one metered item, across every page, bills an active `meterEventName`. */
 async function readConfiguredMeter(
   subscriptionId: string,
   meterEventName: string,
   deps: ContractSubscriptionDeps,
 ): Promise<{ ok: true } | RefusedContractSubscription> {
   const items = await listSubscriptionItems(subscriptionId, deps);
-  // The helpers read `items.data` only. These pages are every item. The
-  // subscription retrieve's own list is a single page and is not the check.
-  const listed = { items: { data: items } } as Stripe.Subscription;
-  if (hasAmbiguousMeteredPrice(listed)) {
-    return refused(ContractSubscriptionRefusal.AmbiguousMeteredItem);
-  }
-  const item = meteredSubscriptionItem(listed);
+  if (!isItemList(items)) return items;
+  const metered = listMeteredSubscriptionItems(items);
+  if (metered.length > 1) return refused(ContractSubscriptionRefusal.AmbiguousMeteredItem);
+  const item = metered[0];
   if (!item) return refused(ContractSubscriptionRefusal.MeteredItemMissing);
 
   const meterId = meterIdOf(item);
   if (!meterId) return refused(ContractSubscriptionRefusal.MeterMissing);
-
-  let eventName: string;
-  try {
-    eventName = (await deps.stripe.billing.meters.retrieve(meterId)).event_name;
-  } catch (error) {
-    if (deps.isResourceMissing(error)) return refused(ContractSubscriptionRefusal.MeterMissing);
-    throw error;
-  }
-  if (eventName !== meterEventName) return refused(ContractSubscriptionRefusal.MeterMismatch);
-  return { ok: true };
+  return readActiveMeter(meterId, meterEventName, deps);
 }
 
 function meterIdOf(item: Stripe.SubscriptionItem): string | undefined {
@@ -563,37 +518,104 @@ function meterIdOf(item: Stripe.SubscriptionItem): string | undefined {
 async function listSubscriptionItems(
   subscriptionId: string,
   deps: ContractSubscriptionDeps,
-): Promise<Stripe.SubscriptionItem[]> {
-  return collectPages((startingAfter) =>
-    deps.stripe.subscriptionItems.list({
-      subscription: subscriptionId,
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+): Promise<Stripe.SubscriptionItem[] | RefusedContractSubscription> {
+  try {
+    return await collectPages((startingAfter) =>
+      deps.stripe.subscriptionItems.list({
+        subscription: subscriptionId,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      return refused(ContractSubscriptionRefusal.StripePageIncomplete);
+    }
+    throw error;
+  }
 }
 
-/** Open invoices only. The list call cannot void, delete, or forgive one. */
-async function listOpenInvoices(
-  customerId: string,
+function isItemList(
+  items: Stripe.SubscriptionItem[] | RefusedContractSubscription,
+): items is Stripe.SubscriptionItem[] {
+  return Array.isArray(items);
+}
+
+async function readActiveMeter(
+  meterId: string,
+  meterEventName: string,
   deps: ContractSubscriptionDeps,
-): Promise<ContractOpenInvoice[]> {
-  const invoices = await collectPages((startingAfter) =>
-    deps.stripe.invoices.list({
-      customer: customerId,
-      status: 'open',
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
-  return invoices.flatMap((invoice) => {
-    const open = toOpenInvoice(invoice);
-    return open ? [open] : [];
-  });
+): Promise<{ ok: true } | RefusedContractSubscription> {
+  let meter: { event_name: string; status?: string | null };
+  try {
+    meter = await deps.stripe.billing.meters.retrieve(meterId);
+  } catch (error) {
+    if (deps.isResourceMissing(error)) return refused(ContractSubscriptionRefusal.MeterMissing);
+    throw error;
+  }
+  if (meter.status !== undefined && meter.status !== 'active') {
+    return refused(ContractSubscriptionRefusal.MeterDeactivated);
+  }
+  if (meter.event_name !== meterEventName)
+    return refused(ContractSubscriptionRefusal.MeterMismatch);
+  return { ok: true };
 }
 
-function toOpenInvoice(invoice: ListedInvoice): ContractOpenInvoice | undefined {
-  if (invoice.status !== 'open') return undefined;
+/**
+ * Invoices on this subscription. Drafts are included only for `unpaid`.
+ *
+ * The list calls cannot void, delete, or forgive an invoice.
+ */
+async function listConvertibleInvoices(
+  subscriptionId: string,
+  stripeStatus: string,
+  deps: ContractSubscriptionDeps,
+): Promise<ContractOpenInvoice[] | RefusedContractSubscription> {
+  const open = await listInvoices(subscriptionId, 'open', deps);
+  if (!isInvoiceList(open)) return open;
+  if (stripeStatus !== 'unpaid') return open;
+  const drafts = await listInvoices(subscriptionId, 'draft', deps);
+  if (!isInvoiceList(drafts)) return drafts;
+  return [...open, ...drafts];
+}
+
+function isInvoiceList(
+  invoices: ContractOpenInvoice[] | RefusedContractSubscription,
+): invoices is ContractOpenInvoice[] {
+  return Array.isArray(invoices);
+}
+
+async function listInvoices(
+  subscriptionId: string,
+  status: 'open' | 'draft',
+  deps: ContractSubscriptionDeps,
+): Promise<ContractOpenInvoice[] | RefusedContractSubscription> {
+  try {
+    const invoices = await collectPages((startingAfter) =>
+      deps.stripe.invoices.list({
+        subscription: subscriptionId,
+        status,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    return invoices.flatMap((invoice) => {
+      const kept = toOpenInvoice(invoice, status);
+      return kept ? [kept] : [];
+    });
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      return refused(ContractSubscriptionRefusal.StripePageIncomplete);
+    }
+    throw error;
+  }
+}
+
+function toOpenInvoice(
+  invoice: ListedInvoice,
+  status: 'open' | 'draft',
+): ContractOpenInvoice | undefined {
+  if (invoice.status !== status) return undefined;
   const dueDate =
     invoice.due_date !== null && invoice.due_date > 0
       ? new Date(invoice.due_date * 1000).toISOString()
@@ -602,8 +624,16 @@ function toOpenInvoice(invoice: ListedInvoice): ContractOpenInvoice | undefined 
     id: invoice.id,
     amount: invoice.amount_remaining,
     currency: invoice.currency,
+    status,
     ...(dueDate ? { dueDate } : {}),
   };
+}
+
+class UnreadableStripePage extends Error {
+  constructor() {
+    super('unreadable stripe page');
+    this.name = 'UnreadableStripePage';
+  }
 }
 
 async function collectPages<T extends { id?: string }>(
@@ -611,21 +641,26 @@ async function collectPages<T extends { id?: string }>(
 ): Promise<T[]> {
   const collected: T[] = [];
   let startingAfter: string | undefined;
-  do {
+  for (;;) {
     const page = await listPage(startingAfter);
+    if (!Array.isArray(page.data)) throw new UnreadableStripePage();
     collected.push(...page.data);
+    if (!page.has_more) return collected;
     const lastId = page.data.at(-1)?.id;
-    startingAfter = page.has_more && lastId ? lastId : undefined;
-  } while (startingAfter);
-  return collected;
+    if (!lastId || lastId === startingAfter) throw new UnreadableStripePage();
+    startingAfter = lastId;
+  }
 }
 
-function seenBillingModeCondition(billingMode: string | undefined): {
-  condition: string;
-  value?: AttributeValue;
-} {
-  if (!billingMode) return { condition: 'attribute_not_exists(billingMode)' };
-  return { condition: 'billingMode = :seenBillingMode', value: { S: billingMode } };
+function refusalForSuppliedCustomer(
+  supplied: string | undefined,
+  rowCustomerId: string,
+): ContractSubscriptionRefusal | undefined {
+  if (supplied === undefined) return undefined;
+  const trimmed = supplied.trim();
+  if (!trimmed) return ContractSubscriptionRefusal.SuppliedCustomerBlank;
+  if (trimmed !== rowCustomerId) return ContractSubscriptionRefusal.SuppliedCustomerDiffers;
+  return undefined;
 }
 
 function refused(reason: ContractSubscriptionRefusal): RefusedContractSubscription {
@@ -639,12 +674,4 @@ function nonEmpty(value: string | undefined): string | undefined {
 
 function readString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
-}
-
-function isConditionalCheckFailure(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as { name?: string }).name === 'ConditionalCheckFailedException'
-  );
 }

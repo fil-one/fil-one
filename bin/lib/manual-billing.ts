@@ -4,10 +4,14 @@
 import { ConditionalCheckFailedException, type AttributeValue } from '@aws-sdk/client-dynamodb';
 import {
   buildContractBillingRowUpdate,
+  commitContractBillingRow,
+} from '@filone/backend/src/lib/contract-conversion-commit.ts';
+import {
+  ContractSubscriptionRefusal,
+  contractCommitRefusalMessage,
   contractSubscriptionRefusalMessage,
-  isSameVerifiedContractSubscription,
+  isContractSubscriptionId,
   verifyContractSubscription,
-  writeContractBillingRow,
   type ContractBillingRowUpdate,
   type ContractOpenInvoice,
   type ContractSubscriptionDeps,
@@ -103,11 +107,6 @@ export function planManualBilling({
   };
 }
 
-/** Stripe subscription ids. Anything else is not the contract subscription to meter. */
-function isContractSubscriptionId(id: string | undefined): id is string {
-  return typeof id === 'string' && /^sub_[A-Za-z0-9]+$/.test(id);
-}
-
 /**
  * The meter event the stage's usage worker reports.
  *
@@ -146,15 +145,18 @@ export function requireContractConversionInput(
   subscriptionId: string | undefined,
   meterEventName: string | undefined,
 ): { ok: true; subscriptionId: string; meterEventName: string } | { ok: false; refusal: string } {
-  if (!isContractSubscriptionId(subscriptionId)) {
+  const id = subscriptionId?.trim() ?? '';
+  if (!isContractSubscriptionId(id)) {
     return {
       ok: false,
-      refusal: 'A contract conversion needs the contract subscription id (sub_...).',
+      refusal: contractSubscriptionRefusalMessage(
+        ContractSubscriptionRefusal.InvalidSubscriptionId,
+      ),
     };
   }
   const meter = meterEventName?.trim() ?? '';
   if (!meter) return { ok: false, refusal: 'STRIPE_METER_EVENT_NAME is not set.' };
-  return { ok: true, subscriptionId, meterEventName: meter };
+  return { ok: true, subscriptionId: id, meterEventName: meter };
 }
 
 export type ContractConversionResult =
@@ -163,6 +165,9 @@ export type ContractConversionResult =
       executed: boolean;
       update: ContractBillingRowUpdate;
       openInvoices: ContractOpenInvoice[];
+      stripeCustomerId: string;
+      stripeStatus: string;
+      subscriptionId: string;
     }
   | { ok: false; written: false; refusal: string }
   | { ok: false; written: true; failure: unknown };
@@ -171,11 +176,12 @@ export type ContractConversionResult =
  * Checks that the subscription belongs to the billing row, and writes only
  * when `execute` is set.
  *
- * A dry run stops after the check. Execute runs the check again immediately
- * before the shared row write and refuses when that check does not match the
- * first, then unlocks tenants. The write does not tag Stripe, and this
- * function does not tag Stripe before the write. Open invoices are returned
- * for the preview and are not voided, deleted, or marked uncollectible.
+ * A dry run stops after the check. Execute calls `commitContractBillingRow`,
+ * which runs the check again and refuses when that check does not match the
+ * first, then writes both the billing row and the profile fence in one
+ * transaction. Tenants are unlocked only after that. The write does not tag
+ * Stripe. Invoices are returned for the preview and are not voided, deleted,
+ * or marked uncollectible.
  */
 export async function runContractConversion(input: {
   execute: boolean;
@@ -191,35 +197,23 @@ export async function runContractConversion(input: {
 
   const preview = await checkedSubscription(input.orgId, ready, input.deps);
   if (!preview.ok) return { ok: false, written: false, refusal: preview.refusal };
-  if (!input.execute) {
-    return {
-      ok: true,
-      executed: false,
-      update: buildContractBillingRowUpdate(preview.verified, input.now),
-      openInvoices: preview.verified.openInvoices,
-    };
-  }
+  const shown = shownSubscription(preview.verified, input.now, false);
+  if (!input.execute) return shown;
 
-  const again = await checkedSubscription(input.orgId, ready, input.deps);
-  if (!again.ok) return { ok: false, written: false, refusal: again.refusal };
-  if (!isSameVerifiedContractSubscription(preview.verified, again.verified)) {
-    return {
-      ok: false,
-      written: false,
-      refusal: 'The subscription changed between the two checks.',
-    };
-  }
-
-  const written = await writeContractBillingRow(again.verified, {
-    dynamo: input.deps.dynamo,
-    billingTableName: input.deps.billingTableName,
-    now: input.now,
-  });
+  const written = await commitContractBillingRow(
+    preview.verified,
+    {
+      orgId: input.orgId,
+      subscriptionId: ready.subscriptionId,
+      meterEventName: ready.meterEventName,
+    },
+    { ...input.deps, now: input.now },
+  );
   if (!written.ok) {
     return {
       ok: false,
       written: false,
-      refusal: 'the row changed since it was read, or account teardown has scrubbed it.',
+      refusal: contractCommitRefusalMessage(written.reason),
     };
   }
 
@@ -229,10 +223,24 @@ export async function runContractConversion(input: {
     return { ok: false, written: true, failure };
   }
   return {
+    ...shownSubscription(preview.verified, input.now, true),
+    openInvoices: written.openInvoices,
+  };
+}
+
+function shownSubscription(
+  verified: VerifiedContractSubscription,
+  now: Date,
+  executed: boolean,
+): Extract<ContractConversionResult, { ok: true }> {
+  return {
     ok: true,
-    executed: true,
-    update: buildContractBillingRowUpdate(again.verified, input.now),
-    openInvoices: again.verified.openInvoices,
+    executed,
+    update: buildContractBillingRowUpdate(verified, now),
+    openInvoices: verified.openInvoices,
+    stripeCustomerId: verified.stripeCustomerId,
+    stripeStatus: verified.stripeStatus,
+    subscriptionId: verified.subscriptionId,
   };
 }
 
@@ -376,4 +384,56 @@ function expectedStatus(from: string | undefined): {
   return from
     ? { condition: `${fence} AND subscriptionStatus = :from`, values: { ':from': { S: from } } }
     : { condition: `${fence} AND attribute_not_exists(subscriptionStatus)`, values: {} };
+}
+
+/**
+ * Stripe's minor-unit exponent. Most currencies use 2. The zero-decimal and
+ * three-decimal sets are the ones Stripe bills that way. Anything else uses 2.
+ */
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF',
+  'CLP',
+  'DJF',
+  'GNF',
+  'ISK',
+  'JPY',
+  'KMF',
+  'KRW',
+  'MGA',
+  'PYG',
+  'RWF',
+  'UGX',
+  'VND',
+  'VUV',
+  'XAF',
+  'XOF',
+  'XPF',
+]);
+const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+const CURRENCY_SYMBOLS: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', JPY: '¥' };
+
+/** `2500` USD is `$25.00 USD`. The amount argument is minor units. */
+export function formatInvoiceAmount(amountMinor: number, currency: string): string {
+  const code = currency.trim().toUpperCase();
+  const digits = THREE_DECIMAL_CURRENCIES.has(code) ? 3 : ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2;
+  const negative = amountMinor < 0;
+  const abs = Math.abs(Math.trunc(amountMinor));
+  const scale = 10 ** digits;
+  const whole = Math.trunc(abs / scale);
+  const fraction = digits === 0 ? '' : `.${String(abs % scale).padStart(digits, '0')}`;
+  const symbol = CURRENCY_SYMBOLS[code] ?? '';
+  return `${negative ? '-' : ''}${symbol}${whole}${fraction} ${code}`;
+}
+
+/** Lines the operator sees. Amounts are major units. Nothing here changes an invoice. */
+export function describeOpenInvoices(invoices: ContractOpenInvoice[]): string[] {
+  if (invoices.length === 0) return ['  invoices on this subscription: none'];
+  return [
+    '  invoices on this subscription (left as they are):',
+    ...invoices.map((invoice) => {
+      const due = invoice.dueDate ? `, due ${invoice.dueDate}` : '';
+      const kind = invoice.status === 'draft' ? ', draft' : '';
+      return `    ${invoice.id}: ${formatInvoiceAmount(invoice.amount, invoice.currency)}${due}${kind}`;
+    }),
+  ];
 }

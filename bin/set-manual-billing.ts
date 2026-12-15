@@ -12,19 +12,21 @@
 // Before that write it reads the org's deletion fence and the subscription from
 // Stripe. A deleted org is refused, including on a dry run. The subscription has
 // to belong to the billing row's Stripe customer, that customer has to still
-// exist, and the subscription has to be one Stripe is still billing, with
-// exactly one metered item on the stage usage worker's STRIPE_METER_EVENT_NAME.
-// `incomplete`, `incomplete_expired`, and `paused` are refused. `unpaid` and
-// `past_due` are allowed. Open invoices are printed so the balance is visible,
-// and this script never voids, deletes, or marks them uncollectible. A missing
-// customer on the row is a refusal. The status stays manual, so the account is
-// still never auto-locked and never auto-canceled. Grace and cancellation
-// markers are cleared. On `--execute` the check runs again immediately before
-// the row write and refuses when the subscription changed, then the org's
-// tenants are set active, so a lock left from a trial or a grace period does
-// not keep the customer out. On a row that is not manual yet, --contract moves
-// it to manual as well. This script does not tag Stripe `billing_mode=contract`.
-// A caller that does tags only after the row write.
+// exist, and the subscription has to be trialing, active, past_due, or unpaid,
+// with exactly one metered item on the stage usage worker's STRIPE_METER_EVENT_NAME.
+// Any other Stripe status is refused. `canceled` is treated as ended. Invoices
+// on that subscription are printed in major units, including drafts when the
+// subscription is unpaid, and this script never voids, deletes, or marks them
+// uncollectible. A missing or blank customer is a refusal. The status stays
+// manual, so the account is still never auto-locked and never auto-canceled.
+// Grace and cancellation markers are cleared. On `--execute` the check runs
+// again and the billing row is updated in one transaction that also requires
+// the org profile not to be deleting. The transaction refuses when the
+// subscription or the row changed, then the org's tenants are set active, so a
+// lock left from a trial or a grace period does not keep the customer out. On
+// a row that is not manual yet, --contract moves it to manual as well. This
+// script does not tag Stripe `billing_mode=contract`. A caller that does tags
+// only after the row write.
 //
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
@@ -66,7 +68,6 @@ const cli = parseCli({
 
 import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import { LambdaClient } from '@aws-sdk/client-lambda';
-import type { ContractOpenInvoice } from '@filone/backend/src/lib/contract-conversion.ts';
 import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 import { isStripeResourceMissing } from '@filone/backend/src/lib/stripe-client.ts';
 import { SubscriptionKeys } from '@filone/backend/src/lib/subscription-store.ts';
@@ -75,6 +76,7 @@ import { decodeRow, text } from './lib/dynamo.ts';
 import { readLambdaEnv, readStageSecret } from './lib/forge-network.ts';
 import {
   manualBillingExecuteFailure,
+  describeOpenInvoices,
   planManualBilling,
   requireContractConversionInput,
   resolveStageMeterEventName,
@@ -192,10 +194,13 @@ if (contract) {
     console.error(`Refused: ${result.refusal} Nothing was written.`);
     process.exit(1);
   }
+  console.log(`  subscription: ${result.subscriptionId} (${result.stripeStatus})`);
+  console.log(`  customer: ${result.stripeCustomerId}`);
+  for (const line of describeOpenInvoices(result.openInvoices)) console.log(line);
   console.log(`  ${result.update.UpdateExpression}`);
   console.log(`  if ${result.update.ConditionExpression}`);
-  printOpenInvoices(result.openInvoices);
   console.log('  tenants: set active after the billing row is written');
+  console.log('  Stripe is not tagged and no invoice is changed.');
   console.log('');
   if (!result.executed) {
     console.log('Dry run only — nothing was written. Re-run with --execute to apply.');
@@ -287,17 +292,4 @@ async function meterEventNameForStage(stage: string, resources: StateResource[])
     process.exit(1);
   }
   return resolved.meterEventName;
-}
-
-/** The balance a conversion leaves in place. Nothing here is voided or forgiven. */
-function printOpenInvoices(invoices: ContractOpenInvoice[]): void {
-  if (invoices.length === 0) {
-    console.log('  open invoices: none');
-    return;
-  }
-  console.log('  open invoices (left unpaid):');
-  for (const invoice of invoices) {
-    const due = invoice.dueDate ? `, due ${invoice.dueDate}` : '';
-    console.log(`    ${invoice.id}: ${invoice.amount} ${invoice.currency}${due}`);
-  }
 }
