@@ -8,6 +8,7 @@ import type {
   BulkDeleteJobStatus,
   BulkDeleteScope,
   GranularPermission,
+  BillingMode,
   SubscriptionStatus,
 } from '@filone/shared';
 import type Stripe from 'stripe';
@@ -251,6 +252,13 @@ export interface SubscriptionRecord {
   userId?: string;
   stripeCustomerId?: string;
   subscriptionStatus?: SubscriptionStatus;
+  /**
+   * Set to `contract` when this manual row is a contract. The status stays
+   * `manual`, so the access guard, the grace enforcer and the webhook status
+   * writes keep treating the account as billed by hand. Absent for self-serve
+   * and for a manual row that is not a contract.
+   */
+  billingMode?: BillingMode;
   subscriptionId?: string;
   /**
    * Raw per-account override of the trial storage cap, in bytes. This is not

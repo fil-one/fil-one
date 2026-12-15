@@ -73,6 +73,16 @@ export default $config({
     const stripeSecretKey = new sst.Secret('StripeSecretKey');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
+    // Contract alerts DM one Slack user while that path is in testing.
+    // The fallback is the same placeholder the Bucket Intelligence secrets use,
+    // so a stage deploys before anyone sets them. The worker treats `unset`
+    // as missing and only logs. Set a real value with `sst secret set`.
+    const slackBotToken = new sst.Secret('SlackBotToken', 'unset');
+    const slackAlertsDmUserId = new sst.Secret('SlackAlertsDmUserId', 'unset');
+    const contractAlertEnv = {
+      SLACK_BOT_TOKEN: slackBotToken.value,
+      SLACK_ALERTS_DM_USER_ID: slackAlertsDmUserId.value,
+    };
     // The Stripe meter every storage report writes to: the usage cron, its
     // orchestrator, and the account teardown's final report before it cancels.
     const stripeMeterEventName = 'gb_month_meter';
@@ -758,7 +768,7 @@ export default $config({
                 McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.15',
+                Version: '2.16',
               },
             },
           },
@@ -1056,6 +1066,10 @@ export default $config({
     // packages/website/src/lib/account-deletion.ts.
     const accountDeletionEnabled = 'false';
 
+    // Off until the Stripe portal for a contract can update a card without
+    // letting the customer cancel the subscription. See contract-card-setup-flag.ts.
+    const contractCardSetupEnabled = 'false';
+
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
     // rather than recovery.
@@ -1157,11 +1171,12 @@ export default $config({
     const stripeEventWorker = createFn('StripeEventWorker', {
       handler: 'packages/backend/src/jobs/stripe-event-worker.handler',
       // Billing and user tables, Stripe secrets and orchestrator tokens, plus
-      // the queue it consumes.
-      link: [...allResources, stripeEventQueue],
+      // the queue it consumes. Slack secrets are the contract-alert DM only.
+      link: [...allResources, stripeEventQueue, slackBotToken, slackAlertsDmUserId],
       environment: {
         ...orchestratorEnv,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        ...contractAlertEnv,
       },
       // Each region's status sync retries with 1s/2s/4s backoff on both its
       // probe and its update.
@@ -1571,6 +1586,10 @@ export default $config({
       // ── Billing ────────────────────────────────────────────────────
       'get-billing': {
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
+      },
+      'create-setup-intent': {
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
       },
       'activate-subscription': {
         extraEnv: orchestratorEnv,
@@ -1578,7 +1597,11 @@ export default $config({
       'create-portal-session': {
         // ALLOWED_REDIRECT_ORIGINS so the Stripe return_url can follow the alias
         // the user is on; resolveOrigin falls back to WEBSITE_URL without it.
-        extraEnv: { WEBSITE_URL: siteUrl, ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins },
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
+          CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled,
+        },
       },
 
       // ── Account deletion and webhooks ──────────────────────────────
@@ -1632,11 +1655,23 @@ export default $config({
     // ── Usage reporting (cron-based) ────────────────────────────────
     const usageWorker = createFn('UsageReportingWorker', {
       handler: 'packages/backend/src/jobs/usage-reporting-worker.handler',
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
+      // Slack secrets are the contract-alert DM only. They are created with
+      // the placeholder `unset`, so a stage deploys before anyone sets them
+      // and a missing value only logs.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
       environment: {
         ...orchestratorEnv,
         STRIPE_METER_EVENT_NAME: stripeMeterEventName,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        ...contractAlertEnv,
       },
       timeout: '60 seconds',
       memory: '256 MB',
@@ -1688,8 +1723,17 @@ export default $config({
     const gracePeriodEnforcer = createFn('GracePeriodEnforcer', {
       handler: 'packages/backend/src/jobs/grace-period-enforcer.handler',
       // Stripe: the subscription behind an expired grace period is canceled there.
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
-      environment: orchestratorEnv,
+      // Slack secrets are the contract-alert DM only.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
+      environment: { ...orchestratorEnv, ...contractAlertEnv },
       timeout: '300 seconds',
       memory: '256 MB',
     });

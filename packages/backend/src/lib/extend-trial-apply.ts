@@ -8,7 +8,7 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { SubscriptionStatus } from '@filone/shared';
 
 import { TRIAL_CHANGE_LOCK_LOST, refuse } from './extend-trial-error.ts';
-import { PROFILE_SK, SUBSCRIPTION_SK, orgPk } from './extend-trial-rows.ts';
+import { PROFILE_SK, SUBSCRIPTION_SK, TRIAL_CHANGE_SK_PREFIX, orgPk } from './extend-trial-rows.ts';
 import type { ExtendTrialDeps, TrialLimitSnapshot } from './extend-trial.ts';
 
 interface ApplyRequest {
@@ -204,7 +204,7 @@ function auditWrite(
       Item: marshall(
         {
           pk: orgPk(request.accountId),
-          sk: `TRIAL_CHANGE#${createdAt}#${request.requestId}`,
+          sk: `${TRIAL_CHANGE_SK_PREFIX}${createdAt}#${request.requestId}`,
           orgId: request.accountId,
           requestId: request.requestId,
           actorId: request.actor.id,

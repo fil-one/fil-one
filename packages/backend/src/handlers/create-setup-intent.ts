@@ -11,6 +11,7 @@ import {
   updateSubscription,
   writeSubscription,
 } from '../lib/subscription-store.ts';
+import { canSetupContractCard } from '../lib/contract-card-setup-flag.ts';
 import { billedManuallyResponse, ResponseBuilder } from '../lib/response-builder.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
@@ -31,7 +32,9 @@ export async function baseHandler(event: AuthenticatedEvent): Promise<APIGateway
   // Stripe customer for the same org.
   const record = await getSubscription(orgId, { consistentRead: true });
 
-  if (record?.subscriptionStatus === SubscriptionStatus.Manual) return billedManuallyResponse();
+  if (record?.subscriptionStatus === SubscriptionStatus.Manual && !canSetupContractCard(record)) {
+    return billedManuallyResponse();
+  }
 
   let stripeCustomerId: string;
 

@@ -2,7 +2,14 @@ import { convertToAttr } from '@aws-sdk/util-dynamodb';
 import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { getTrialCapLimits, PlanId, SubscriptionStatus, TRIAL_GRACE_DAYS } from '@filone/shared';
+import {
+  BillingMode,
+  getTrialCapLimits,
+  PlanId,
+  SubscriptionStatus,
+  TRIAL_GRACE_DAYS,
+} from '@filone/shared';
+import { canSetupContractCard } from '../lib/contract-card-setup-flag.ts';
 import type { BillingInfo, ErrorResponse, SubscriptionDiscount } from '@filone/shared';
 import type Stripe from 'stripe';
 import { describeSubscriptionDiscount } from '../lib/promotion-codes.ts';
@@ -53,15 +60,21 @@ export async function baseHandler(
     return inactiveResponse(billingRecord);
   }
 
-  // An org billed manually has no price, period or card here: its terms are in
-  // the agreement, and any Stripe ids on the row belong to the trial it left.
+  // An org billed manually has no price or period here: its terms are in the
+  // agreement, and any Stripe ids on the row belong to the trial it left.
+  // A contract may show a cached card, and only while card setup is enabled,
+  // so the response stays as it is today until that flag is turned on.
   if (storedStatus === SubscriptionStatus.Manual) {
+    const contractCard = canSetupContractCard(billingRecord);
+    const paymentMethod = contractCard ? cachedPaymentMethod(billingRecord) : undefined;
     const response: BillingInfo = {
       subscription: {
         planId: PlanId.Manual,
         status: SubscriptionStatus.Manual,
+        ...(contractCard ? { billingMode: BillingMode.Contract } : {}),
         ...effectiveTrialCaps(billingRecord),
       },
+      ...(paymentMethod ? { paymentMethod } : {}),
     };
     return new ResponseBuilder().status(200).body(response).build();
   }
