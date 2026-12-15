@@ -69,6 +69,8 @@ describe('ROUTE_MANIFEST', () => {
       'auth-login',
       'auth-callback',
       'auth-logout',
+      // The signed conversion link is the authorization. There is no session.
+      'contract-card-setup',
     ]);
     expect(byCategory('webhook')).toStrictEqual(['stripe-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);
