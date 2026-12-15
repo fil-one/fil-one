@@ -37,6 +37,32 @@ export function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefin
   return idOf(parent) ?? idOf(legacy);
 }
 
+/**
+ * Why a hold invoke did not hold the invoice.
+ *
+ * A Lambda error or `{ ok: false }` fails the webhook event so SQS retries
+ * it. A missing body is the same: the worker cannot tell the hold happened.
+ */
+export function holdInvokeFailure(
+  functionError: string | undefined,
+  payload: Uint8Array | undefined,
+): string | undefined {
+  if (functionError) return functionError;
+  if (!payload || payload.length === 0) return 'hold_invoice returned no body';
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return 'hold_invoice returned an unreadable body';
+  }
+  if (typeof body === 'object' && body !== null && 'ok' in body && body.ok === false) {
+    const code =
+      'code' in body && typeof body.code === 'string' ? body.code : 'hold_invoice refused';
+    return code;
+  }
+  return undefined;
+}
+
 function idOf(value: unknown): string | undefined {
   if (typeof value === 'string' && value) return value;
   if (typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string')
@@ -56,12 +82,14 @@ export function conversionHoldInvoker(functionName: string | undefined): {
     enabled: Boolean(functionName),
     invoke: async (payload) => {
       if (!functionName) return;
-      await new LambdaClient({}).send(
+      const response = await new LambdaClient({}).send(
         new InvokeCommand({
           FunctionName: functionName,
           Payload: Buffer.from(JSON.stringify({ action: 'hold_invoice', ...payload })),
         }),
       );
+      const failure = holdInvokeFailure(response.FunctionError, response.Payload);
+      if (failure) throw new Error(`hold_invoice failed: ${failure}`);
     },
   };
 }

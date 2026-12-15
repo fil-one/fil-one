@@ -704,6 +704,12 @@ const MANIFEST = [
     handler: 'contract-card-setup',
     category: 'public',
   },
+  {
+    method: 'POST',
+    path: '/api/billing/contract-card-setup',
+    handler: 'contract-card-setup-submit',
+    category: 'public',
+  },
 
   // ── Webhooks ─────────────────────────────────────────────────────
   { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },

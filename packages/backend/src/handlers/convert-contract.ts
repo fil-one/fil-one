@@ -24,6 +24,7 @@ import {
   previewContractConversion,
   type PreviewSuccess,
 } from '../lib/contract-conversion-preview.ts';
+import { activateConversionTenants } from '../lib/contract-conversion-tenants.ts';
 import { ContractConversionRefused } from '../lib/contract-conversion-terms.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import { syncTenantStatusInProvisionedNetworks } from '../lib/region-helpers.ts';
@@ -155,25 +156,15 @@ function dependencies() {
     cardConversionEnabled: process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true',
     cardSetupTokenSecret: Resource.ContractCardSetupTokenKey.value,
     cardSetupBaseUrl: process.env.WEBSITE_URL,
-    allowlist: (process.env.CONTRACT_CONVERSION_ALLOWLIST ?? '')
-      .split(',')
-      .map((id) => id.trim())
-      .filter((id) => id.length > 0),
+    allowlist: splitList(process.env.CONTRACT_CONVERSION_ALLOWLIST),
+    approverAllowlist: splitList(process.env.CONTRACT_CONVERSION_APPROVER_ALLOWLIST),
     setTenantsActive,
     newId: () => `cc_${crypto.randomUUID()}`,
   };
 }
 
 async function setTenantsActive(orgId: string): Promise<void> {
-  const outcomes = await syncTenantStatusInProvisionedNetworks(orgId, 'active', {
-    consistent: true,
-  });
-  const failed = outcomes.filter(
-    (outcome) => outcome.outcome === 'error' || outcome.outcome === 'not-found',
-  );
-  if (failed.length > 0) {
-    throw new ContractConversionRefused('tenants_not_active', 'A tenant could not be set active.');
-  }
+  await activateConversionTenants(orgId, syncTenantStatusInProvisionedNetworks);
 }
 
 function adaptStripe(stripe: Stripe): ConversionStripe {
@@ -181,7 +172,7 @@ function adaptStripe(stripe: Stripe): ConversionStripe {
     customers: {
       retrieve: (id) => stripe.customers.retrieve(id),
       update: (id, params) => stripe.customers.update(id, params),
-      listTaxIds: (id) => stripe.customers.listTaxIds(id),
+      listTaxIds: (id, params) => stripe.customers.listTaxIds(id, params),
       // The form names the tax id type. Stripe rejects a type it does not know.
       createTaxId: (id, params) =>
         stripe.customers.createTaxId(id, params as Stripe.CustomerCreateTaxIdParams),
@@ -198,18 +189,57 @@ function adaptStripe(stripe: Stripe): ConversionStripe {
     invoices: {
       list: (params) => stripe.invoices.list(params),
       retrieve: (id) => stripe.invoices.retrieve(id),
-      create: (params) => stripe.invoices.create(params as Stripe.InvoiceCreateParams),
+      create: (params, options) =>
+        stripe.invoices.create(
+          params as Stripe.InvoiceCreateParams,
+          options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined,
+        ),
       update: (id, params) => stripe.invoices.update(id, params),
       finalizeInvoice: (id) => stripe.invoices.finalizeInvoice(id),
       sendInvoice: (id) => stripe.invoices.sendInvoice(id),
+      pay: (id) => stripe.invoices.pay(id),
     },
     invoiceItems: {
-      create: (params) => stripe.invoiceItems.create(params as Stripe.InvoiceItemCreateParams),
+      create: (params, options) =>
+        stripe.invoiceItems.create(
+          params as Stripe.InvoiceItemCreateParams,
+          options?.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : undefined,
+        ),
     },
     prices: {
-      list: (params) => stripe.prices.list(params),
-      // The conversion builds this price spec. Stripe rejects a spec it does not accept.
-      create: (params) => stripe.prices.create(params as unknown as Stripe.PriceCreateParams),
+      list: async (params) => {
+        const page = await stripe.prices.list(params);
+        return {
+          data: page.data.map((price) => ({
+            id: price.id,
+            active: price.active,
+            lookup_key: price.lookup_key,
+            currency: price.currency,
+            unit_amount: price.unit_amount,
+            unit_amount_decimal:
+              price.unit_amount_decimal == null ? null : String(price.unit_amount_decimal),
+            billing_scheme: price.billing_scheme,
+            tiers_mode: price.tiers_mode,
+            tiers: price.tiers?.map((tier) => ({
+              up_to: tier.up_to,
+              unit_amount: tier.unit_amount,
+              unit_amount_decimal:
+                tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
+            })),
+            recurring: price.recurring
+              ? {
+                  interval: price.recurring.interval,
+                  usage_type: price.recurring.usage_type,
+                  meter: typeof price.recurring.meter === 'string' ? price.recurring.meter : null,
+                }
+              : null,
+          })),
+          has_more: page.has_more,
+        };
+      },
+    },
+    paymentMethods: {
+      retrieve: (id) => stripe.paymentMethods.retrieve(id),
     },
     billing: {
       meters: {
@@ -241,6 +271,13 @@ function rejectUnknown(event: Record<string, unknown>, allowed: Set<string>): vo
 function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string') refuse(`${field} must be a string.`);
   return value;
+}
+
+function splitList(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
 }
 
 function requiredEnv(name: string): string {

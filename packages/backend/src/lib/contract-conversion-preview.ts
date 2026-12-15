@@ -6,6 +6,8 @@
 
 import { BillingMode } from '@filone/shared';
 
+import type Stripe from 'stripe';
+
 import { cardSetupLink } from './contract-card-setup-token.ts';
 import {
   contractAnchor,
@@ -23,7 +25,8 @@ import {
 } from './contract-conversion-material.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { findContractReplacementRefusal } from './contract-conversion-replace.ts';
-import { adoptionMismatch } from './contract-conversion-steps.ts';
+import { activeMeterId } from './contract-conversion-prices.ts';
+import { adoptShapeMismatch } from './contract-conversion-steps.ts';
 import {
   PREVIEW_TTL_MS,
   parseConversionRequest,
@@ -53,7 +56,8 @@ export interface PreviewSuccess {
   cancelAt: string | null;
   firstInvoice: PreviewMaterial['charges']['firstInvoice'];
   nextAutomatic: PreviewMaterial['charges']['nextAutomatic'];
-  prices: { feeLookupKey: string; overageLookupKey: string; action: 'reuse_or_create' };
+  prices: { feeLookupKey: string; overageLookupKey: string; action: 'reuse' };
+  invoiceEffects: PreviewMaterial['invoiceEffects'];
   closeOut: PreviewMaterial['closeOut'];
   openInvoices: PreviewMaterial['snapshot']['openInvoices'];
   customerChanges: PreviewMaterial['customerChanges'];
@@ -67,8 +71,11 @@ export async function previewContractConversion(
   const parsed = parseConversionRequest(input, deps.now);
   const loaded = await loadOrg(parsed.orgId, deps);
   assertConvertible(parsed, loaded);
-  await assertAdoptShape(parsed, deps);
-  const material = buildMaterial(parsed, loaded, deps.now);
+  const adopted = await assertAdoptShape(parsed, deps);
+  const meterId = await activeMeterId(deps);
+  const material = buildMaterial({ parsed, loaded, now: deps.now, meterId, adopted });
+  assertCanPrice(parsed, material);
+  if (adopted) await assertAdoptedItems(adopted, material, meterId, deps);
   const record = await storePreview(parsed, material, hashContractPreview(material), deps);
   return previewView(record, deps);
 }
@@ -88,7 +95,7 @@ function assertConvertible(parsed: ParsedConversionRequest, loaded: LoadedOrg): 
       ...(seen !== null ? { seenSubscriptionId: seen } : {}),
       subscriptionId: parsed.terms.stripeSubscriptionId,
     },
-    seen ?? undefined,
+    undefined,
   );
   if (message) refuseConversion('stored_subscription_unusable', message);
 }
@@ -96,40 +103,80 @@ function assertConvertible(parsed: ParsedConversionRequest, loaded: LoadedOrg): 
 async function assertAdoptShape(
   parsed: ParsedConversionRequest,
   deps: ContractConversionDeps,
-): Promise<void> {
+): Promise<Stripe.Subscription | undefined> {
   const subscriptionId = parsed.terms.stripeSubscriptionId;
-  if (parsed.mode !== 'adopt' || !subscriptionId) return;
+  if (parsed.mode !== 'adopt' || !subscriptionId) return undefined;
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const cancelAt = parsed.terms.stopDate === null ? null : `${parsed.terms.stopDate}T15:00:00.000Z`;
-  const mismatch = adoptionMismatch(subscription, parsed.terms, cancelAt, deps.now);
+  return subscription;
+}
+
+function assertCanPrice(parsed: ParsedConversionRequest, material: PreviewMaterial): void {
+  if (parsed.mode === 'create' && parsed.terms.proration === 'none') {
+    refuseConversion(
+      'proration_none_unsupported',
+      'Create mode does not accept proration none. Adopt a hand-built subscription, or prorate the first period.',
+    );
+  }
+  if (parsed.terms.overageEnabled && material.stubDays > 0) {
+    refuseConversion(
+      'stub_included_unenforceable',
+      'A mid-month contract with overage would include the full cap, not the smaller stub. Turn overage off, wait until the 1st, or adopt a hand-built subscription.',
+    );
+  }
+}
+
+async function assertAdoptedItems(
+  subscription: Stripe.Subscription,
+  material: PreviewMaterial,
+  meterId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const subscriptionId = material.terms.stripeSubscriptionId;
+  if (!subscriptionId) return;
+  const items = await deps.stripe.subscriptionItems.list({
+    subscription: subscriptionId,
+    limit: 100,
+  });
+  const mismatch = adoptShapeMismatch({
+    subscription,
+    items: items.data,
+    material,
+    meterId,
+    now: deps.now,
+  });
   if (mismatch) {
     refuseConversion(
       'adopt_shape_mismatch',
       `The hand-built subscription does not match the terms (${mismatch}).`,
     );
   }
-  const items = await deps.stripe.subscriptionItems.list({
-    subscription: subscriptionId,
-    limit: 100,
-  });
-  const licensed = items.data.filter((item) => item.price?.recurring?.usage_type === 'licensed');
-  if (licensed.length !== 1) {
-    refuseConversion(
-      'adopt_shape_mismatch',
-      'The hand-built subscription needs one licensed item.',
-    );
-  }
 }
 
-function buildMaterial(
-  parsed: ParsedConversionRequest,
-  loaded: LoadedOrg,
-  now: Date,
-): PreviewMaterial {
+function buildMaterial(input: {
+  parsed: ParsedConversionRequest;
+  loaded: LoadedOrg;
+  now: Date;
+  meterId: string;
+  adopted: Stripe.Subscription | undefined;
+}): PreviewMaterial {
+  const { parsed, loaded, now, meterId, adopted } = input;
   const anchor = contractAnchor(now);
   const charges = contractCharges(parsed.terms, parsed.extras, anchor, now);
   const cardOnFile = loaded.snapshot.defaultPaymentMethodId !== null;
   const held = parsed.terms.collectionMethod === 'charge_automatically' && !cardOnFile;
+  const taxFromAdopt = adopted ? adopted.automatic_tax?.enabled === true : undefined;
+  const snapshot =
+    taxFromAdopt === undefined
+      ? loaded.snapshot
+      : { ...loaded.snapshot, automaticTaxEnabled: taxFromAdopt };
+  const closeOut = closeOutFor({
+    mode: parsed.mode,
+    targetSubscriptionId: parsed.terms.stripeSubscriptionId,
+    seenSubscriptionId: snapshot.seenSubscriptionId,
+    stripeStatus: snapshot.stripeStatus,
+    cardOnFile,
+    billingMode: snapshot.billingMode,
+  });
   return {
     orgId: parsed.orgId,
     mode: parsed.mode,
@@ -140,11 +187,11 @@ function buildMaterial(
     stubDays: anchor.stubDays,
     daysInMonth: anchor.daysInMonth,
     charges,
-    snapshot: loaded.snapshot,
+    snapshot,
     customerChanges: customerChangesFor({
       billingEmail: parsed.extras.billingEmail,
-      customerEmail: loaded.snapshot.customerEmail,
-      automaticTaxEnabled: loaded.snapshot.automaticTaxEnabled,
+      customerEmail: snapshot.customerEmail,
+      automaticTaxEnabled: snapshot.automaticTaxEnabled,
       taxId: parsed.extras.taxId,
     }),
     card: {
@@ -153,20 +200,20 @@ function buildMaterial(
       held,
       setupUrl: null,
     },
-    closeOut: closeOutFor({
-      mode: parsed.mode,
-      targetSubscriptionId: parsed.terms.stripeSubscriptionId,
-      seenSubscriptionId: loaded.snapshot.seenSubscriptionId,
-      stripeStatus: loaded.snapshot.stripeStatus,
-      cardOnFile,
-    }),
+    closeOut,
     prices: {
       feeLookupKey: feeLookupKey(parsed.terms),
       overageLookupKey: overageLookupKey(
         parsed.terms,
         parsed.extras.capTb,
         charges.overageCentsPerTbMonth,
+        meterId,
       ),
+    },
+    invoiceEffects: {
+      openInvoiceIdsLeftOpen: [...snapshot.openInvoices.map((invoice) => invoice.id)].sort(),
+      closeOutCreatesInvoice: closeOut.action === 'final_usage_bill',
+      firstInvoiceHeldAsDraft: true,
     },
   };
 }
@@ -186,6 +233,7 @@ async function storePreview(
     orgId: parsed.orgId,
     conversionId: open?.conversionId ?? deps.newId(),
     state: 'previewed',
+    version: (open?.version ?? 0) + 1,
     attempt: 0,
     previewHash: hash,
     previewExpiresAt: new Date(deps.now.getTime() + PREVIEW_TTL_MS).toISOString(),
@@ -216,6 +264,7 @@ export function previewView(
     cardSetupUrl: cardSetupLink({
       secret: deps.cardSetupTokenSecret,
       baseUrl: deps.cardSetupBaseUrl,
+      enabled: deps.cardConversionEnabled,
       record,
       now: deps.now,
     }),
@@ -232,7 +281,8 @@ export function previewView(
     cancelAt: material.charges.cancelAt,
     firstInvoice: material.charges.firstInvoice,
     nextAutomatic: material.charges.nextAutomatic,
-    prices: { ...material.prices, action: 'reuse_or_create' },
+    prices: { ...material.prices, action: 'reuse' },
+    invoiceEffects: material.invoiceEffects,
     closeOut: material.closeOut,
     openInvoices: material.snapshot.openInvoices,
     customerChanges: material.customerChanges,

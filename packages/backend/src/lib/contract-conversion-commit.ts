@@ -222,7 +222,7 @@ function refusalForCanceledTransaction(
   const [profile, billing] = reasons;
   if (profile?.Code === 'ConditionalCheckFailed') return ContractSubscriptionRefusal.OrgDeleting;
   if (billing?.Code === 'ConditionalCheckFailed') return ContractRowWriteRefusal.ConcurrentChange;
-  return undefined;
+  return ContractRowWriteRefusal.TransactionCanceled;
 }
 
 function equalsOrAbsent(

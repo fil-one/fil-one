@@ -1,20 +1,17 @@
-// The live card, read again before a card conversion writes anything.
+// The card this conversion will charge, read again before a card conversion writes.
 //
-// A card saved for the hold is not enough on its own. Apply uses the payment
-// method on the customer right now, and only when it is the one this
-// conversion's Checkout session saved, or the one the preview already showed.
-// The card-conversion switch stays off until that first invoice can be held
-// as a draft. Neither check switches the contract to an emailed invoice.
-
-import type Stripe from 'stripe';
+// A card saved at Checkout is attached to the customer and is not made the
+// customer's invoice default until the old subscription has been closed out.
+// Making it the default earlier would let the old trial or self-serve
+// subscription charge it. Apply checks that the saved card, or the card the
+// preview already showed, is an unexpired card owned by this customer.
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { defaultPaymentMethodId } from './contract-conversion-load.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
-const CARD_REQUIRED =
-  'A card contract needs a default card. It was not switched to an emailed invoice.';
+const CARD_REQUIRED = 'A card contract needs a card. It was not switched to an emailed invoice.';
 
 export async function assertUsableDefaultCard(
   record: ConversionRecord,
@@ -27,24 +24,57 @@ export async function assertUsableDefaultCard(
       'Card contracts stay off until the first-invoice hold is proven. It was not switched to an emailed invoice.',
     );
   }
-  const customer = await deps.stripe.customers.retrieve(
-    record.material.snapshot.storedStripeCustomerId,
-  );
-  const live = liveDefaultCard(customer);
+  const customerId = record.material.snapshot.storedStripeCustomerId;
+  const customer = await deps.stripe.customers.retrieve(customerId);
+  if ('deleted' in customer && customer.deleted) {
+    refuseConversion('card_required', CARD_REQUIRED);
+  }
   const saved = record.cardPaymentMethodId;
   if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
-  const expected = saved ?? record.material.snapshot.defaultPaymentMethodId;
-  if (!live || live !== expected) {
+  const methodId = saved ?? record.material.snapshot.defaultPaymentMethodId;
+  if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
+  if (!saved) {
+    const live = defaultPaymentMethodId(customer);
+    if (live !== methodId) {
+      refuseConversion(
+        'card_required',
+        'The default card changed after the preview. It was not switched to an emailed invoice.',
+      );
+    }
+  }
+  const method = await deps.stripe.paymentMethods.retrieve(methodId);
+  if (method.type !== 'card' || idOf(method.customer) !== customerId) {
     refuseConversion(
       'card_required',
-      saved
-        ? 'The default card is not the card this conversion saved. It was not switched to an emailed invoice.'
-        : CARD_REQUIRED,
+      'The card is not an attached card owned by this customer. It was not switched to an emailed invoice.',
+    );
+  }
+  if (cardExpired(method.card, deps.now)) {
+    refuseConversion(
+      'card_required',
+      'The card is expired. It was not switched to an emailed invoice.',
     );
   }
 }
 
-function liveDefaultCard(customer: Stripe.Customer | Stripe.DeletedCustomer): string | null {
-  if ('deleted' in customer && customer.deleted) return null;
-  return defaultPaymentMethodId(customer);
+function cardExpired(
+  card: { exp_month: number; exp_year: number } | null | undefined,
+  now: Date,
+): boolean {
+  if (!card) return true;
+  const expiresAt = Date.UTC(card.exp_year, card.exp_month, 1);
+  return now.getTime() >= expiresAt;
+}
+
+function idOf(value: unknown): string | undefined {
+  if (typeof value === 'string' && value) return value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string'
+  ) {
+    return value.id;
+  }
+  return undefined;
 }

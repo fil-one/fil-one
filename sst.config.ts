@@ -1076,15 +1076,16 @@ export default $config({
     // in-app card form refuse every manual row whether or not this is true.
     const contractCardSetupEnabled = 'false';
 
-    // Off on every stage, including production. Preview and status still run.
-    // Apply, release, and holding a first invoice write nothing until Dom
-    // sets this to true after a sandbox rehearsal.
-    const contractConversionApplyEnabled = 'false';
-
-    // Off on every stage, including production. A charge_automatically
-    // conversion does not apply until the first-invoice draft hold is proven
-    // for a card subscription. An emailed invoice is not gated by this.
-    const contractCardConversionEnabled = 'false';
+    // Keyed by stage. Production is a literal false and an empty allowlist,
+    // so a stage variable cannot turn apply, card conversion, or approval on.
+    // Other stages are false too until a sandbox rehearsal changes this file.
+    // Production approval and release stay empty until Dom's dashboard actor
+    // id is written into the production approver entry. Do not invent that id.
+    const contractConversionStage = isProduction
+      ? { apply: 'false', card: 'false', allowlist: '', approvers: '' }
+      : { apply: 'false', card: 'false', allowlist: '', approvers: '' };
+    const contractConversionApplyEnabled = contractConversionStage.apply;
+    const contractCardConversionEnabled = contractConversionStage.card;
 
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
@@ -1187,17 +1188,17 @@ export default $config({
     // Invoke-only. No URL and not in the route manifest. The dashboard role is
     // not granted invoke here; that stays a separate approval. Apply is off
     // until CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
-    // linked: the actions below are the whole grant. UserInfoTable is linked
-    // because tenant sync reads the profile through Resource.UserInfoTable,
-    // which is wider than the GetItem and ConditionCheck the conversion itself
-    // uses. StripeSecretKey is not linked. The restricted key is.
+    // linked: the actions below are the whole grant. UserInfoTable is not
+    // linked either. Tenant sync reads the profile through USER_INFO_TABLE_NAME,
+    // and the conversion's own fence is a ConditionCheck. StripeSecretKey is
+    // not linked. The restricted key is, and it stays read-only for prices
+    // and products.
     const contractConversion = createFn('ContractConversion', {
       handler: 'packages/backend/src/handlers/convert-contract.handler',
       link: [
         contractConversionStripeKey,
         contractCardSetupTokenKey,
         stripePriceId,
-        userInfoTable,
         ...managementApiTokens,
       ],
       environment: {
@@ -1209,12 +1210,17 @@ export default $config({
         WEBSITE_URL: siteUrl,
         CONTRACT_CONVERSION_APPLY_ENABLED: contractConversionApplyEnabled,
         CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
-        CONTRACT_CONVERSION_ALLOWLIST: '',
+        CONTRACT_CONVERSION_ALLOWLIST: contractConversionStage.allowlist,
+        CONTRACT_CONVERSION_APPROVER_ALLOWLIST: contractConversionStage.approvers,
       },
       permissions: [
         {
           actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
           resources: [billingTable.arn],
+        },
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:ConditionCheckItem'],
+          resources: [userInfoTable.arn],
         },
       ],
       timeout: '60 seconds',
@@ -1657,7 +1663,17 @@ export default $config({
       },
       'contract-card-setup': {
         extraLink: [contractCardSetupTokenKey],
-        extraEnv: { WEBSITE_URL: siteUrl },
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+        },
+      },
+      'contract-card-setup-submit': {
+        extraLink: [contractCardSetupTokenKey],
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+        },
       },
       'create-portal-session': {
         // ALLOWED_REDIRECT_ORIGINS so the Stripe return_url can follow the alias

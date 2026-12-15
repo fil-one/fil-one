@@ -1,13 +1,17 @@
 // Checkout setup for a contract that is held until a card is saved.
 //
 // This uses the app Stripe key, not the conversion key. It creates a setup
-// session and, on that session's completion, saves that session's card as the
-// customer's invoice default. It does not activate, cancel, or charge, and it
-// does not call apply. A completion for any session but the latest one is ignored.
+// session and, on completion, records that session's card. It does not set the
+// customer's invoice default: that would let the old subscription charge the
+// new card. Apply sets the default only after the old subscription is closed.
+// A completion for any session this conversion created can save the card.
+// Checkout is created on POST, after the confirm page. payment_method_types
+// is omitted: the sandbox rejected it.
 
 import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import type Stripe from 'stripe';
 
+import { alertContractBillingIssue, ContractBillingAlertKind } from './contract-billing-alert.ts';
 import {
   CARD_SETUP_CONSENT,
   CARD_SETUP_PURPOSE,
@@ -49,7 +53,18 @@ interface PaymentMethodShape {
   id: string;
   type: string;
   customer: string | { id: string } | null;
+  card?: { exp_month: number; exp_year: number } | null;
 }
+
+export type CardSetupCompletion =
+  | { outcome: 'saved' }
+  | {
+      outcome: 'ignored';
+      alert: boolean;
+      reason: string;
+      orgId?: string;
+      customerId?: string;
+    };
 
 export interface CheckoutSessionShape {
   id: string;
@@ -67,7 +82,14 @@ export async function startContractCardSetup(input: {
   dynamo: DynamoDBClient;
   billingTableName: string;
   stripe: CardSetupStripe;
+  enabled: boolean;
 }): Promise<string> {
+  if (!input.enabled) {
+    refuseConversion(
+      'card_conversion_unproven',
+      'Card setup stays off until the first-invoice hold is proven.',
+    );
+  }
   const token = verifyCardSetupToken(input.token, input.secret, input.now);
   if (!token) refuseConversion('invalid_input', 'This link cannot save a card.');
   const record = await requireOpenHold(token, input);
@@ -91,20 +113,38 @@ export async function completeContractCardSetup(input: {
   dynamo: DynamoDBClient;
   billingTableName: string;
   stripe: CardSetupStripe;
-}): Promise<'saved' | 'ignored'> {
-  if (input.session.mode !== 'setup') return 'ignored';
-  if (input.session.metadata?.purpose !== CARD_SETUP_PURPOSE) return 'ignored';
+}): Promise<CardSetupCompletion> {
+  if (input.session.mode !== 'setup') return ignored('not_setup', false);
+  if (input.session.metadata?.purpose !== CARD_SETUP_PURPOSE)
+    return ignored('not_card_setup', false);
   const orgId = input.session.metadata.orgId;
   const conversionId = input.session.metadata.filone_conversion_id;
   const customerId = idOf(input.session.customer);
-  if (!orgId || !conversionId || !customerId) return 'ignored';
+  if (!orgId || !conversionId || !customerId) {
+    return ignored('missing_metadata', true, {
+      ...(orgId ? { orgId } : {}),
+      ...(customerId ? { customerId } : {}),
+    });
+  }
   const store = conversionStore(input.dynamo, input.billingTableName);
   const record = await store.get(orgId, conversionId);
-  if (!record || record.cardSetupSessionId !== input.session.id) return 'ignored';
-  if (record.material.snapshot.storedStripeCustomerId !== customerId) return 'ignored';
-  if (record.material.terms.collectionMethod !== 'charge_automatically') return 'ignored';
-  const paymentMethodId = await cardFromThisSession(input.session, customerId, input.stripe);
-  if (!paymentMethodId) return 'ignored';
+  const known =
+    record?.cardSetupSessionIds?.includes(input.session.id) === true ||
+    record?.cardSetupSessionId === input.session.id;
+  if (!record || !known) return ignored('unknown_session', true, { orgId, customerId });
+  if (record.material.snapshot.storedStripeCustomerId !== customerId) {
+    return ignored('wrong_customer', true, { orgId, customerId });
+  }
+  if (record.material.terms.collectionMethod !== 'charge_automatically') {
+    return ignored('not_a_card_contract', true, { orgId, customerId });
+  }
+  const paymentMethodId = await cardFromThisSession(
+    input.session,
+    customerId,
+    input.stripe,
+    input.now,
+  );
+  if (!paymentMethodId) return ignored('unusable_card', true, { orgId, customerId });
   const noted = await store.noteCardReady({
     orgId,
     conversionId,
@@ -112,11 +152,16 @@ export async function completeContractCardSetup(input: {
     paymentMethodId,
     now: input.now,
   });
-  if (!noted) return 'ignored';
-  await input.stripe.customers.update(customerId, {
-    invoice_settings: { default_payment_method: paymentMethodId },
-  });
-  return 'saved';
+  if (!noted) return ignored('card_already_recorded', true, { orgId, customerId });
+  return { outcome: 'saved' };
+}
+
+function ignored(
+  reason: string,
+  alert: boolean,
+  ids?: { orgId?: string; customerId?: string },
+): CardSetupCompletion {
+  return { outcome: 'ignored', alert, reason, ...ids };
 }
 
 export function cardSetupStripe(stripe: Stripe): CardSetupStripe {
@@ -143,7 +188,6 @@ export function checkoutParams(token: CardSetupToken, baseUrl: string): Record<s
   return {
     mode: 'setup',
     customer: token.customerId,
-    payment_method_types: ['card'],
     custom_text: { submit: { message: CARD_SETUP_CONSENT } },
     success_url: `${base}/api/billing/contract-card-setup?result=saved`,
     cancel_url: `${base}/api/billing/contract-card-setup?result=cancelled`,
@@ -172,6 +216,12 @@ async function requireOpenHold(
   if (!record || record.orgId !== token.orgId) {
     refuseConversion('conversion_not_found', 'No conversion was stored for that link.');
   }
+  if (token.previewHash !== record.previewHash) {
+    refuseConversion('invalid_input', 'This link cannot save a card.');
+  }
+  if (!record.material.card.held) {
+    refuseConversion('card_required', 'This conversion is not waiting for a card.');
+  }
   if (record.material.snapshot.storedStripeCustomerId !== token.customerId) {
     refuseConversion('wrong_customer', 'This link is for a different customer.');
   }
@@ -191,6 +241,7 @@ async function cardFromThisSession(
   session: CheckoutSessionShape,
   customerId: string,
   stripe: CardSetupStripe,
+  now: Date,
 ): Promise<string | undefined> {
   const setupIntentId = idOf(session.setup_intent);
   if (!setupIntentId) return undefined;
@@ -201,7 +252,16 @@ async function cardFromThisSession(
   if (!paymentMethodId) return undefined;
   const method = await stripe.paymentMethods.retrieve(paymentMethodId);
   if (method.type !== 'card' || idOf(method.customer) !== customerId) return undefined;
+  if (cardExpired(method.card, now)) return undefined;
   return method.id;
+}
+
+function cardExpired(
+  card: { exp_month: number; exp_year: number } | null | undefined,
+  now: Date,
+): boolean {
+  if (!card) return true;
+  return now.getTime() >= Date.UTC(card.exp_year, card.exp_month, 1);
 }
 
 function idOf(value: unknown): string | undefined {
@@ -215,6 +275,24 @@ function idOf(value: unknown): string | undefined {
     return value.id;
   }
   return undefined;
+}
+
+export async function recordCheckoutCardSetup(input: {
+  session: Stripe.Checkout.Session;
+  now: Date;
+  dynamo: DynamoDBClient;
+  billingTableName: string;
+  stripe: CardSetupStripe;
+}): Promise<void> {
+  const completion = await completeContractCardSetup(input);
+  if (completion.outcome !== 'ignored' || !completion.alert) return;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.CardSetupIgnored,
+    eventType: 'checkout.session.completed',
+    ...(completion.orgId ? { orgId: completion.orgId } : {}),
+    ...(completion.customerId ? { customerId: completion.customerId } : {}),
+    reason: completion.reason,
+  });
 }
 
 export function isCardSetupRefusal(error: unknown): error is ContractConversionRefused {

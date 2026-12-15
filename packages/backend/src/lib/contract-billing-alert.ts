@@ -27,6 +27,8 @@ export const ContractBillingAlertKind = {
    * another subscription. The row is not repointed.
    */
   ReplacementSubscription: 'replacement_subscription',
+  /** A card-setup Checkout completion was ignored instead of saving a card. */
+  CardSetupIgnored: 'card_setup_ignored',
 } as const;
 export type ContractBillingAlertKind =
   (typeof ContractBillingAlertKind)[keyof typeof ContractBillingAlertKind];

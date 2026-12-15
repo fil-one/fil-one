@@ -6,6 +6,8 @@
 // Leaving storageUsed off is deliberate: it moves on its own and is not a
 // reason to refuse a conversion that was just previewed.
 
+import { BillingMode } from '@filone/shared';
+
 import { canonicalJson } from './contract-conversion-charges.ts';
 import type { ContractCharges } from './contract-conversion-charges.ts';
 import type {
@@ -67,6 +69,18 @@ export interface PreviewMaterial {
   };
   closeOut: CloseOutPlan;
   prices: { feeLookupKey: string; overageLookupKey: string };
+  /**
+   * What the approved preview does to invoices.
+   *
+   * Open invoices stay open. The first contract invoice is a draft until
+   * release. A final usage bill is the only close-out that asks Stripe for
+   * an invoice.
+   */
+  invoiceEffects: {
+    openInvoiceIdsLeftOpen: string[];
+    closeOutCreatesInvoice: boolean;
+    firstInvoiceHeldAsDraft: true;
+  };
 }
 
 export function sameSnapshot(left: ContractSnapshot, right: ContractSnapshot): boolean {
@@ -84,6 +98,45 @@ export function sameSnapshotIgnoringCard(left: ContractSnapshot, right: Contract
     { ...left, defaultPaymentMethodId: null },
     { ...right, defaultPaymentMethodId: null },
   );
+}
+
+/**
+ * The billing snapshot a retry should still see.
+ *
+ * Steps that already ran changed the row on purpose. A later write compares
+ * against that expected row, not against the preview's original copy, and
+ * not against a row that drifted further. The card is ignored: a saved card
+ * is checked on its own.
+ */
+export function snapshotExpectedNow(
+  material: PreviewMaterial,
+  completedSteps: readonly string[],
+  stripeSubscriptionId: string | undefined,
+  loaded: ContractSnapshot,
+): ContractSnapshot {
+  const committed = completedSteps.includes('commit_contract_row');
+  const manual =
+    committed ||
+    completedSteps.includes('manual_row') ||
+    material.snapshot.subscriptionStatus === 'manual';
+  const emailChanged =
+    completedSteps.includes('customer_updates') && material.customerChanges.email;
+  return {
+    ...material.snapshot,
+    subscriptionStatus: manual ? 'manual' : material.snapshot.subscriptionStatus,
+    ...(committed && stripeSubscriptionId
+      ? {
+          billingMode: BillingMode.Contract,
+          seenSubscriptionId: stripeSubscriptionId,
+          stripeStatus: loaded.stripeStatus,
+          openInvoices: loaded.openInvoices,
+          automaticTaxEnabled: loaded.automaticTaxEnabled,
+        }
+      : {}),
+    ...(emailChanged
+      ? { customerEmail: material.customerChanges.email?.to ?? loaded.customerEmail }
+      : {}),
+  };
 }
 
 function normalizeSnapshot(snapshot: ContractSnapshot): ContractSnapshot {
@@ -117,9 +170,16 @@ export function closeOutFor(input: {
   seenSubscriptionId: string | null;
   stripeStatus: string | null;
   cardOnFile: boolean;
+  billingMode?: string | null;
 }): CloseOutPlan {
   const oldId = input.seenSubscriptionId;
-  if (!oldId || (input.mode === 'adopt' && oldId === input.targetSubscriptionId)) {
+  const ended = input.stripeStatus === 'canceled' || input.stripeStatus === 'incomplete_expired';
+  if (
+    !oldId ||
+    ended ||
+    input.billingMode === BillingMode.Contract ||
+    (input.mode === 'adopt' && oldId === input.targetSubscriptionId)
+  ) {
     return { action: 'none', subscriptionId: null, collection: null };
   }
   if (input.stripeStatus === 'trialing') {

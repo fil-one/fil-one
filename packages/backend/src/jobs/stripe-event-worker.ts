@@ -47,7 +47,7 @@ import {
   syncTenantStatusInProvisionedNetworks,
 } from '../lib/region-helpers.ts';
 import { subscriptionSuperseded } from '../lib/billing-identity.ts';
-import { cardSetupStripe, completeContractCardSetup } from '../lib/contract-card-setup.ts';
+import { cardSetupStripe, recordCheckoutCardSetup } from '../lib/contract-card-setup.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import {
   conversionHoldInvoker,
@@ -141,11 +141,8 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
       return;
     }
     case 'checkout.session.completed': {
-      const session = stripeEvent.data.object as Stripe.Checkout.Session;
-      await completeContractCardSetup({
-        // The event object is the Checkout session. The helper reads its id,
-        // mode, customer, setup intent, and metadata.
-        session,
+      await recordCheckoutCardSetup({
+        session: stripeEvent.data.object as Stripe.Checkout.Session,
         now: new Date(),
         dynamo: getDynamoClient(),
         billingTableName: Resource.BillingTable.name,

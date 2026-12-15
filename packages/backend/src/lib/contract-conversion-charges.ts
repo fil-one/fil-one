@@ -174,9 +174,10 @@ export function overageLookupKey(
   terms: CanonicalContractTerms,
   capTb: string,
   rateCents: string,
+  meterId: string,
 ): string {
   const cap = capTb.replaceAll('.', 'p');
-  return `filone_contract_overage_${terms.currency}_${rateCents}_${cap}`.slice(0, 200);
+  return `filone_contract_overage_${terms.currency}_${meterId}_${rateCents}_${cap}`.slice(0, 200);
 }
 
 /** sha256 hex of the material. Key order is fixed by sorting. */

@@ -10,12 +10,17 @@
 // to Stripe for a conversion, including that release. A daily reminder that a
 // draft is still waiting is not built; status reports waitingForRelease.
 
+import type Stripe from 'stripe';
+
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import { cardSetupLink } from './contract-card-setup-token.ts';
 import { ContractBillingWriteUnknown } from './contract-conversion-commit.ts';
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { loadOrg } from './contract-conversion-load.ts';
-import { sameSnapshotIgnoringCard } from './contract-conversion-material.ts';
+import { sameSnapshotIgnoringCard, snapshotExpectedNow } from './contract-conversion-material.ts';
+import { collectInvoiceForRelease } from './contract-conversion-release.ts';
+import { ensureContractPrices } from './contract-conversion-prices.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -67,15 +72,19 @@ export async function applyContractConversion(
 ): Promise<ApplySuccess | ConversionFailure> {
   if (!deps.applyEnabled)
     refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
-  assertApproval(input, deps);
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  assertApproval(input, record, deps);
   assertPreview(record, input, deps);
+  assertAnchorStillAhead(record, deps);
   const decision = attemptDecision(record, input.attempt);
   if (decision === 'stale')
     refuseConversion('stale_attempt', 'That attempt does not match this conversion.');
   if (decision === 'replay-success') return applyView(record);
   if (decision === 'replay-failure') return failureView(record);
-  if (record.completedSteps.length === 0) await assertUnchanged(record, deps);
+  await assertUnchanged(record, deps);
+  if (record.material.mode === 'create' && !record.completedSteps.includes('create_subscription')) {
+    await ensureContractPrices(record, deps);
+  }
   await assertUsableDefaultCard(record, deps);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claim({
     orgId: input.orgId,
@@ -96,7 +105,17 @@ export async function applyContractConversion(
   return runSteps(record, deps);
 }
 
-function assertApproval(input: ApplyInput, deps: ContractConversionDeps): void {
+function assertApproval(
+  input: ApplyInput,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): void {
+  if (input.requester.id !== record.requesterId) {
+    refuseConversion(
+      'requester_mismatch',
+      'The requester is not the person who stored this preview.',
+    );
+  }
   if (input.requester.id === input.approver.id) {
     refuseConversion(
       'approver_is_requester',
@@ -106,8 +125,8 @@ function assertApproval(input: ApplyInput, deps: ContractConversionDeps): void {
   if (!deps.allowlist.includes(input.requester.id)) {
     refuseConversion('requester_not_allowed', 'The requester is not on the conversion allowlist.');
   }
-  if (!deps.allowlist.includes(input.approver.id)) {
-    refuseConversion('approver_not_allowed', 'The approver is not on the conversion allowlist.');
+  if (!deps.approverAllowlist.includes(input.approver.id)) {
+    refuseConversion('approver_not_allowed', 'The approver is not on the approver list.');
   }
 }
 
@@ -122,8 +141,22 @@ function assertPreview(
       'The approved hash does not match the stored preview.',
     );
   }
-  if (record.previewExpiresAt <= deps.now.toISOString()) {
+  const firstClaim = record.state === 'previewed' && record.completedSteps.length === 0;
+  if (firstClaim && record.previewExpiresAt <= deps.now.toISOString()) {
     refuseConversion('preview_expired', 'The stored preview has expired.');
+  }
+}
+
+function assertAnchorStillAhead(record: ConversionRecord, deps: ContractConversionDeps): void {
+  const subscriptionReady =
+    record.completedSteps.includes('create_subscription') ||
+    record.completedSteps.includes('adopt_verify');
+  if (subscriptionReady) return;
+  if (record.material.anchorAt < deps.now.toISOString()) {
+    refuseConversion(
+      'anchor_passed',
+      'The stored billing anchor has passed. Preview again before applying.',
+    );
   }
 }
 
@@ -132,7 +165,13 @@ async function assertUnchanged(
   deps: ContractConversionDeps,
 ): Promise<void> {
   const loaded = await loadOrg(record.orgId, deps);
-  if (!sameSnapshotIgnoringCard(loaded.snapshot, record.material.snapshot)) {
+  const expected = snapshotExpectedNow(
+    record.material,
+    record.completedSteps,
+    record.stripeSubscriptionId,
+    loaded.snapshot,
+  );
+  if (!sameSnapshotIgnoringCard(loaded.snapshot, expected)) {
     refuseConversion('preview_drift', 'Stripe or the billing row changed after the preview.');
   }
 }
@@ -157,28 +196,39 @@ async function runSteps(
   const steps = record.material.mode === 'create' ? CREATE_STEPS : ADOPT_STEPS;
   for (const step of steps) {
     if (record.completedSteps.includes(step)) continue;
-    if (deps.failAtStep === step) {
-      return failStep(
-        record,
-        step,
-        new ContractConversionRefused('step_failed', `Injected failure at ${step}.`),
-        deps,
-      );
-    }
-    try {
-      await runConversionStep(step, record, deps);
-    } catch (error) {
-      return failStep(record, step, error, deps);
-    }
-    record.completedSteps = [...record.completedSteps, step];
-    if (isCustomerVisibleStep(step)) record.anythingWritten = true;
-    record.safeToClose = !record.anythingWritten && !record.outcomeUncertain;
-    if (!(await persist(record, deps))) return uncertain(record, step);
+    const stopped = await advanceStep(record, step, deps);
+    if (stopped) return stopped;
   }
   record.state = 'succeeded';
   record.safeToClose = false;
   if (!(await persist(record, deps))) return uncertain(record, 'succeeded');
   return applyView(record);
+}
+
+async function advanceStep(
+  record: ConversionRecord,
+  step: string,
+  deps: ContractConversionDeps,
+): Promise<ConversionFailure | undefined> {
+  if (record.completedSteps.length > 0) await assertUnchanged(record, deps);
+  if (deps.failAtStep === step) {
+    return failStep(
+      record,
+      step,
+      new ContractConversionRefused('step_failed', `Injected failure at ${step}.`),
+      deps,
+    );
+  }
+  try {
+    await runConversionStep(step, record, deps);
+  } catch (error) {
+    return failStep(record, step, error, deps);
+  }
+  record.completedSteps = [...record.completedSteps, step];
+  if (isCustomerVisibleStep(step)) record.anythingWritten = true;
+  record.safeToClose = !record.anythingWritten && !record.outcomeUncertain;
+  if (!(await persist(record, deps))) return uncertain(record, step);
+  return undefined;
 }
 
 async function failStep(
@@ -299,6 +349,7 @@ export async function statusContractConversion(
     cardSetupUrl: cardSetupLink({
       secret: deps.cardSetupTokenSecret,
       baseUrl: deps.cardSetupBaseUrl,
+      enabled: deps.cardConversionEnabled,
       record,
       now: deps.now,
     }),
@@ -312,36 +363,49 @@ export async function releaseFirstInvoice(
 ): Promise<{ ok: true; action: 'release'; invoiceId: string; waitingForRelease: false }> {
   if (!deps.applyEnabled)
     refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
-  if (!deps.allowlist.includes(input.actor.id)) {
-    refuseConversion('requester_not_allowed', 'The actor is not on the conversion allowlist.');
+  if (!deps.approverAllowlist.includes(input.actor.id)) {
+    refuseConversion('approver_not_allowed', 'The actor is not on the approver list.');
   }
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  if (
+    record.material.terms.collectionMethod === 'charge_automatically' &&
+    !deps.cardConversionEnabled
+  ) {
+    refuseConversion(
+      'card_conversion_unproven',
+      'Card contracts stay off until the first-invoice hold is proven.',
+    );
+  }
   if (!record.firstInvoice)
     refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
-  await finalizeAndSend(record, deps);
-  record.firstInvoice = { ...record.firstInvoice, waitingForRelease: false };
-  await conversionStore(deps.dynamo, deps.billingTableName).save(record);
+  const invoice = await collectInvoiceForRelease(record, deps);
+  const releasedAt = deps.now.toISOString();
+  record.firstInvoice = {
+    ...record.firstInvoice,
+    waitingForRelease: false,
+    paymentStatus: invoice.status ?? undefined,
+    ...(record.material.terms.collectionMethod === 'send_invoice' ? { sentAt: releasedAt } : {}),
+    releasedBy: input.actor.id,
+    releasedAt,
+  };
+  record.releasedBy = input.actor.id;
+  record.releasedAt = releasedAt;
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
+  await store.recordAudit({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    kind: 'release',
+    actorId: input.actor.id,
+    at: releasedAt,
+    previewHash: record.previewHash,
+  });
+  await store.save(record);
   return {
     ok: true,
     action: 'release',
     invoiceId: record.firstInvoice.id,
     waitingForRelease: false,
   };
-}
-
-async function finalizeAndSend(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const invoiceId = record.firstInvoice?.id;
-  if (!invoiceId)
-    refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
-  const invoice = await deps.stripe.invoices.retrieve(invoiceId);
-  if (invoice.status !== 'draft') return;
-  const finalized = await deps.stripe.invoices.finalizeInvoice(invoiceId);
-  if (record.material.terms.collectionMethod === 'send_invoice') {
-    await deps.stripe.invoices.sendInvoice(finalized.id);
-  }
 }
 
 export async function closeContractConversion(
@@ -358,8 +422,19 @@ export async function closeContractConversion(
       'Something was written, so this conversion cannot be closed.',
     );
   }
+  const closedAt = deps.now.toISOString();
   record.state = 'closed';
+  record.closedBy = input.actor.id;
+  record.closedAt = closedAt;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
+  await store.recordAudit({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    kind: 'close',
+    actorId: input.actor.id,
+    at: closedAt,
+    previewHash: record.previewHash,
+  });
   await store.save(record);
   await store.release(record.orgId);
   return { ok: true, action: 'close', state: 'closed' };
@@ -372,10 +447,13 @@ export async function holdContractInvoice(
   if (!deps.applyEnabled)
     refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  if (record.firstInvoice && record.firstInvoice.id !== input.invoiceId) {
-    return { ok: true, action: 'hold_invoice', held: false, invoiceId: input.invoiceId };
+  const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
+  assertHoldableInvoice(record, invoice);
+  const later = record.firstInvoice !== undefined && record.firstInvoice.id !== invoice.id;
+  const updated = await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
+  if (later) {
+    return { ok: true, action: 'hold_invoice', held: true, invoiceId: updated.id };
   }
-  const updated = await deps.stripe.invoices.update(input.invoiceId, { auto_advance: false });
   record.firstInvoice = {
     id: updated.id,
     amountCents: String(updated.amount_due ?? 0),
@@ -389,6 +467,31 @@ export async function holdContractInvoice(
   };
   await conversionStore(deps.dynamo, deps.billingTableName).save(record);
   return { ok: true, action: 'hold_invoice', held: true, invoiceId: updated.id };
+}
+
+function assertHoldableInvoice(record: ConversionRecord, invoice: Stripe.Invoice): void {
+  const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+  if (customer !== record.material.snapshot.storedStripeCustomerId) {
+    refuseConversion('wrong_customer', 'The invoice belongs to a different customer.');
+  }
+  const subscription = invoiceSubscriptionId(invoice);
+  if (!record.stripeSubscriptionId || subscription !== record.stripeSubscriptionId) {
+    refuseConversion('invoice_not_held', "The invoice is not on this conversion's subscription.");
+  }
+  if (invoice.status !== 'draft') {
+    refuseConversion('invoice_not_draft', 'Only a draft invoice can be held.');
+  }
+  if (
+    record.firstInvoice &&
+    record.firstInvoice.id === invoice.id &&
+    !record.firstInvoice.waitingForRelease
+  ) {
+    refuseConversion('invoice_already_released', 'A released invoice is not put back on hold.');
+  }
+  const marked = invoice.metadata?.filone_conversion_id;
+  if (marked && marked !== record.conversionId) {
+    refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
+  }
 }
 
 async function requireRecord(

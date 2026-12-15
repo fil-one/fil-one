@@ -3577,7 +3577,7 @@ describe('stripe-event-worker handler', () => {
   });
 
   describe('checkout.session.completed', () => {
-    it('saves the card from this session as the customer default and does not change the subscription', async () => {
+    it('records the card from this session and does not make it the customer default', async () => {
       mockSetupIntentsRetrieve.mockResolvedValue({
         id: 'seti_one',
         status: 'succeeded',
@@ -3588,6 +3588,7 @@ describe('stripe-event-worker handler', () => {
         id: 'pm_saved',
         type: 'card',
         customer: MOCK_CUSTOMER_ID,
+        card: { exp_month: 12, exp_year: 2030 },
       });
       ddbMock.on(GetItemCommand).resolves({
         Item: marshall({
@@ -3595,6 +3596,7 @@ describe('stripe-event-worker handler', () => {
           conversionId: 'cc_any',
           state: 'previewed',
           cardSetupSessionId: 'cs_current',
+          cardSetupSessionIds: ['cs_current'],
           material: {
             snapshot: { storedStripeCustomerId: MOCK_CUSTOMER_ID },
             terms: { collectionMethod: 'charge_automatically' },
@@ -3615,7 +3617,7 @@ describe('stripe-event-worker handler', () => {
 
       await deliver();
 
-      expect(mockCustomersUpdate).toHaveBeenCalledWith(MOCK_CUSTOMER_ID, {
+      expect(mockCustomersUpdate).not.toHaveBeenCalledWith(MOCK_CUSTOMER_ID, {
         invoice_settings: { default_payment_method: 'pm_saved' },
       });
       expect(mockSetupIntentsRetrieve).toHaveBeenCalledWith('seti_one');

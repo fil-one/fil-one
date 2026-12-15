@@ -110,6 +110,7 @@ function refusalForManualWrite(
 ):
   | typeof ContractRowWriteRefusal.ConcurrentChange
   | typeof ContractRowWriteRefusal.TransactionConflict
+  | typeof ContractRowWriteRefusal.TransactionCanceled
   | typeof ContractSubscriptionRefusal.OrgDeleting
   | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
@@ -123,7 +124,7 @@ function refusalForManualWrite(
   const [profile, billing] = reasons;
   if (profile?.Code === 'ConditionalCheckFailed') return ContractSubscriptionRefusal.OrgDeleting;
   if (billing?.Code === 'ConditionalCheckFailed') return ContractRowWriteRefusal.ConcurrentChange;
-  return undefined;
+  return ContractRowWriteRefusal.TransactionCanceled;
 }
 
 function equalsOrAbsent(

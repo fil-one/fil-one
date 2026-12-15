@@ -23,6 +23,11 @@ export interface StoredInvoice {
   dueDate: string | null;
   lines: { description: string; amountCents: string }[];
   waitingForRelease: boolean;
+  /** Set once a card invoice is paid, or an emailed invoice is sent. */
+  paymentStatus?: string;
+  sentAt?: string;
+  releasedBy?: string;
+  releasedAt?: string;
 }
 
 export interface ConversionRecord {
@@ -35,6 +40,12 @@ export interface ConversionRecord {
   material: PreviewMaterial;
   requesterId: string;
   approverId?: string;
+  /** Increments on each conditional write of this record. */
+  version: number;
+  releasedBy?: string;
+  releasedAt?: string;
+  closedBy?: string;
+  closedAt?: string;
   completedSteps: string[];
   lastFailedStep?: string;
   lastErrorCode?: string;
@@ -48,8 +59,10 @@ export interface ConversionRecord {
   firstInvoice?: StoredInvoice;
   wouldMeter?: boolean;
   meterSkipReason?: string;
-  /** The Checkout setup session a click just created. An older one is stale. */
+  /** The Checkout setup session a click just created. */
   cardSetupSessionId?: string;
+  /** Every setup session this conversion created. A completion of any of them can save the card. */
+  cardSetupSessionIds?: string[];
   /** The card this conversion's own setup session saved. */
   cardPaymentMethodId?: string;
 }
@@ -76,7 +89,9 @@ export interface ConversionStore {
     sessionId: string;
     now: Date;
   }): Promise<boolean>;
-  /** Records the card from that session. False when a newer session replaced it. */
+  /** Append-only. A second write of the same audit item is the retry, not a change. */
+  recordAudit(item: ConversionAudit): Promise<void>;
+  /** Records the card from a session this conversion created. False when the card is already recorded. */
   noteCardReady(input: {
     orgId: string;
     conversionId: string;
@@ -96,7 +111,17 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     release: (orgId) => releaseLease(client, tableName, orgId),
     noteCardSetupSession: (input) => noteSession(client, tableName, input),
     noteCardReady: (input) => noteReady(client, tableName, input),
+    recordAudit: (item) => writeAudit(client, tableName, item),
   };
+}
+
+export interface ConversionAudit {
+  orgId: string;
+  conversionId: string;
+  kind: 'intent' | 'release' | 'close';
+  actorId: string;
+  at: string;
+  previewHash: string;
 }
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
@@ -147,6 +172,7 @@ async function writePreview(
   tableName: string,
   record: ConversionRecord,
 ): Promise<void> {
+  const prior = record.version - 1;
   await client.send(
     new PutItemCommand({
       TableName: tableName,
@@ -154,12 +180,18 @@ async function writePreview(
         { ...recordKey(record.orgId, record.conversionId), ...record },
         { removeUndefinedValues: true },
       ),
+      ConditionExpression: 'attribute_not_exists(sk) OR (#state = :previewed AND version = :prior)',
+      ExpressionAttributeNames: { '#state': 'state' },
+      ExpressionAttributeValues: marshall({ ':previewed': 'previewed', ':prior': prior }),
     }),
   );
   await client.send(
     new PutItemCommand({
       TableName: tableName,
       Item: marshall({ pk: `ORG#${record.orgId}`, sk: LEASE, conversionId: record.conversionId }),
+      ConditionExpression:
+        'attribute_not_exists(pk) OR conversionId = :id OR conversionId = :none OR attribute_not_exists(conversionId)',
+      ExpressionAttributeValues: marshall({ ':id': record.conversionId, ':none': '' }),
     }),
   );
 }
@@ -169,15 +201,20 @@ async function writeRecord(
   tableName: string,
   record: ConversionRecord,
 ): Promise<void> {
+  const seen = record.version;
+  const next = seen + 1;
   await client.send(
     new PutItemCommand({
       TableName: tableName,
       Item: marshall(
-        { ...recordKey(record.orgId, record.conversionId), ...record },
+        { ...recordKey(record.orgId, record.conversionId), ...record, version: next },
         { removeUndefinedValues: true },
       ),
+      ConditionExpression: 'version = :seen',
+      ExpressionAttributeValues: marshall({ ':seen': seen }),
     }),
   );
+  record.version = next;
 }
 
 async function claimRecord(
@@ -186,6 +223,17 @@ async function claimRecord(
   input: { orgId: string; conversionId: string; attempt: number; approverId: string; now: Date },
 ): Promise<boolean> {
   const { orgId, conversionId, attempt, approverId, now } = input;
+  const lease = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
+      ConsistentRead: true,
+    }),
+  );
+  const holder = lease.Item
+    ? (unmarshall(lease.Item) as { conversionId?: string }).conversionId
+    : '';
+  if (holder && holder !== conversionId) return false;
   const key = marshall(recordKey(orgId, conversionId));
   try {
     await client.send(
@@ -241,9 +289,15 @@ async function noteSession(
   input: { orgId: string; conversionId: string; sessionId: string; now: Date },
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
-    update: 'SET cardSetupSessionId = :session, updatedAt = :now',
+    update:
+      'SET cardSetupSessionId = :session, cardSetupSessionIds = list_append(if_not_exists(cardSetupSessionIds, :empty), :one), updatedAt = :now',
     condition: OPEN_CONVERSION,
-    values: { ':session': input.sessionId, ':now': input.now.toISOString() },
+    values: {
+      ':session': input.sessionId,
+      ':now': input.now.toISOString(),
+      ':empty': [],
+      ':one': [input.sessionId],
+    },
   });
 }
 
@@ -260,7 +314,7 @@ async function noteReady(
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
     update: 'SET cardPaymentMethodId = :pm, updatedAt = :now',
-    condition: `cardSetupSessionId = :session AND ${OPEN_CONVERSION}`,
+    condition: `contains(cardSetupSessionIds, :session) AND attribute_not_exists(cardPaymentMethodId) AND ${OPEN_CONVERSION}`,
     values: {
       ':session': input.sessionId,
       ':pm': input.paymentMethodId,
@@ -273,7 +327,7 @@ async function updateCard(
   client: DynamoDBClient,
   tableName: string,
   input: { orgId: string; conversionId: string },
-  change: { update: string; condition: string; values: Record<string, string> },
+  change: { update: string; condition: string; values: Record<string, unknown> },
 ): Promise<boolean> {
   try {
     await client.send(
@@ -294,6 +348,32 @@ async function updateCard(
     return true;
   } catch (error) {
     if (isConditional(error)) return false;
+    throw error;
+  }
+}
+
+async function writeAudit(
+  client: DynamoDBClient,
+  tableName: string,
+  item: ConversionAudit,
+): Promise<void> {
+  try {
+    await client.send(
+      new PutItemCommand({
+        TableName: tableName,
+        Item: marshall(
+          {
+            pk: `ORG#${item.orgId}`,
+            sk: `CONTRACT_AUDIT#${item.conversionId}#${item.kind}`,
+            ...item,
+          },
+          { removeUndefinedValues: true },
+        ),
+        ConditionExpression: 'attribute_not_exists(sk)',
+      }),
+    );
+  } catch (error) {
+    if (isConditional(error)) return;
     throw error;
   }
 }

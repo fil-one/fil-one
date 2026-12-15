@@ -12,7 +12,7 @@
         "contractEndDate": "2027-12-15",
         "autoRenew": true,
         "proration": "create_prorations",
-        "overageEnabled": true,
+        "overageEnabled": false,
         "overageCentsPerTbMonth": null,
         "collectionMethod": "charge_automatically",
         "stripeSubscriptionId": null,
@@ -30,12 +30,17 @@
       "ok": true,
       "action": "preview",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "25ff36387ee2ad9f8df44e265f0b0fc4e8a8077f01c176e26395109a5241f956",
+      "backendPreviewHash": "079cae817a6a028dd98dfab4795162b4dc6aede80697c3605d14b1b99104de33",
       "backendPreviewExpiresAt": "2026-12-16T18:00:00.000Z",
       "heldForCard": false,
+      "invoiceEffects": {
+        "closeOutCreatesInvoice": true,
+        "firstInvoiceHeldAsDraft": true,
+        "openInvoiceIdsLeftOpen": []
+      },
       "cardReady": false,
       "cardSetupUrl": null,
-      "billingMode": 5,
+      "billingMode": 6,
       "mode": "create",
       "anchorAt": "2027-01-01T15:00:00.000Z",
       "signingDate": "2026-12-15",
@@ -44,7 +49,7 @@
       "stubFeeCents": "65806",
       "stubIncludedTb": "5.483871",
       "periodFeeCents": "120000",
-      "overageCentsPerTbMonth": "12000",
+      "overageCentsPerTbMonth": "0",
       "cancelAt": null,
       "firstInvoice": {
         "amountCents": "65806",
@@ -65,8 +70,8 @@
       },
       "prices": {
         "feeLookupKey": "filone_contract_fee_usd_month_120000",
-        "overageLookupKey": "filone_contract_overage_usd_12000_10",
-        "action": "reuse_or_create"
+        "overageLookupKey": "filone_contract_overage_usd_mtr_any_0_10",
+        "action": "reuse"
       },
       "closeOut": {
         "action": "final_usage_bill",
@@ -82,7 +87,7 @@
     "request": {
       "orgId": "any-org",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "25ff36387ee2ad9f8df44e265f0b0fc4e8a8077f01c176e26395109a5241f956",
+      "backendPreviewHash": "079cae817a6a028dd98dfab4795162b4dc6aede80697c3605d14b1b99104de33",
       "requester": { "id": "requester-1" },
       "approver": { "id": "approver-1" },
       "attempt": 1
@@ -106,6 +111,7 @@
         "tag_subscription",
         "tag_customer",
         "close_out_old",
+        "set_customer_card",
         "reassert_tenants",
         "meter_postcheck",
         "hold_first_invoice"
@@ -148,6 +154,7 @@
         "tag_subscription",
         "tag_customer",
         "close_out_old",
+        "set_customer_card",
         "reassert_tenants",
         "meter_postcheck",
         "hold_first_invoice"

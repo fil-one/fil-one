@@ -16,20 +16,27 @@ import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import { subscriptionBillingAnchor } from './contract-conversion-charges.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
   commitManualOnlyBillingRow,
   type ManualOnlySnapshot,
 } from './contract-conversion-manual.ts';
 import type { ContractSnapshot } from './contract-conversion-material.ts';
+import { adoptShapeMismatch } from './contract-conversion-adopt-check.ts';
+
+export { adoptShapeMismatch };
+import { closeOutOld } from './contract-conversion-close-out.ts';
+import { holdFirstInvoice } from './contract-conversion-invoice-draft.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
-import { ensureContractPrices } from './contract-conversion-prices.ts';
-import type { ConversionRecord, StoredInvoice } from './contract-conversion-record.ts';
+import { activeMeterId, ensureContractPrices } from './contract-conversion-prices.ts';
+import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { CONTRACT_CONVERSION_METADATA_KEY, refuseConversion } from './contract-conversion-terms.ts';
 import {
   contractSubscriptionRefusalMessage,
   verifyContractSubscription,
   type VerifiedContractSubscription,
 } from './contract-conversion.ts';
+import { SubscriptionStatus } from '@filone/shared';
 
 export const CREATE_STEPS = [
   'validate',
@@ -44,6 +51,7 @@ export const CREATE_STEPS = [
   'tag_subscription',
   'tag_customer',
   'close_out_old',
+  'set_customer_card',
   'reassert_tenants',
   'meter_postcheck',
   'hold_first_invoice',
@@ -60,6 +68,7 @@ export const ADOPT_STEPS = [
   'tag_subscription',
   'tag_customer',
   'close_out_old',
+  'set_customer_card',
   'reassert_tenants',
   'meter_postcheck',
   'hold_first_invoice',
@@ -101,10 +110,30 @@ const STEP: Record<
   tag_subscription: tagSubscription,
   tag_customer: tagCustomer,
   close_out_old: closeOutOld,
+  set_customer_card: setCustomerCard,
+  audit_intent: writeAuditIntent,
   reassert_tenants: activateTenants,
   meter_postcheck: postcheckMeter,
   hold_first_invoice: holdFirstInvoice,
 };
+
+async function writeAuditIntent(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const approverId = record.approverId;
+  if (!approverId) {
+    refuseConversion('approver_not_allowed', 'Apply has no approver to record.');
+  }
+  await conversionStore(deps.dynamo, deps.billingTableName).recordAudit({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    kind: 'intent',
+    actorId: approverId,
+    at: deps.now.toISOString(),
+    previewHash: record.previewHash,
+  });
+}
 
 async function markManual(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
   const written = await commitManualOnlyBillingRow(
@@ -158,6 +187,7 @@ async function createSubscription(
   }
   if (ours) {
     record.stripeSubscriptionId = ours.id;
+    await assertStripeDidNotInvoice(ours.id, deps);
     return;
   }
   const prices = await ensureContractPrices(record, deps);
@@ -166,6 +196,7 @@ async function createSubscription(
     subscriptionParams(record, prices, userIdOf(customer)),
   );
   record.stripeSubscriptionId = created.id;
+  await assertStripeDidNotInvoice(created.id, deps);
 }
 
 function belongsToConversion(subscription: Stripe.Subscription, conversionId: string): boolean {
@@ -201,6 +232,9 @@ function subscriptionParams(
     automatic_tax: { enabled: false },
     payment_behavior: 'allow_incomplete',
     billing_mode: { type: 'flexible' },
+    ...(terms.collectionMethod === 'charge_automatically'
+      ? { default_payment_method: cardForNewSubscription(record) }
+      : {}),
     metadata: {
       [CONTRACT_CONVERSION_METADATA_KEY]: record.conversionId,
       orgId: record.orgId,
@@ -260,62 +294,53 @@ async function verifyAdoption(
     refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
   await verifyOwned(record, subscriptionId, deps);
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const mismatch = adoptionMismatch(
-    subscription,
-    record.material.terms,
-    record.material.charges.cancelAt,
-    deps.now,
-  );
-  if (mismatch)
-    refuseConversion(
-      'adopt_shape_mismatch',
-      `The hand-built subscription does not match the terms (${mismatch}).`,
-    );
   const items = await deps.stripe.subscriptionItems.list({
     subscription: subscriptionId,
     limit: 100,
   });
-  const licensed = items.data.filter((item) => item.price?.recurring?.usage_type === 'licensed');
-  if (licensed.length !== 1) {
+  const meterId = await activeMeterId(deps);
+  const mismatch = adoptShapeMismatch({
+    subscription,
+    items: items.data,
+    material: record.material,
+    meterId,
+    now: deps.now,
+  });
+  if (mismatch) {
     refuseConversion(
       'adopt_shape_mismatch',
-      'The hand-built subscription needs one licensed item.',
+      `The hand-built subscription does not match the terms (${mismatch}).`,
     );
   }
   record.stripeSubscriptionId = subscriptionId;
 }
 
-export function adoptionMismatch(
-  subscription: Stripe.Subscription,
-  terms: { collectionMethod: string; daysUntilDue: number | null },
-  cancelAt: string | null,
-  now: Date,
-): string | undefined {
-  if (subscription.collection_method !== terms.collectionMethod) return 'collection method';
-  if (
-    terms.collectionMethod === 'send_invoice' &&
-    subscription.days_until_due !== terms.daysUntilDue
-  ) {
-    return 'days_until_due';
-  }
-  if (subscription.trial_end && subscription.trial_end * 1000 > now.getTime()) return 'trial';
-  if (subscription.cancel_at_period_end) return 'cancel_at_period_end';
-  const actual = subscription.cancel_at
-    ? new Date(subscription.cancel_at * 1000).toISOString().slice(0, 10)
-    : null;
-  if (actual !== (cancelAt?.slice(0, 10) ?? null)) return 'cancel_at';
-  return undefined;
-}
-
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
   const subscriptionId = requiredSubscription(record);
   const verified = await verifyOwned(record, subscriptionId, deps);
+  const snapshot = record.material.snapshot;
+  const afterManual = record.completedSteps.includes('manual_row');
+  const expected: VerifiedContractSubscription = {
+    ...verified,
+    storedStripeCustomerId: snapshot.storedStripeCustomerId,
+    ...(afterManual
+      ? { subscriptionStatus: SubscriptionStatus.Manual }
+      : snapshot.subscriptionStatus !== null
+        ? { subscriptionStatus: snapshot.subscriptionStatus }
+        : { subscriptionStatus: undefined }),
+    ...(snapshot.seenSubscriptionId !== null
+      ? { seenSubscriptionId: snapshot.seenSubscriptionId }
+      : { seenSubscriptionId: undefined }),
+    ...(snapshot.billingMode !== null
+      ? { billingMode: snapshot.billingMode }
+      : { billingMode: undefined }),
+  };
   const written = await commitContractBillingRow(
-    verified,
+    expected,
     {
       orgId: record.orgId,
       subscriptionId,
-      stripeCustomerId: verified.storedStripeCustomerId,
+      stripeCustomerId: snapshot.storedStripeCustomerId,
       meterEventName: deps.meterEventName,
     },
     deps,
@@ -364,8 +389,13 @@ async function copyTaxId(
   deps: ContractConversionDeps,
 ): Promise<void> {
   if (!taxId) return;
-  const existing = await deps.stripe.customers.listTaxIds(customerId);
-  if (existing.data.some((item) => item.type === taxId.type && item.value === taxId.value)) return;
+  const existing = await collectStripePages((startingAfter) =>
+    deps.stripe.customers.listTaxIds(customerId, {
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    }),
+  );
+  if (existing.some((item) => item.type === taxId.type && item.value === taxId.value)) return;
   // Stripe checks the type. The form copies the value the order form named.
   await deps.stripe.customers.createTaxId(customerId, taxId);
 }
@@ -375,36 +405,18 @@ async function tagSubscription(
   deps: ContractConversionDeps,
 ): Promise<void> {
   await deps.stripe.subscriptions.update(requiredSubscription(record), {
-    metadata: { billing_mode: 'contract', ...approvedStopMetadata(record) },
+    metadata: {
+      billing_mode: 'contract',
+      [CONTRACT_CONVERSION_METADATA_KEY]: record.conversionId,
+      orgId: record.orgId,
+      ...approvedStopMetadata(record),
+    },
   });
 }
 
 async function tagCustomer(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
   await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
     metadata: { billing_mode: 'contract' },
-  });
-}
-
-async function closeOutOld(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
-  const plan = record.material.closeOut;
-  if (plan.action === 'none' || !plan.subscriptionId) return;
-  if (plan.subscriptionId === record.stripeSubscriptionId) return;
-  if (plan.action === 'cancel_trial') {
-    await deps.stripe.subscriptions.cancel(plan.subscriptionId, {
-      invoice_now: false,
-      prorate: false,
-    });
-    return;
-  }
-  if (plan.collection === 'email') {
-    await deps.stripe.subscriptions.update(plan.subscriptionId, {
-      collection_method: 'send_invoice',
-      days_until_due: 30,
-    });
-  }
-  await deps.stripe.subscriptions.cancel(plan.subscriptionId, {
-    invoice_now: true,
-    prorate: false,
   });
 }
 
@@ -426,20 +438,17 @@ async function postcheckMeter(
   if (!decision.ok) record.meterSkipReason = decision.reason;
 }
 
-async function holdFirstInvoice(
+async function setCustomerCard(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  const subscriptionId = requiredSubscription(record);
-  const drafts = await listDraftInvoices(subscriptionId, deps);
-  const draft = drafts[0];
-  if (draft) {
-    const held = await deps.stripe.invoices.update(draft.id, { auto_advance: false });
-    record.firstInvoice = storedInvoice(held, record);
-    return;
-  }
-  if (record.material.mode === 'adopt') return;
-  await createHeldInvoice(record, subscriptionId, deps);
+  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
+  await assertUsableDefaultCard(record, deps);
+  const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
+  if (!methodId) return;
+  await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
+    invoice_settings: { default_payment_method: methodId },
+  });
 }
 
 function approvedStopMetadata(record: ConversionRecord): Record<string, string> {
@@ -448,73 +457,53 @@ function approvedStopMetadata(record: ConversionRecord): Record<string, string> 
   return { [APPROVED_STOP_METADATA_KEY]: String(unix(cancelAt)) };
 }
 
-async function createHeldInvoice(
-  record: ConversionRecord,
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const terms = record.material.terms;
-  const description = record.material.charges.firstInvoice.lines[0]?.description ?? 'Contract fee';
-  await deps.stripe.invoiceItems.create({
-    customer: record.material.snapshot.storedStripeCustomerId,
-    subscription: subscriptionId,
-    amount: Number(record.material.charges.firstInvoice.amountCents),
-    currency: terms.currency,
-    description,
-  });
-  const created = await deps.stripe.invoices.create({
-    customer: record.material.snapshot.storedStripeCustomerId,
-    subscription: subscriptionId,
-    auto_advance: false,
-    pending_invoice_items_behavior: 'include',
-    collection_method: terms.collectionMethod,
-    ...(terms.daysUntilDue !== null ? { days_until_due: terms.daysUntilDue } : {}),
-  });
-  record.firstInvoice = storedInvoice(created, record);
-}
-
-async function listDraftInvoices(
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<{ id: string }[]> {
-  return collectStripePages((startingAfter) =>
-    deps.stripe.invoices.list({
-      subscription: subscriptionId,
-      status: 'draft',
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
-}
-
-function storedInvoice(invoice: Stripe.Invoice, record: ConversionRecord): StoredInvoice {
-  const lines = (invoice.lines?.data ?? []).map((line) => ({
-    description: line.description ?? '',
-    amountCents: String(line.amount ?? 0),
-  }));
-  return {
-    id: invoice.id,
-    amountCents: String(invoice.amount_due ?? 0),
-    currency: invoice.currency ?? record.material.terms.currency,
-    dueDate: invoice.due_date
-      ? new Date(invoice.due_date * 1000).toISOString()
-      : record.material.charges.firstInvoice.dueDate,
-    lines:
-      lines.length > 0
-        ? lines
-        : record.material.charges.firstInvoice.lines.map((line) => ({
-            description: line.description,
-            amountCents: line.amountCents,
-          })),
-    waitingForRelease: true,
-  };
-}
-
 function requiredSubscription(record: ConversionRecord): string {
   if (!record.stripeSubscriptionId) {
     refuseConversion('subscription_missing', 'The conversion has no contract subscription yet.');
   }
   return record.stripeSubscriptionId;
+}
+
+function cardForNewSubscription(record: ConversionRecord): string {
+  const saved = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
+  if (!saved)
+    refuseConversion(
+      'card_required',
+      'A card contract has no card to put on the new subscription.',
+    );
+  return saved;
+}
+
+async function assertStripeDidNotInvoice(
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  if (subscription.latest_invoice) {
+    refuseConversion(
+      'stripe_already_invoiced',
+      'Stripe already invoiced the new subscription. The conversion stopped before creating its own draft.',
+    );
+  }
+  for (const status of ['open', 'paid'] as const) {
+    const listed = await collectStripePages((startingAfter) =>
+      deps.stripe.invoices.list({
+        subscription: subscriptionId,
+        status,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    for (const invoice of listed) {
+      const full = await deps.stripe.invoices.retrieve(invoice.id);
+      if (invoiceSubscriptionId(full) === subscriptionId) {
+        refuseConversion(
+          'stripe_already_invoiced',
+          'Stripe already has an open or paid invoice on the new subscription.',
+        );
+      }
+    }
+  }
 }
 
 function unix(iso: string): number {

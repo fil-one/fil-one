@@ -69,7 +69,7 @@ describe('contract card setup', () => {
     paymentMethods: {
       retrieve: async (id) => {
         calls.push({ name: 'paymentMethods.retrieve', args: [id] });
-        return { id, type: 'card', customer: 'cus_any' };
+        return { id, type: 'card', customer: 'cus_any', card: { exp_month: 12, exp_year: 2030 } };
       },
     },
     customers: {
@@ -91,7 +91,7 @@ describe('contract card setup', () => {
     };
     stripe.paymentMethods.retrieve = async (id) => {
       calls.push({ name: 'paymentMethods.retrieve', args: [id] });
-      return { id, type: 'card', customer: 'cus_any' };
+      return { id, type: 'card', customer: 'cus_any', card: { exp_month: 12, exp_year: 2030 } };
     };
     mockCheckoutCreate.mockReset();
     ddb.reset();
@@ -107,16 +107,25 @@ describe('contract card setup', () => {
         current?.state === 'previewed' ||
         current?.state === 'applying' ||
         current?.state === 'failed';
+      const sessions = Array.isArray(current?.cardSetupSessionIds)
+        ? current.cardSetupSessionIds
+        : [];
       const sameSession =
-        !input.ConditionExpression?.includes('cardSetupSessionId') ||
-        current?.cardSetupSessionId === values[':session'];
-      if (!current || !open || !sameSession) {
+        !input.ConditionExpression?.includes('cardSetupSessionIds') ||
+        sessions.includes(values[':session']);
+      const alreadySaved =
+        input.ConditionExpression?.includes('attribute_not_exists(cardPaymentMethodId)') &&
+        current?.cardPaymentMethodId !== undefined;
+      if (!current || !open || !sameSession || alreadySaved) {
         throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
       }
+      const notedSessions = input.UpdateExpression?.includes('cardSetupSessionIds')
+        ? [...sessions, values[':session']]
+        : sessions;
       items.set(key, {
         ...current,
         ...(input.UpdateExpression?.includes('cardSetupSessionId')
-          ? { cardSetupSessionId: values[':session'] }
+          ? { cardSetupSessionId: values[':session'], cardSetupSessionIds: notedSessions }
           : {}),
         ...(values[':pm'] ? { cardPaymentMethodId: values[':pm'] } : {}),
         updatedAt: values[':now'],
@@ -142,12 +151,31 @@ describe('contract card setup', () => {
     );
     expect(calls[0]?.args[0]).not.toHaveProperty('customer_email');
     expect(calls[0]?.args[0]).not.toHaveProperty('customer_update');
+    expect(calls[0]?.args[0]).not.toHaveProperty('payment_method_types');
+  });
+
+  it('does not write a customer email, including when that email is empty', async () => {
+    const params = checkoutParams(tokenBody(), 'https://console.test.invalid');
+    expect(params).not.toHaveProperty('customer_email');
+    expect(params).not.toHaveProperty('customer_update');
+    await startContractCardSetup(startInput(token()));
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+    expect(outcome).toMatchObject({ outcome: 'saved' });
+    expect(calls.filter((call) => call.name === 'customers.update')).toStrictEqual([]);
   });
 
   it('puts the off-session consent on the Checkout page', () => {
+    expect(checkoutParams(tokenBody(), 'https://console.test.invalid')).not.toHaveProperty(
+      'payment_method_types',
+    );
     expect(checkoutParams(tokenBody(), 'https://console.test.invalid')).toMatchObject({
       mode: 'setup',
-      payment_method_types: ['card'],
       custom_text: { submit: { message: CARD_SETUP_CONSENT } },
       setup_intent_data: { usage: 'off_session' },
     });
@@ -165,16 +193,13 @@ describe('contract card setup', () => {
       stripe,
     });
 
-    expect(outcome).toBe('saved');
+    expect(outcome).toMatchObject({ outcome: 'saved' });
     expect(stored()).toMatchObject({ state: 'previewed', cardPaymentMethodId: 'pm_saved' });
-    expect(calls).toContainEqual({
-      name: 'customers.update',
-      args: ['cus_any', { invoice_settings: { default_payment_method: 'pm_saved' } }],
-    });
+    expect(calls.map((call) => call.name)).not.toContain('customers.update');
     expect(calls.map((call) => call.name)).not.toContain('subscriptions.create');
   });
 
-  it('ignores a completion for a session that a later click replaced', async () => {
+  it('saves a card from an earlier session this conversion created', async () => {
     await startContractCardSetup(startInput(token()));
     await startContractCardSetup(startInput(token()));
     calls.length = 0;
@@ -187,8 +212,22 @@ describe('contract card setup', () => {
       stripe,
     });
 
-    expect(outcome).toBe('ignored');
-    expect(calls).toStrictEqual([]);
+    expect(outcome).toMatchObject({ outcome: 'saved' });
+    expect(stored().cardPaymentMethodId).toBe('pm_saved');
+    expect(calls.map((call) => call.name)).not.toContain('customers.update');
+  });
+
+  it('alerts when a completion is not one of this conversion’s sessions', async () => {
+    await startContractCardSetup(startInput(token()));
+    calls.length = 0;
+    const outcome = await completeContractCardSetup({
+      session: session('cs_unknown', 'seti_unknown'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+    expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'unknown_session' });
     expect(stored().cardPaymentMethodId).toBeUndefined();
   });
 
@@ -208,7 +247,7 @@ describe('contract card setup', () => {
       stripe,
     });
 
-    expect(outcome).toBe('ignored');
+    expect(outcome).toMatchObject({ outcome: 'ignored', alert: true });
     expect(calls.map((call) => call.name)).toStrictEqual(['setupIntents.retrieve']);
   });
 
@@ -228,7 +267,7 @@ describe('contract card setup', () => {
       stripe,
     });
 
-    expect(outcome).toBe('ignored');
+    expect(outcome).toMatchObject({ outcome: 'ignored', alert: true, reason: 'unusable_card' });
     expect(calls.map((call) => call.name)).not.toContain('customers.update');
   });
 
@@ -269,7 +308,7 @@ describe('contract card setup', () => {
     expect(mockCheckoutCreate).not.toHaveBeenCalled();
   });
 
-  it('redirects a valid link to a new Checkout session', async () => {
+  it('shows a confirm page and creates the Checkout session only on POST', async () => {
     mockCheckoutCreate.mockResolvedValue({
       id: 'cs_click',
       url: 'https://checkout.stripe.test/cs_click',
@@ -279,7 +318,14 @@ describe('contract card setup', () => {
       SECRET,
     );
 
-    const result = await handler(event({ token: liveToken }));
+    process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+    const shown = (await handler(event({ token: liveToken }))) as APIGatewayProxyStructuredResultV2;
+    expect(shown.statusCode).toBe(200);
+    expect(String(shown.body)).toContain(CARD_SETUP_CONSENT);
+    expect(String(shown.body)).toContain('<form method="post"');
+    expect(mockCheckoutCreate).not.toHaveBeenCalled();
+
+    const result = await handler(postEvent(liveToken));
 
     expect(result).toMatchObject({
       statusCode: 302,
@@ -298,6 +344,7 @@ describe('contract card setup', () => {
       dynamo: new DynamoDBClient({}),
       billingTableName: TABLE,
       stripe,
+      enabled: true,
     };
   }
 
@@ -308,6 +355,7 @@ describe('contract card setup', () => {
       orgId: 'any-org',
       conversionId: 'cc_any',
       state: 'previewed',
+      previewHash: 'preview-hash',
       material: {
         snapshot: { storedStripeCustomerId: 'cus_any' },
         terms: { collectionMethod: 'charge_automatically' },
@@ -334,6 +382,7 @@ function tokenBody() {
     customerId: 'cus_any',
     recipient: 'ap@example.com',
     conversionId: 'cc_any',
+    previewHash: 'preview-hash',
     exp: Math.floor(NOW.getTime() / 1000) + 3600,
   };
 }
@@ -351,6 +400,15 @@ function session(id: string, setupIntentId: string): CheckoutSessionShape {
       recipient: 'ap@example.com',
     },
   };
+}
+
+function postEvent(token: string): APIGatewayProxyEventV2 {
+  return {
+    queryStringParameters: { token },
+    requestContext: { http: { method: 'POST' } },
+    body: `token=${encodeURIComponent(token)}`,
+    isBase64Encoded: false,
+  } as unknown as APIGatewayProxyEventV2;
 }
 
 function event(query: Record<string, string>): APIGatewayProxyEventV2 {

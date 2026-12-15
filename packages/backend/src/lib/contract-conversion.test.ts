@@ -1184,7 +1184,7 @@ describe('commitContractBillingRow', () => {
     expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 
-  it('reports an unmapped cancellation as an unknown write and keeps the cause', async () => {
+  it('reports an unmapped cancellation as not written', async () => {
     ddbMock.on(TransactWriteItemsCommand).rejects({
       name: 'TransactionCanceledException',
       message: 'cancelled for another code',
@@ -1196,11 +1196,10 @@ describe('commitContractBillingRow', () => {
 
     await expect(
       commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
-    ).rejects.toMatchObject({
-      name: 'ContractBillingWriteUnknown',
-      message: 'The billing write outcome is unknown.',
-      cause: { name: 'TransactionCanceledException' },
-    });
+    ).resolves.toStrictEqual({ ok: false, reason: 'transaction_canceled' });
+    expect(contractCommitRefusalMessage('transaction_canceled')).toBe(
+      'The transaction was cancelled. The billing row was not written.',
+    );
   });
 
   it('reports any other send failure as an unknown write and keeps the cause', async () => {

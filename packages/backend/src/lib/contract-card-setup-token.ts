@@ -22,6 +22,8 @@ export interface CardSetupToken {
   customerId: string;
   recipient: string;
   conversionId: string;
+  /** Binds the link to one preview. A refreshed preview makes older links fail. */
+  previewHash: string;
   exp: number;
 }
 
@@ -56,10 +58,11 @@ export function verifyCardSetupToken(
 export function cardSetupLink(input: {
   secret: string | undefined;
   baseUrl: string | undefined;
+  enabled: boolean;
   record: ConversionRecord;
   now: Date;
 }): string | null {
-  if (!input.secret || !input.baseUrl) return null;
+  if (!input.enabled || !input.secret || !input.baseUrl) return null;
   if (!input.record.material.card.held || input.record.cardPaymentMethodId) return null;
   if (!isOpenConversion(input.record.state)) return null;
   const token = signCardSetupToken(
@@ -69,6 +72,7 @@ export function cardSetupLink(input: {
       customerId: input.record.material.snapshot.storedStripeCustomerId,
       recipient: cardSetupRecipient(input.record),
       conversionId: input.record.conversionId,
+      previewHash: input.record.previewHash,
       exp: Math.floor((input.now.getTime() + CARD_SETUP_TOKEN_TTL_MS) / 1000),
     },
     input.secret,
@@ -85,7 +89,13 @@ function parseToken(body: string): CardSetupToken | undefined {
   try {
     const value = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as CardSetupToken;
     if (value.purpose !== CARD_SETUP_PURPOSE) return undefined;
-    if (!value.orgId || !value.customerId || !value.recipient || !value.conversionId)
+    if (
+      !value.orgId ||
+      !value.customerId ||
+      !value.recipient ||
+      !value.conversionId ||
+      !value.previewHash
+    )
       return undefined;
     if (!Number.isInteger(value.exp)) return undefined;
     return value;

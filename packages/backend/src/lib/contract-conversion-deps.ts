@@ -7,14 +7,22 @@ import type { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import type Stripe from 'stripe';
 
 import type { ContractStripeReader } from './contract-conversion.ts';
+import type { ReusablePrice } from './contract-conversion-prices.ts';
 
 export interface ConversionStripe extends ContractStripeReader {
   customers: ContractStripeReader['customers'] & {
     update(
       id: string,
-      params: { email?: string; metadata?: Record<string, string> },
+      params: {
+        email?: string;
+        metadata?: Record<string, string>;
+        invoice_settings?: { default_payment_method: string };
+      },
     ): Promise<Stripe.Customer>;
-    listTaxIds(id: string): Promise<{ data: { type: string; value: string }[] }>;
+    listTaxIds(
+      id: string,
+      params?: { limit?: number; starting_after?: string },
+    ): Promise<{ data: { id?: string; type: string; value: string }[]; has_more: boolean }>;
     createTaxId(id: string, params: { type: string; value: string }): Promise<unknown>;
   };
   subscriptions: ContractStripeReader['subscriptions'] & {
@@ -33,25 +41,43 @@ export interface ConversionStripe extends ContractStripeReader {
   };
   invoices: ContractStripeReader['invoices'] & {
     retrieve(id: string): Promise<Stripe.Invoice>;
-    create(params: Record<string, unknown>): Promise<Stripe.Invoice>;
+    create(
+      params: Record<string, unknown>,
+      options?: { idempotencyKey?: string },
+    ): Promise<Stripe.Invoice>;
     update(id: string, params: { auto_advance: boolean }): Promise<Stripe.Invoice>;
     finalizeInvoice(id: string): Promise<Stripe.Invoice>;
     sendInvoice(id: string): Promise<Stripe.Invoice>;
+    pay(id: string): Promise<Stripe.Invoice>;
   };
   invoiceItems: {
-    create(params: Record<string, unknown>): Promise<unknown>;
+    create(
+      params: Record<string, unknown>,
+      options?: { idempotencyKey?: string },
+    ): Promise<unknown>;
   };
   prices: {
-    list(params: { lookup_keys: string[]; limit: number }): Promise<{
-      data: { id: string; active?: boolean; lookup_key?: string | null }[];
+    list(params: {
+      lookup_keys: string[];
+      limit: number;
+      expand?: string[];
+      starting_after?: string;
+    }): Promise<{ data: ReusablePrice[]; has_more: boolean }>;
+  };
+  paymentMethods: {
+    retrieve(id: string): Promise<{
+      id: string;
+      type: string;
+      customer: string | { id: string } | null;
+      card?: { exp_month: number; exp_year: number } | null;
     }>;
-    create(params: Record<string, unknown>): Promise<{ id: string }>;
   };
   billing: {
     meters: ContractStripeReader['billing']['meters'] & {
-      list(params: {
-        limit: number;
-      }): Promise<{ data: { id: string; event_name: string; status: string }[] }>;
+      list(params: { limit: number; starting_after?: string }): Promise<{
+        data: { id: string; event_name: string; status: string }[];
+        has_more: boolean;
+      }>;
     };
   };
 }
@@ -71,7 +97,10 @@ export interface ContractConversionDeps {
   /** Signs the Checkout setup link. Absent means the preview has no link. */
   cardSetupTokenSecret?: string;
   cardSetupBaseUrl?: string;
+  /** People who may request a preview. Production is pinned empty until Dom's id is set. */
   allowlist: readonly string[];
+  /** People who may approve or release. Production is only Dom, and stays empty until his id is pinned. */
+  approverAllowlist: readonly string[];
   setTenantsActive: (orgId: string) => Promise<void>;
   newId: () => string;
   /** Tests throw at the start of this step, before it writes. */

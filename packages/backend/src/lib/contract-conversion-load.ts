@@ -44,15 +44,19 @@ export async function loadOrg(orgId: string, deps: ContractConversionDeps): Prom
     );
   }
   const verified = await verifyOwned(orgId, row, deps);
-  const subscription = await deps.stripe.subscriptions.retrieve(verified.subscriptionId);
-  return loaded(row, customer, subscription, verified.openInvoices);
+  if (verified.kind === 'ended') return loaded(row, customer, verified.subscription, []);
+  const subscription = await deps.stripe.subscriptions.retrieve(verified.verified.subscriptionId);
+  return loaded(row, customer, subscription, verified.verified.openInvoices);
 }
 
 async function verifyOwned(
   orgId: string,
   row: BillingRow,
   deps: ContractConversionDeps,
-): Promise<VerifiedContractSubscription> {
+): Promise<
+  | { kind: 'live'; verified: VerifiedContractSubscription }
+  | { kind: 'ended'; subscription: Stripe.Subscription }
+> {
   const result = await verifyContractSubscription(
     {
       orgId,
@@ -62,10 +66,32 @@ async function verifyOwned(
     },
     deps,
   );
-  if (!result.ok) {
-    refuseConversion(result.reason, contractSubscriptionRefusalMessage(result.reason));
+  if (result.ok) return { kind: 'live', verified: result };
+  if (result.reason === ContractSubscriptionRefusal.SubscriptionEnded && row.subscriptionId) {
+    const subscription = await deps.stripe.subscriptions.retrieve(row.subscriptionId);
+    const customerId = customerIdOf(subscription.customer);
+    if (customerId !== row.stripeCustomerId) {
+      refuseConversion(
+        ContractSubscriptionRefusal.WrongCustomer,
+        contractSubscriptionRefusalMessage(ContractSubscriptionRefusal.WrongCustomer),
+      );
+    }
+    return { kind: 'ended', subscription };
   }
-  return result;
+  refuseConversion(result.reason, contractSubscriptionRefusalMessage(result.reason));
+}
+
+function customerIdOf(value: unknown): string | undefined {
+  if (typeof value === 'string' && value) return value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string'
+  ) {
+    return value.id;
+  }
+  return undefined;
 }
 
 function loaded(
