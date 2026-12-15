@@ -139,8 +139,15 @@ export function hasAmbiguousMeteredPrice(subscription: Stripe.Subscription): boo
   return meteredItems(subscription).length > 1;
 }
 
+/** Metered prices in a subscription-item list. Callers page the list themselves. */
+export function listMeteredSubscriptionItems(
+  items: readonly Stripe.SubscriptionItem[],
+): Stripe.SubscriptionItem[] {
+  return items.filter(isMeteredSubscriptionItem);
+}
+
 function meteredItems(subscription: Stripe.Subscription): Stripe.SubscriptionItem[] {
-  return (subscription.items?.data ?? []).filter(isMeteredSubscriptionItem);
+  return listMeteredSubscriptionItems(subscription.items?.data ?? []);
 }
 
 function isMeteredSubscriptionItem(item: Stripe.SubscriptionItem): boolean {
