@@ -47,6 +47,7 @@ import {
   syncTenantStatusInProvisionedNetworks,
 } from '../lib/region-helpers.ts';
 import { subscriptionSuperseded } from '../lib/billing-identity.ts';
+import { cardSetupStripe, completeContractCardSetup } from '../lib/contract-card-setup.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import {
   conversionHoldInvoker,
@@ -137,6 +138,19 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     case 'customer.subscription.trial_will_end': {
       const subscription = stripeEvent.data.object as Stripe.Subscription;
       console.log('[stripe-webhook] Trial ending soon for customer:', subscription.customer);
+      return;
+    }
+    case 'checkout.session.completed': {
+      const session = stripeEvent.data.object as Stripe.Checkout.Session;
+      await completeContractCardSetup({
+        // The event object is the Checkout session. The helper reads its id,
+        // mode, customer, setup intent, and metadata.
+        session,
+        now: new Date(),
+        dynamo: getDynamoClient(),
+        billingTableName: Resource.BillingTable.name,
+        stripe: cardSetupStripe(getStripeClient()),
+      });
       return;
     }
     case 'invoice.created': {

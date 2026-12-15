@@ -73,6 +73,7 @@ function world(options?: {
   deletedAt?: boolean;
   deleting?: boolean;
   applyEnabled?: boolean;
+  cardConversionEnabled?: boolean;
   allowlist?: string[];
   selfServePriceId?: string;
   now?: Date;
@@ -158,6 +159,7 @@ function depsFor(env: {
     meterEventName: METER_EVENT,
     ...(options?.selfServePriceId ? { selfServePriceId: options.selfServePriceId } : {}),
     applyEnabled: options?.applyEnabled ?? true,
+    cardConversionEnabled: options?.cardConversionEnabled ?? true,
     allowlist: options?.allowlist ?? ['requester-1', 'approver-1'],
     setTenantsActive: async () => {
       calls.push({ name: 'tenants', args: [] });
@@ -712,6 +714,73 @@ describe('card, email, and tax', () => {
     expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
   });
 
+  it('refuses a card contract before any write while the first-invoice hold is unproven', async () => {
+    const env = world({ cardConversionEnabled: false });
+    const preview = await previewContractConversion(request(), env.deps);
+    await expect(applyContractConversion(applyOf(preview), env.deps)).rejects.toThrow(
+      expect.objectContaining({ code: 'card_conversion_unproven' }),
+    );
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+  });
+
+  it('still applies an emailed invoice while card conversions are off', async () => {
+    const env = world({ card: null, cardConversionEnabled: false });
+    const preview = await previewContractConversion(
+      request({
+        billingEmail: 'ap@example.com',
+        terms: { ...request().terms, collectionMethod: 'send_invoice', daysUntilDue: 30 },
+      }),
+      env.deps,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, stripeSubscriptionId: 'sub_new' });
+  });
+
+  it('applies once the live default card is the one this conversion saved', async () => {
+    const env = world({ card: null });
+    const preview = await previewContractConversion(request(), env.deps);
+    await rememberSavedCard(env, preview.backendConversionId, 'pm_saved');
+    const status = await statusContractConversion(
+      { orgId: ORG, backendConversionId: preview.backendConversionId },
+      env.deps,
+    );
+    expect(status).toMatchObject({ cardReady: true, heldForCard: false });
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, stripeSubscriptionId: 'sub_new' });
+  });
+
+  it('refuses apply when the live default card is not the saved one', async () => {
+    const env = world({ card: null });
+    const preview = await previewContractConversion(request(), env.deps);
+    await rememberSavedCard(env, preview.backendConversionId, 'pm_saved');
+    env.customer.invoice_settings.default_payment_method = 'pm_other';
+    await expect(applyContractConversion(applyOf(preview), env.deps)).rejects.toThrow(
+      expect.objectContaining({ code: 'card_required' }),
+    );
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+  });
+
+  it('refuses apply when a card appears that this conversion did not save', async () => {
+    const env = world({ card: null });
+    const preview = await previewContractConversion(request(), env.deps);
+    env.customer.invoice_settings.default_payment_method = 'pm_other';
+    await expect(applyContractConversion(applyOf(preview), env.deps)).rejects.toThrow(
+      expect.objectContaining({ code: 'card_required' }),
+    );
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+  });
+
+  it('leaves the preview hash unchanged when it mints a card setup link', async () => {
+    const env = world({ card: null });
+    const without = await previewContractConversion(request(), env.deps);
+    env.deps.cardSetupTokenSecret = 'test-card-setup-token-key';
+    env.deps.cardSetupBaseUrl = 'https://console.test.invalid';
+    const withLink = await previewContractConversion(request(), env.deps);
+    expect(withLink.backendPreviewHash).toBe(without.backendPreviewHash);
+    expect(withLink.cardSetupUrl).toContain('/api/billing/contract-card-setup?token=');
+    expect(withLink).toMatchObject({ heldForCard: true, cardReady: false });
+  });
+
   it('changes the customer email only when the approved preview showed that change', async () => {
     const env = world({ email: 'old@example.com' });
     const shown = await previewContractConversion(
@@ -924,7 +993,43 @@ describe('fixture, adopt, and the remaining decisions', () => {
     const created = env.calls.find((call) => call.name === 'subscriptions.create');
     expect(created?.args[0]).toMatchObject({
       cancel_at: Math.floor(Date.parse('2027-06-01T15:00:00.000Z') / 1000),
+      metadata: {
+        filone_approved_stop: String(Math.floor(Date.parse('2027-06-01T15:00:00.000Z') / 1000)),
+      },
     });
+  });
+
+  it('holds the full first period as a draft and anchors Stripe on the next invoice', async () => {
+    const env = world({ now: new Date('2026-12-01T14:00:00.000Z') });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    expect(preview).toMatchObject({ stubDays: 0, stubFeeCents: '0' });
+    await applyContractConversion(applyOf(preview), env.deps);
+    const created = env.calls.find((call) => call.name === 'subscriptions.create');
+    expect(created?.args[0]).toMatchObject({
+      billing_cycle_anchor: Math.floor(Date.parse('2027-01-01T15:00:00.000Z') / 1000),
+      proration_behavior: 'none',
+    });
+    expect(env.calls).toContainEqual(
+      expect.objectContaining({
+        name: 'invoiceItems.create',
+        args: [expect.objectContaining({ amount: 120000 })],
+      }),
+    );
+    expect(env.calls).toContainEqual(
+      expect.objectContaining({
+        name: 'invoices.create',
+        args: [expect.objectContaining({ auto_advance: false })],
+      }),
+    );
   });
 
   it('copies a tax id and prices mode 6 overage at zero', async () => {
@@ -988,6 +1093,28 @@ describe('fixture, adopt, and the remaining decisions', () => {
     expect(env.calls).toContainEqual({ name: 'invoices.finalizeInvoice', args: ['in_stub'] });
   });
 });
+
+async function rememberSavedCard(
+  env: World,
+  conversionId: string,
+  paymentMethodId: string,
+): Promise<void> {
+  const key = marshall({ pk: `ORG#${ORG}`, sk: `CONTRACT_CONVERSION#${conversionId}` });
+  const got = await env.deps.dynamo.send(
+    new GetItemCommand({ TableName: 'BillingTable', Key: key, ConsistentRead: true }),
+  );
+  const record = unmarshall(got.Item ?? {});
+  await env.deps.dynamo.send(
+    new PutItemCommand({
+      TableName: 'BillingTable',
+      Item: marshall(
+        { ...record, cardPaymentMethodId: paymentMethodId },
+        { removeUndefinedValues: true },
+      ),
+    }),
+  );
+  env.customer.invoice_settings.default_payment_method = paymentMethodId;
+}
 
 function metadataMode(call: { args: unknown[] }): string | undefined {
   const params = call.args[1];

@@ -66,6 +66,11 @@ export interface ContractConversionDeps {
   meterEventName: string;
   selfServePriceId?: string;
   applyEnabled: boolean;
+  /** Card-contract apply stays off until the first-invoice hold is proven. */
+  cardConversionEnabled: boolean;
+  /** Signs the Checkout setup link. Absent means the preview has no link. */
+  cardSetupTokenSecret?: string;
+  cardSetupBaseUrl?: string;
   allowlist: readonly string[];
   setTenantsActive: (orgId: string) => Promise<void>;
   newId: () => string;

@@ -118,6 +118,14 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "ContractCardSetup": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
+    "ContractCardSetupTokenKey": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
     "ContractConversion": {
       "name": string
       "type": "sst.aws.Function"

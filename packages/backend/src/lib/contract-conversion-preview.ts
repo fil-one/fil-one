@@ -6,6 +6,7 @@
 
 import { BillingMode } from '@filone/shared';
 
+import { cardSetupLink } from './contract-card-setup-token.ts';
 import {
   contractAnchor,
   contractCharges,
@@ -37,7 +38,8 @@ export interface PreviewSuccess {
   backendPreviewHash: string;
   backendPreviewExpiresAt: string;
   heldForCard: boolean;
-  cardSetupUrl: null;
+  cardReady: boolean;
+  cardSetupUrl: string | null;
   billingMode: number;
   mode: 'create' | 'adopt';
   anchorAt: string;
@@ -68,7 +70,7 @@ export async function previewContractConversion(
   await assertAdoptShape(parsed, deps);
   const material = buildMaterial(parsed, loaded, deps.now);
   const record = await storePreview(parsed, material, hashContractPreview(material), deps);
-  return previewView(record);
+  return previewView(record, deps);
 }
 
 function assertConvertible(parsed: ParsedConversionRequest, loaded: LoadedOrg): void {
@@ -198,7 +200,10 @@ async function storePreview(
   return record;
 }
 
-export function previewView(record: ConversionRecord): PreviewSuccess {
+export function previewView(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): PreviewSuccess {
   const material = record.material;
   return {
     ok: true,
@@ -206,8 +211,14 @@ export function previewView(record: ConversionRecord): PreviewSuccess {
     backendConversionId: record.conversionId,
     backendPreviewHash: record.previewHash,
     backendPreviewExpiresAt: record.previewExpiresAt,
-    heldForCard: material.card.held,
-    cardSetupUrl: null,
+    heldForCard: material.card.held && !record.cardPaymentMethodId,
+    cardReady: Boolean(record.cardPaymentMethodId),
+    cardSetupUrl: cardSetupLink({
+      secret: deps.cardSetupTokenSecret,
+      baseUrl: deps.cardSetupBaseUrl,
+      record,
+      now: deps.now,
+    }),
     billingMode: material.charges.billingMode,
     mode: material.mode,
     anchorAt: material.anchorAt,

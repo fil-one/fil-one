@@ -7,6 +7,7 @@
 // apply also returns the step and the attempt.
 
 import type Stripe from 'stripe';
+import { Resource } from 'sst';
 
 import {
   applyContractConversion,
@@ -151,6 +152,9 @@ function dependencies() {
     meterEventName: requiredEnv('STRIPE_METER_EVENT_NAME'),
     selfServePriceId: process.env.STRIPE_PRICE_ID,
     applyEnabled: process.env.CONTRACT_CONVERSION_APPLY_ENABLED === 'true',
+    cardConversionEnabled: process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true',
+    cardSetupTokenSecret: Resource.ContractCardSetupTokenKey.value,
+    cardSetupBaseUrl: process.env.WEBSITE_URL,
     allowlist: (process.env.CONTRACT_CONVERSION_ALLOWLIST ?? '')
       .split(',')
       .map((id) => id.trim())

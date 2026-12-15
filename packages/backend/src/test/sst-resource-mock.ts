@@ -41,6 +41,7 @@ export function sstResourceMock(resources: Record<string, unknown> = {}): {
       HubSpotServiceKey: { value: 'test-hubspot-key' },
       SendGridApiKey: { value: 'test-sendgrid-key' },
       ContractConversionStripeKey: { value: 'test-contract-conversion-key' },
+      ContractCardSetupTokenKey: { value: 'test-card-setup-token-key' },
       ...resources,
     },
   };

@@ -33,6 +33,7 @@
       "backendPreviewHash": "25ff36387ee2ad9f8df44e265f0b0fc4e8a8077f01c176e26395109a5241f956",
       "backendPreviewExpiresAt": "2026-12-16T18:00:00.000Z",
       "heldForCard": false,
+      "cardReady": false,
       "cardSetupUrl": null,
       "billingMode": 5,
       "mode": "create",
@@ -157,6 +158,8 @@
       "outcomeUncertain": false,
       "stripeSubscriptionId": "sub_new",
       "heldForCard": false,
+      "cardReady": false,
+      "cardSetupUrl": null,
       "firstInvoice": {
         "id": "in_stub",
         "amountCents": "65806",

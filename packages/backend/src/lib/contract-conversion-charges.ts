@@ -250,6 +250,25 @@ function phoenixInstantFromDay(day: string): string {
   return phoenixInstant(year ?? 0, month ?? 1, date ?? 1, ANCHOR_HOUR_PHOENIX);
 }
 
+/**
+ * When Stripe should generate its own invoice.
+ *
+ * A subscription's first invoice is finalized immediately, and a card
+ * subscription is charged then. The held invoice is one this conversion
+ * creates as a draft. Stripe's anchor is the next automatic invoice, one
+ * period after the contract anchor when the first invoice is that whole period.
+ */
+export function subscriptionBillingAnchor(
+  anchorAt: string,
+  cadence: 'monthly' | 'annual',
+  nextAutomaticAt: string | null,
+): string {
+  if (nextAutomaticAt) return nextAutomaticAt;
+  const date = new Date(anchorAt);
+  date.setUTCMonth(date.getUTCMonth() + (cadence === 'annual' ? 12 : 1));
+  return date.toISOString();
+}
+
 interface PhoenixParts {
   year: number;
   month: number;

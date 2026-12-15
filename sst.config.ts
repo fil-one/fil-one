@@ -74,6 +74,9 @@ export default $config({
     // Restricted key for the conversion function only. No value in this repo.
     // Dom creates it and runs `sst secret set ContractConversionStripeKey`.
     const contractConversionStripeKey = new sst.Secret('ContractConversionStripeKey');
+    // Signs the public Checkout setup link. No value in this repo.
+    // Dom runs `sst secret set ContractCardSetupTokenKey` before a stage deploy.
+    const contractCardSetupTokenKey = new sst.Secret('ContractCardSetupTokenKey');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
     // Contract alerts DM one Slack user while that path is in testing.
@@ -771,7 +774,7 @@ export default $config({
                 McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.16',
+                Version: '2.17',
               },
             },
           },
@@ -1069,14 +1072,19 @@ export default $config({
     // packages/website/src/lib/account-deletion.ts.
     const accountDeletionEnabled = 'false';
 
-    // Off until the Stripe portal for a contract can update a card without
-    // letting the customer cancel the subscription. See contract-card-setup-flag.ts.
+    // Off. get-billing uses it only to show a cached card. The portal and the
+    // in-app card form refuse every manual row whether or not this is true.
     const contractCardSetupEnabled = 'false';
 
     // Off on every stage, including production. Preview and status still run.
     // Apply, release, and holding a first invoice write nothing until Dom
     // sets this to true after a sandbox rehearsal.
     const contractConversionApplyEnabled = 'false';
+
+    // Off on every stage, including production. A charge_automatically
+    // conversion does not apply until the first-invoice draft hold is proven
+    // for a card subscription. An emailed invoice is not gated by this.
+    const contractCardConversionEnabled = 'false';
 
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
@@ -1185,14 +1193,22 @@ export default $config({
     // uses. StripeSecretKey is not linked. The restricted key is.
     const contractConversion = createFn('ContractConversion', {
       handler: 'packages/backend/src/handlers/convert-contract.handler',
-      link: [contractConversionStripeKey, stripePriceId, userInfoTable, ...managementApiTokens],
+      link: [
+        contractConversionStripeKey,
+        contractCardSetupTokenKey,
+        stripePriceId,
+        userInfoTable,
+        ...managementApiTokens,
+      ],
       environment: {
         ...orchestratorEnv,
         BILLING_TABLE_NAME: billingTable.name,
         USER_INFO_TABLE_NAME: userInfoTable.name,
         STRIPE_METER_EVENT_NAME: stripeMeterEventName,
         STRIPE_PRICE_ID: stripePriceId.value,
+        WEBSITE_URL: siteUrl,
         CONTRACT_CONVERSION_APPLY_ENABLED: contractConversionApplyEnabled,
+        CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
         CONTRACT_CONVERSION_ALLOWLIST: '',
       },
       permissions: [
@@ -1638,6 +1654,10 @@ export default $config({
       },
       'activate-subscription': {
         extraEnv: orchestratorEnv,
+      },
+      'contract-card-setup': {
+        extraLink: [contractCardSetupTokenKey],
+        extraEnv: { WEBSITE_URL: siteUrl },
       },
       'create-portal-session': {
         // ALLOWED_REDIRECT_ORIGINS so the Stripe return_url can follow the alias

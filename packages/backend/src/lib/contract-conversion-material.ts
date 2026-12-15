@@ -73,6 +73,19 @@ export function sameSnapshot(left: ContractSnapshot, right: ContractSnapshot): b
   return canonicalJson(normalizeSnapshot(left)) === canonicalJson(normalizeSnapshot(right));
 }
 
+/**
+ * The card on file is allowed to appear after a held preview.
+ *
+ * Apply checks that card on its own, against the live customer. A card added
+ * for the hold is not drift. Every other snapshot field still refuses.
+ */
+export function sameSnapshotIgnoringCard(left: ContractSnapshot, right: ContractSnapshot): boolean {
+  return sameSnapshot(
+    { ...left, defaultPaymentMethodId: null },
+    { ...right, defaultPaymentMethodId: null },
+  );
+}
+
 function normalizeSnapshot(snapshot: ContractSnapshot): ContractSnapshot {
   return {
     ...snapshot,

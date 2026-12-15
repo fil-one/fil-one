@@ -7,10 +7,15 @@
 
 import type Stripe from 'stripe';
 
-import { decideContractMeter, isTaggedContractSibling } from './contract-billing.ts';
+import {
+  APPROVED_STOP_METADATA_KEY,
+  decideContractMeter,
+  isTaggedContractSibling,
+} from './contract-billing.ts';
+import { assertUsableDefaultCard } from './contract-card-guard.ts';
+import { subscriptionBillingAnchor } from './contract-conversion-charges.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { defaultPaymentMethodId } from './contract-conversion-load.ts';
 import {
   commitManualOnlyBillingRow,
   type ManualOnlySnapshot,
@@ -139,7 +144,7 @@ async function createSubscription(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  await assertCardStillPresent(record, deps);
+  await assertUsableDefaultCard(record, deps);
   const customerId = record.material.snapshot.storedStripeCustomerId;
   const existing = await listSubscriptions(customerId, deps);
   const ours = existing.find((subscription) =>
@@ -161,21 +166,6 @@ async function createSubscription(
     subscriptionParams(record, prices, userIdOf(customer)),
   );
   record.stripeSubscriptionId = created.id;
-}
-
-async function assertCardStillPresent(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
-  const customer = await deps.stripe.customers.retrieve(
-    record.material.snapshot.storedStripeCustomerId,
-  );
-  if (!customer.deleted && defaultPaymentMethodId(customer)) return;
-  refuseConversion(
-    'card_required',
-    'A card contract needs a default card. It was not switched to an emailed invoice.',
-  );
 }
 
 function belongsToConversion(subscription: Stripe.Subscription, conversionId: string): boolean {
@@ -200,7 +190,13 @@ function subscriptionParams(
     items: [{ price: prices.feePriceId }, { price: prices.overagePriceId }],
     collection_method: terms.collectionMethod,
     ...(terms.daysUntilDue !== null ? { days_until_due: terms.daysUntilDue } : {}),
-    billing_cycle_anchor: unix(record.material.anchorAt),
+    billing_cycle_anchor: unix(
+      subscriptionBillingAnchor(
+        record.material.anchorAt,
+        terms.billingCadence,
+        record.material.charges.nextAutomatic?.at ?? null,
+      ),
+    ),
     proration_behavior: 'none',
     automatic_tax: { enabled: false },
     payment_behavior: 'allow_incomplete',
@@ -209,6 +205,7 @@ function subscriptionParams(
       [CONTRACT_CONVERSION_METADATA_KEY]: record.conversionId,
       orgId: record.orgId,
       ...(userId ? { userId } : {}),
+      ...approvedStopMetadata(record),
     },
     ...(record.material.charges.cancelAt
       ? { cancel_at: unix(record.material.charges.cancelAt) }
@@ -378,7 +375,7 @@ async function tagSubscription(
   deps: ContractConversionDeps,
 ): Promise<void> {
   await deps.stripe.subscriptions.update(requiredSubscription(record), {
-    metadata: { billing_mode: 'contract' },
+    metadata: { billing_mode: 'contract', ...approvedStopMetadata(record) },
   });
 }
 
@@ -441,11 +438,17 @@ async function holdFirstInvoice(
     record.firstInvoice = storedInvoice(held, record);
     return;
   }
-  if (record.material.mode === 'adopt' || record.material.charges.stubFeeCents === '0') return;
-  await createHeldStub(record, subscriptionId, deps);
+  if (record.material.mode === 'adopt') return;
+  await createHeldInvoice(record, subscriptionId, deps);
 }
 
-async function createHeldStub(
+function approvedStopMetadata(record: ConversionRecord): Record<string, string> {
+  const cancelAt = record.material.charges.cancelAt;
+  if (!cancelAt) return {};
+  return { [APPROVED_STOP_METADATA_KEY]: String(unix(cancelAt)) };
+}
+
+async function createHeldInvoice(
   record: ConversionRecord,
   subscriptionId: string,
   deps: ContractConversionDeps,
@@ -455,7 +458,7 @@ async function createHeldStub(
   await deps.stripe.invoiceItems.create({
     customer: record.material.snapshot.storedStripeCustomerId,
     subscription: subscriptionId,
-    amount: Number(record.material.charges.stubFeeCents),
+    amount: Number(record.material.charges.firstInvoice.amountCents),
     currency: terms.currency,
     description,
   });

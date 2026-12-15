@@ -1,0 +1,363 @@
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
+import { mockClient } from 'aws-sdk-client-mock';
+import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { sstResourceMock } from '../test/sst-resource-mock.ts';
+import {
+  checkoutParams,
+  completeContractCardSetup,
+  startContractCardSetup,
+  type CardSetupStripe,
+  type CheckoutSessionShape,
+} from './contract-card-setup.ts';
+import { CARD_SETUP_CONSENT, signCardSetupToken } from './contract-card-setup-token.ts';
+
+vi.mock('sst', () => sstResourceMock());
+
+const mockCheckoutCreate = vi.fn();
+
+vi.mock('../lib/stripe-client.ts', () => ({
+  getStripeClient: () => ({
+    checkout: { sessions: { create: (...args: unknown[]) => mockCheckoutCreate(...args) } },
+    setupIntents: { retrieve: vi.fn() },
+    paymentMethods: { retrieve: vi.fn() },
+    customers: { update: vi.fn() },
+  }),
+}));
+
+vi.mock('../lib/ddb-client.ts', () => ({
+  getDynamoClient: () => new DynamoDBClient({}),
+}));
+
+import { handler } from '../handlers/contract-card-setup.ts';
+
+const SECRET = 'test-card-setup-token-key';
+const NOW = new Date('2026-12-15T18:00:00.000Z');
+const TABLE = 'BillingTable';
+
+const ddb = mockClient(DynamoDBClient);
+
+describe('contract card setup', () => {
+  const items = new Map<string, Record<string, unknown>>();
+  const calls: { name: string; args: unknown[] }[] = [];
+  let sessionIds: string[];
+
+  const stripe: CardSetupStripe = {
+    checkout: {
+      sessions: {
+        create: async (params) => {
+          calls.push({ name: 'checkout.sessions.create', args: [params] });
+          const id = sessionIds.shift() ?? 'cs_new';
+          return { id, url: `https://checkout.stripe.test/${id}` };
+        },
+      },
+    },
+    setupIntents: {
+      retrieve: async (id) => {
+        calls.push({ name: 'setupIntents.retrieve', args: [id] });
+        return {
+          id,
+          status: 'succeeded',
+          customer: 'cus_any',
+          payment_method: 'pm_saved',
+        };
+      },
+    },
+    paymentMethods: {
+      retrieve: async (id) => {
+        calls.push({ name: 'paymentMethods.retrieve', args: [id] });
+        return { id, type: 'card', customer: 'cus_any' };
+      },
+    },
+    customers: {
+      update: async (id, params) => {
+        calls.push({ name: 'customers.update', args: [id, params] });
+        return {};
+      },
+    },
+  };
+
+  beforeEach(() => {
+    items.clear();
+    calls.length = 0;
+    sessionIds = ['cs_one', 'cs_two'];
+    process.env.WEBSITE_URL = 'https://console.test.invalid';
+    stripe.setupIntents.retrieve = async (id) => {
+      calls.push({ name: 'setupIntents.retrieve', args: [id] });
+      return { id, status: 'succeeded', customer: 'cus_any', payment_method: 'pm_saved' };
+    };
+    stripe.paymentMethods.retrieve = async (id) => {
+      calls.push({ name: 'paymentMethods.retrieve', args: [id] });
+      return { id, type: 'card', customer: 'cus_any' };
+    };
+    mockCheckoutCreate.mockReset();
+    ddb.reset();
+    ddb.on(GetItemCommand).callsFake((input) => {
+      const item = items.get(itemKey(input.Key?.pk?.S, input.Key?.sk?.S));
+      return item ? { Item: marshall(item, { removeUndefinedValues: true }) } : {};
+    });
+    ddb.on(UpdateItemCommand).callsFake((input) => {
+      const key = itemKey(input.Key?.pk?.S, input.Key?.sk?.S);
+      const current = items.get(key);
+      const values = unmarshall(input.ExpressionAttributeValues ?? {});
+      const open =
+        current?.state === 'previewed' ||
+        current?.state === 'applying' ||
+        current?.state === 'failed';
+      const sameSession =
+        !input.ConditionExpression?.includes('cardSetupSessionId') ||
+        current?.cardSetupSessionId === values[':session'];
+      if (!current || !open || !sameSession) {
+        throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
+      }
+      items.set(key, {
+        ...current,
+        ...(input.UpdateExpression?.includes('cardSetupSessionId')
+          ? { cardSetupSessionId: values[':session'] }
+          : {}),
+        ...(values[':pm'] ? { cardPaymentMethodId: values[':pm'] } : {}),
+        updatedAt: values[':now'],
+      });
+      return {};
+    });
+    seed();
+  });
+
+  it('creates a fresh Checkout session on each click and does not start a subscription', async () => {
+    const first = await startContractCardSetup(startInput(token()));
+    const second = await startContractCardSetup(startInput(token()));
+
+    expect(first).toBe('https://checkout.stripe.test/cs_one');
+    expect(second).toBe('https://checkout.stripe.test/cs_two');
+    expect(calls.map((call) => call.name)).toStrictEqual([
+      'checkout.sessions.create',
+      'checkout.sessions.create',
+    ]);
+    expect(stored().cardSetupSessionId).toBe('cs_two');
+    expect(calls[0]?.args[0]).toStrictEqual(
+      checkoutParams(tokenBody(), 'https://console.test.invalid'),
+    );
+    expect(calls[0]?.args[0]).not.toHaveProperty('customer_email');
+    expect(calls[0]?.args[0]).not.toHaveProperty('customer_update');
+  });
+
+  it('puts the off-session consent on the Checkout page', () => {
+    expect(checkoutParams(tokenBody(), 'https://console.test.invalid')).toMatchObject({
+      mode: 'setup',
+      payment_method_types: ['card'],
+      custom_text: { submit: { message: CARD_SETUP_CONSENT } },
+      setup_intent_data: { usage: 'off_session' },
+    });
+    expect(CARD_SETUP_CONSENT).toContain('without you present');
+    expect(CARD_SETUP_CONSENT).toContain('contract fees and overage');
+  });
+
+  it('saves the card from this session as the customer default and does not apply', async () => {
+    await startContractCardSetup(startInput(token()));
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+
+    expect(outcome).toBe('saved');
+    expect(stored()).toMatchObject({ state: 'previewed', cardPaymentMethodId: 'pm_saved' });
+    expect(calls).toContainEqual({
+      name: 'customers.update',
+      args: ['cus_any', { invoice_settings: { default_payment_method: 'pm_saved' } }],
+    });
+    expect(calls.map((call) => call.name)).not.toContain('subscriptions.create');
+  });
+
+  it('ignores a completion for a session that a later click replaced', async () => {
+    await startContractCardSetup(startInput(token()));
+    await startContractCardSetup(startInput(token()));
+    calls.length = 0;
+
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_old'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+
+    expect(outcome).toBe('ignored');
+    expect(calls).toStrictEqual([]);
+    expect(stored().cardPaymentMethodId).toBeUndefined();
+  });
+
+  it('ignores a setup intent that did not succeed as a card for this customer', async () => {
+    await startContractCardSetup(startInput(token()));
+    calls.length = 0;
+    stripe.setupIntents.retrieve = async (id) => {
+      calls.push({ name: 'setupIntents.retrieve', args: [id] });
+      return { id, status: 'requires_payment_method', customer: 'cus_any', payment_method: null };
+    };
+
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+
+    expect(outcome).toBe('ignored');
+    expect(calls.map((call) => call.name)).toStrictEqual(['setupIntents.retrieve']);
+  });
+
+  it('ignores a payment method that is not a card', async () => {
+    await startContractCardSetup(startInput(token()));
+    calls.length = 0;
+    stripe.paymentMethods.retrieve = async (id) => {
+      calls.push({ name: 'paymentMethods.retrieve', args: [id] });
+      return { id, type: 'us_bank_account', customer: 'cus_any' };
+    };
+
+    const outcome = await completeContractCardSetup({
+      session: session('cs_one', 'seti_one'),
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    });
+
+    expect(outcome).toBe('ignored');
+    expect(calls.map((call) => call.name)).not.toContain('customers.update');
+  });
+
+  it('refuses an expired or altered token before Stripe', async () => {
+    const expired = signCardSetupToken(
+      { ...tokenBody(), exp: Math.floor(NOW.getTime() / 1000) - 1 },
+      SECRET,
+    );
+    await expect(startContractCardSetup(startInput(expired))).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+    await expect(startContractCardSetup(startInput(`${token()}x`))).rejects.toMatchObject({
+      code: 'invalid_input',
+    });
+    expect(calls).toStrictEqual([]);
+  });
+
+  it('refuses a token for a conversion that is not waiting for a card', async () => {
+    seed({ state: 'succeeded' });
+    await expect(startContractCardSetup(startInput(token()))).rejects.toMatchObject({
+      code: 'conversion_in_progress',
+    });
+    expect(calls).toStrictEqual([]);
+  });
+
+  it('answers the return page without saving a card', async () => {
+    // The handler returns the structured result. The type also allows a raw string.
+    const saved = (await handler(event({ result: 'saved' }))) as APIGatewayProxyStructuredResultV2;
+    const cancelled = (await handler(
+      event({ result: 'cancelled' }),
+    )) as APIGatewayProxyStructuredResultV2;
+
+    expect(saved).toMatchObject({ statusCode: 200 });
+    expect(String(saved.body)).toContain('once that confirmation arrives');
+    expect(String(saved.body)).not.toContain('Your card is saved');
+    expect(cancelled).toMatchObject({ statusCode: 200 });
+    expect(String(cancelled.body)).toContain('No card was saved');
+    expect(mockCheckoutCreate).not.toHaveBeenCalled();
+  });
+
+  it('redirects a valid link to a new Checkout session', async () => {
+    mockCheckoutCreate.mockResolvedValue({
+      id: 'cs_click',
+      url: 'https://checkout.stripe.test/cs_click',
+    });
+    const liveToken = signCardSetupToken(
+      { ...tokenBody(), exp: Math.floor(Date.now() / 1000) + 3600 },
+      SECRET,
+    );
+
+    const result = await handler(event({ token: liveToken }));
+
+    expect(result).toMatchObject({
+      statusCode: 302,
+      headers: { Location: 'https://checkout.stripe.test/cs_click' },
+    });
+    expect(mockCheckoutCreate).toHaveBeenCalledOnce();
+    expect(mockCheckoutCreate.mock.calls[0]?.[0]).not.toHaveProperty('customer_email');
+  });
+
+  function startInput(value: string) {
+    return {
+      token: value,
+      secret: SECRET,
+      baseUrl: 'https://console.test.invalid',
+      now: NOW,
+      dynamo: new DynamoDBClient({}),
+      billingTableName: TABLE,
+      stripe,
+    };
+  }
+
+  function seed(overrides: Record<string, unknown> = {}) {
+    items.set('ORG#any-org|CONTRACT_CONVERSION#cc_any', {
+      pk: 'ORG#any-org',
+      sk: 'CONTRACT_CONVERSION#cc_any',
+      orgId: 'any-org',
+      conversionId: 'cc_any',
+      state: 'previewed',
+      material: {
+        snapshot: { storedStripeCustomerId: 'cus_any' },
+        terms: { collectionMethod: 'charge_automatically' },
+        extras: { billingEmail: 'ap@example.com' },
+        card: { held: true },
+      },
+      ...overrides,
+    });
+  }
+
+  function stored(): Record<string, unknown> {
+    return items.get('ORG#any-org|CONTRACT_CONVERSION#cc_any') ?? {};
+  }
+});
+
+function token(): string {
+  return signCardSetupToken(tokenBody(), SECRET);
+}
+
+function tokenBody() {
+  return {
+    purpose: 'save_card' as const,
+    orgId: 'any-org',
+    customerId: 'cus_any',
+    recipient: 'ap@example.com',
+    conversionId: 'cc_any',
+    exp: Math.floor(NOW.getTime() / 1000) + 3600,
+  };
+}
+
+function session(id: string, setupIntentId: string): CheckoutSessionShape {
+  return {
+    id,
+    mode: 'setup',
+    customer: 'cus_any',
+    setup_intent: setupIntentId,
+    metadata: {
+      purpose: 'save_card',
+      orgId: 'any-org',
+      filone_conversion_id: 'cc_any',
+      recipient: 'ap@example.com',
+    },
+  };
+}
+
+function event(query: Record<string, string>): APIGatewayProxyEventV2 {
+  // The handler reads only the query string.
+  return { queryStringParameters: query } as APIGatewayProxyEventV2;
+}
+
+function itemKey(pk: string | undefined, sk: string | undefined): string {
+  return `${pk}|${sk}`;
+}

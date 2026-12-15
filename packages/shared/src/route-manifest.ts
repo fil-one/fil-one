@@ -698,6 +698,12 @@ const MANIFEST = [
     category: 'authenticated',
     requires: 'billing.manage',
   },
+  {
+    method: 'GET',
+    path: '/api/billing/contract-card-setup',
+    handler: 'contract-card-setup',
+    category: 'public',
+  },
 
   // ── Webhooks ─────────────────────────────────────────────────────
   { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },

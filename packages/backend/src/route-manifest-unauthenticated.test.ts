@@ -173,6 +173,12 @@ const OPEN_ROUTE_ANSWERS: Record<string, (result: APIGatewayProxyStructuredResul
     expect(result.statusCode).toBe(400);
     expect(bodyMessage(result)).toBe('Missing stripe-signature header');
   },
+  // The token is the whole authorization. A request without one is refused
+  // before DynamoDB or Stripe, and it does not save a card.
+  'contract-card-setup': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('This link cannot save a card.');
+  },
 };
 
 const openRoutes = ROUTE_MANIFEST.filter(

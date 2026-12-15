@@ -9,6 +9,22 @@ import { resolveOrgId } from './billing-org-lookup.ts';
 export const STRIPE_BILLING_MODE_METADATA_KEY = 'billing_mode';
 
 /**
+ * Set only when a conversion sets `cancel_at` from an approved stop date.
+ *
+ * The value is that `cancel_at` in unix seconds. A cancel without this marker,
+ * or with a different instant, is not the approved stop.
+ */
+export const APPROVED_STOP_METADATA_KEY = 'filone_approved_stop';
+
+export function isApprovedContractStop(subscription: {
+  metadata?: { [key: string]: string } | null;
+  cancel_at?: number | null;
+}): boolean {
+  const marker = subscription.metadata?.[APPROVED_STOP_METADATA_KEY];
+  return typeof subscription.cancel_at === 'number' && marker === String(subscription.cancel_at);
+}
+
+/**
  * A manual billing row marked as a contract.
  *
  * The status stays `manual`. That is what the access guard, the grace

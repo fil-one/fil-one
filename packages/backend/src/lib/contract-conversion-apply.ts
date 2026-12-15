@@ -2,17 +2,20 @@
 //
 // Apply refuses before any write when the switch is off, the approval is
 // weak, the stored preview does not match, or the billing row or Stripe has
-// moved since that preview. The snapshot compared here is the one preview
-// stored, never a copy the client sends back.
+// moved since that preview. A card added for a held preview is not that
+// movement: apply reads the live default card on its own. The snapshot
+// compared here is the one preview stored, never a copy the client sends back.
 //
 // The first invoice is released here too. This function is the only writer
 // to Stripe for a conversion, including that release. A daily reminder that a
 // draft is still waiting is not built; status reports waitingForRelease.
 
+import { assertUsableDefaultCard } from './contract-card-guard.ts';
+import { cardSetupLink } from './contract-card-setup-token.ts';
 import { ContractBillingWriteUnknown } from './contract-conversion-commit.ts';
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import { loadOrg } from './contract-conversion-load.ts';
-import { sameSnapshot } from './contract-conversion-material.ts';
+import { sameSnapshotIgnoringCard } from './contract-conversion-material.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -73,6 +76,7 @@ export async function applyContractConversion(
   if (decision === 'replay-success') return applyView(record);
   if (decision === 'replay-failure') return failureView(record);
   if (record.completedSteps.length === 0) await assertUnchanged(record, deps);
+  await assertUsableDefaultCard(record, deps);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claim({
     orgId: input.orgId,
     conversionId: input.backendConversionId,
@@ -128,14 +132,7 @@ async function assertUnchanged(
   deps: ContractConversionDeps,
 ): Promise<void> {
   const loaded = await loadOrg(record.orgId, deps);
-  const card = record.material.terms.collectionMethod === 'charge_automatically';
-  if (card && !loaded.snapshot.defaultPaymentMethodId) {
-    refuseConversion(
-      'card_required',
-      'A card contract needs a default card. It was not switched to an emailed invoice.',
-    );
-  }
-  if (!sameSnapshot(loaded.snapshot, record.material.snapshot)) {
+  if (!sameSnapshotIgnoringCard(loaded.snapshot, record.material.snapshot)) {
     refuseConversion('preview_drift', 'Stripe or the billing row changed after the preview.');
   }
 }
@@ -276,6 +273,8 @@ export interface StatusSuccess {
   outcomeUncertain: boolean;
   stripeSubscriptionId: string | null;
   heldForCard: boolean;
+  cardReady: boolean;
+  cardSetupUrl: string | null;
   firstInvoice: StoredInvoice | null;
 }
 
@@ -295,7 +294,14 @@ export async function statusContractConversion(
     safeToClose: record.safeToClose,
     outcomeUncertain: record.outcomeUncertain,
     stripeSubscriptionId: record.stripeSubscriptionId ?? null,
-    heldForCard: record.material.card.held,
+    heldForCard: record.material.card.held && !record.cardPaymentMethodId,
+    cardReady: Boolean(record.cardPaymentMethodId),
+    cardSetupUrl: cardSetupLink({
+      secret: deps.cardSetupTokenSecret,
+      baseUrl: deps.cardSetupBaseUrl,
+      record,
+      now: deps.now,
+    }),
     firstInvoice: record.firstInvoice ?? null,
   };
 }

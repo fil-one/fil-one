@@ -48,6 +48,10 @@ export interface ConversionRecord {
   firstInvoice?: StoredInvoice;
   wouldMeter?: boolean;
   meterSkipReason?: string;
+  /** The Checkout setup session a click just created. An older one is stale. */
+  cardSetupSessionId?: string;
+  /** The card this conversion's own setup session saved. */
+  cardPaymentMethodId?: string;
 }
 
 export interface ConversionStore {
@@ -65,6 +69,21 @@ export interface ConversionStore {
   }): Promise<boolean>;
   /** Drops the org's open-conversion lease. The record itself stays. */
   release(orgId: string): Promise<void>;
+  /** Remembers the latest Checkout session. False when the conversion is not open. */
+  noteCardSetupSession(input: {
+    orgId: string;
+    conversionId: string;
+    sessionId: string;
+    now: Date;
+  }): Promise<boolean>;
+  /** Records the card from that session. False when a newer session replaced it. */
+  noteCardReady(input: {
+    orgId: string;
+    conversionId: string;
+    sessionId: string;
+    paymentMethodId: string;
+    now: Date;
+  }): Promise<boolean>;
 }
 
 export function conversionStore(client: DynamoDBClient, tableName: string): ConversionStore {
@@ -75,6 +94,8 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     save: (record) => writeRecord(client, tableName, record),
     claim: (input) => claimRecord(client, tableName, input),
     release: (orgId) => releaseLease(client, tableName, orgId),
+    noteCardSetupSession: (input) => noteSession(client, tableName, input),
+    noteCardReady: (input) => noteReady(client, tableName, input),
   };
 }
 
@@ -210,6 +231,71 @@ async function releaseLease(
       ExpressionAttributeValues: marshall({ ':none': '' }),
     }),
   );
+}
+
+const OPEN_CONVERSION = '#state IN (:previewed, :applying, :failed)';
+
+async function noteSession(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; sessionId: string; now: Date },
+): Promise<boolean> {
+  return updateCard(client, tableName, input, {
+    update: 'SET cardSetupSessionId = :session, updatedAt = :now',
+    condition: OPEN_CONVERSION,
+    values: { ':session': input.sessionId, ':now': input.now.toISOString() },
+  });
+}
+
+async function noteReady(
+  client: DynamoDBClient,
+  tableName: string,
+  input: {
+    orgId: string;
+    conversionId: string;
+    sessionId: string;
+    paymentMethodId: string;
+    now: Date;
+  },
+): Promise<boolean> {
+  return updateCard(client, tableName, input, {
+    update: 'SET cardPaymentMethodId = :pm, updatedAt = :now',
+    condition: `cardSetupSessionId = :session AND ${OPEN_CONVERSION}`,
+    values: {
+      ':session': input.sessionId,
+      ':pm': input.paymentMethodId,
+      ':now': input.now.toISOString(),
+    },
+  });
+}
+
+async function updateCard(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string },
+  change: { update: string; condition: string; values: Record<string, string> },
+): Promise<boolean> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        UpdateExpression: change.update,
+        ConditionExpression: change.condition,
+        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeValues: marshall({
+          ...change.values,
+          ':previewed': 'previewed',
+          ':applying': 'applying',
+          ':failed': 'failed',
+        }),
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (isConditional(error)) return false;
+    throw error;
+  }
 }
 
 function isConditional(error: unknown): boolean {
