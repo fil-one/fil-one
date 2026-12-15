@@ -92,7 +92,7 @@ export function BucketPageHeader({
               data-testid="bucket-details-button"
               // A block, so the line height it inherits from the heading
               // cannot set it on a baseline inside the tooltip's wrapper.
-              className="block focus-visible:brand-outline"
+              className="block"
               // Waits for the metadata the panel states, rather than opening
               // on nothing.
               disabled={!bucket}

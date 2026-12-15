@@ -69,14 +69,9 @@ export const WithActions: Story = {
               icon={TrashIcon}
               aria-label="Delete"
               tooltip="Delete"
-              className="hover:bg-red-50 hover:text-red-600 focus-visible:brand-outline"
+              className="hover:bg-red-50 hover:text-red-600"
             />
-            <IconButton
-              icon={LinkIcon}
-              aria-label="Copy link"
-              tooltip="Copy link"
-              className="focus-visible:brand-outline"
-            />
+            <IconButton icon={LinkIcon} aria-label="Copy link" tooltip="Copy link" />
           </>
         }
         end={
