@@ -36,7 +36,7 @@ export function UserMenu({ src, initial, displayName, collapsed, testId }: UserM
         data-testid={testId}
         aria-label={`User menu for ${displayName}`}
         className={[
-          'flex items-center rounded-lg py-1.5 text-zinc-500 hover:bg-zinc-100 data-open:bg-zinc-100',
+          'flex items-center rounded-lg py-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline data-open:bg-zinc-100',
           collapsed ? 'w-full justify-center' : 'w-full gap-2.5 px-2',
         ].join(' ')}
       >

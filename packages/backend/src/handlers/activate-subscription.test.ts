@@ -133,6 +133,7 @@ function mockSubscriptionResponse(overrides?: Record<string, unknown>) {
 
 describe('activate-subscription baseHandler', () => {
   beforeEach(() => {
+    delete process.env.CONTRACT_CARD_SETUP_ENABLED;
     ddbMock.reset();
     mockSetupIntentsList.mockReset();
     mockSubscriptionsCreate.mockReset();
@@ -191,6 +192,28 @@ describe('activate-subscription baseHandler', () => {
     });
     expect(mockSubscriptionsCreate).not.toHaveBeenCalled();
     expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a contract while card setup is on, so adding a card does not start a subscription', async () => {
+    process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+    ddbMock.on(GetItemCommand).resolves({
+      Item: buildBillingRecord({
+        subscriptionStatus: SubscriptionStatus.Manual,
+        billingMode: 'contract',
+      }),
+    });
+
+    const result = await baseHandler(
+      buildEvent({ userInfo: { userId: 'user-1', orgId: 'org-1' }, body: JSON.stringify({}) }),
+    );
+
+    expect(result).toMatchObject({
+      statusCode: 409,
+      body: expect.stringContaining(ApiErrorCode.BILLED_MANUALLY),
+    });
+    expect(mockSubscriptionsCreate).not.toHaveBeenCalled();
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+    delete process.env.CONTRACT_CARD_SETUP_ENABLED;
   });
 
   it('updates existing trial subscription when subscriptionId exists', async () => {

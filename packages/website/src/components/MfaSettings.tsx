@@ -208,12 +208,14 @@ function RecoveryCodeSection() {
         description="Generate a single-use code for signing in if you lose access to your authenticator"
         action={
           <Button
+            loading={regenerate.isPending}
+            loadingLabel="Generating a new recovery code"
             variant="tertiary"
             size="sm"
             onClick={() => setConfirmRegenerate(true)}
             disabled={regenerate.isPending}
           >
-            {regenerate.isPending ? 'Generating...' : 'Regenerate'}
+            Regenerate
           </Button>
         }
       />
@@ -248,6 +250,8 @@ function EnrolledView({ me }: { me: MeResponse }) {
         description="Your account is protected with two-factor authentication"
         action={
           <Button
+            loading={enroll.isPending}
+            loadingLabel="Redirecting"
             variant="ghost"
             size="sm"
             icon={PlusIcon}
@@ -255,7 +259,7 @@ function EnrolledView({ me }: { me: MeResponse }) {
             onClick={() => enroll.mutate()}
             disabled={enroll.isPending}
           >
-            {enroll.isPending ? 'Redirecting...' : 'Add method'}
+            Add method
           </Button>
         }
       />
@@ -320,12 +324,14 @@ function EnableView() {
       description="Use an authenticator app, security key, or device biometrics to add an extra layer of security to your account"
       action={
         <Button
+          loading={enrollMfaMutation.isPending}
+          loadingLabel="Redirecting"
           variant="ghost"
           size="sm"
           onClick={() => enrollMfaMutation.mutate()}
           disabled={enrollMfaMutation.isPending}
         >
-          {enrollMfaMutation.isPending ? 'Redirecting...' : 'Enable'}
+          Enable
         </Button>
       }
     />

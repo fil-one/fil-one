@@ -1,5 +1,10 @@
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import { getOrgProfile } from '../lib/org-profile.ts';
-import { METERED_SUBSCRIPTIONS, scanSubscriptions } from '../lib/subscription-store.ts';
+import {
+  scanSubscriptions,
+  USAGE_REPORT_SUBSCRIPTIONS,
+  type ScannedSubscription,
+} from '../lib/subscription-store.ts';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import type { UsageReportingWorkerPayload } from './usage-reporting-worker.ts';
 
@@ -10,10 +15,17 @@ interface SubscriptionRecord {
   orgId: string;
   /** From the row, or from a legacy pk; lets the worker close out the record when self-healing. */
   userId?: string;
-  subscriptionId: string;
+  /** Absent when a contract row has not had a subscription id recorded yet. */
+  subscriptionId?: string;
   stripeCustomerId: string;
-  currentPeriodStart: string;
+  /**
+   * Absent for a contract row. Its stored period goes stale, because webhook
+   * writes skip a manual row, so the worker reads the period from Stripe.
+   */
+  currentPeriodStart?: string;
   subscriptionStatus: string;
+  /** Present only when this manual row is a contract. */
+  billingMode?: typeof BillingMode.Contract;
   /**
    * Copied when the billing row stores a finite number. The worker decides
    * whether that number is a usable cap.
@@ -58,8 +70,9 @@ export async function handler(): Promise<void> {
       orgName,
       subscriptionId: record.subscriptionId,
       stripeCustomerId: record.stripeCustomerId,
-      currentPeriodStart: record.currentPeriodStart,
+      ...(record.currentPeriodStart ? { currentPeriodStart: record.currentPeriodStart } : {}),
       subscriptionStatus: record.subscriptionStatus,
+      ...(record.billingMode ? { billingMode: record.billingMode } : {}),
       reportDate,
       ...(record.trialStorageLimitBytes !== undefined
         ? { trialStorageLimitBytes: record.trialStorageLimitBytes }
@@ -92,35 +105,59 @@ export async function handler(): Promise<void> {
 async function scanActiveSubscriptionRecords(): Promise<SubscriptionRecord[]> {
   return scanSubscriptions<SubscriptionRecord>({
     job: 'usage-orchestrator',
-    ...METERED_SUBSCRIPTIONS,
-    select: (record, owner) => {
-      if (!record.currentPeriodStart) {
-        console.warn('[usage-orchestrator] Missing currentPeriodStart, skipping', {
-          orgId: owner.orgId,
-        });
-        return undefined;
-      }
-
-      if (!record.subscriptionStatus) {
-        console.warn('[usage-orchestrator] Missing subscriptionStatus, skipping', {
-          orgId: owner.orgId,
-        });
-        return undefined;
-      }
-
-      const trialStorageLimitBytes = storedTrialCap(record.trialStorageLimitBytes);
-      const trialEgressLimitBytes = storedTrialCap(record.trialEgressLimitBytes);
-      return {
-        ...owner,
-        subscriptionId: record.subscriptionId as string,
-        stripeCustomerId: record.stripeCustomerId as string,
-        currentPeriodStart: record.currentPeriodStart as string,
-        subscriptionStatus: record.subscriptionStatus as string,
-        ...(trialStorageLimitBytes !== undefined ? { trialStorageLimitBytes } : {}),
-        ...(trialEgressLimitBytes !== undefined ? { trialEgressLimitBytes } : {}),
-      };
-    },
+    ...USAGE_REPORT_SUBSCRIPTIONS,
+    select: selectUsageReport,
   });
+}
+
+/**
+ * One org's usage-report payload, or nothing when the row should not be metered.
+ *
+ * An unmarked manual row is dropped even if the scan returned it. A contract
+ * row is metered without its stored period: that date goes stale, and the
+ * worker reads the open period from Stripe.
+ */
+function selectUsageReport(
+  record: Record<string, unknown>,
+  owner: ScannedSubscription,
+): SubscriptionRecord | undefined {
+  if (!record.subscriptionStatus) {
+    console.warn('[usage-orchestrator] Missing subscriptionStatus, skipping', {
+      orgId: owner.orgId,
+    });
+    return undefined;
+  }
+
+  const isContract = isContractRow(record);
+  if (record.subscriptionStatus === SubscriptionStatus.Manual && !isContract) return undefined;
+  if (!isContract && !record.currentPeriodStart) {
+    console.warn('[usage-orchestrator] Missing currentPeriodStart, skipping', {
+      orgId: owner.orgId,
+    });
+    return undefined;
+  }
+
+  const selected: SubscriptionRecord = {
+    ...owner,
+    stripeCustomerId: record.stripeCustomerId as string,
+    subscriptionStatus: record.subscriptionStatus as string,
+  };
+  if (typeof record.subscriptionId === 'string') selected.subscriptionId = record.subscriptionId;
+  if (!isContract) selected.currentPeriodStart = record.currentPeriodStart as string;
+  if (isContract) selected.billingMode = BillingMode.Contract;
+  const trialStorageLimitBytes = storedTrialCap(record.trialStorageLimitBytes);
+  const trialEgressLimitBytes = storedTrialCap(record.trialEgressLimitBytes);
+  if (trialStorageLimitBytes !== undefined)
+    selected.trialStorageLimitBytes = trialStorageLimitBytes;
+  if (trialEgressLimitBytes !== undefined) selected.trialEgressLimitBytes = trialEgressLimitBytes;
+  return selected;
+}
+
+function isContractRow(record: Record<string, unknown>): boolean {
+  return (
+    record.subscriptionStatus === SubscriptionStatus.Manual &&
+    record.billingMode === BillingMode.Contract
+  );
 }
 
 /** Best-effort org name for Stripe metadata sync; `undefined` if the org has no profile/name. */

@@ -7,17 +7,26 @@
 // gives it full access whatever its Stripe customer or leftover trial
 // subscription does next. Nothing in Stripe is changed.
 //
+// --contract marks that manual row as a contract (`billingMode = contract`) and
+// writes `--subscription-id`, the contract subscription usage reporting meters.
+// The status stays manual, so the account is still never auto-locked and never
+// auto-canceled. Grace and cancellation markers are cleared. On `--execute` the
+// org's tenants are set active, so a lock left from a trial or a grace period
+// does not keep the customer out. On a row that is not manual yet, --contract
+// moves it to manual as well.
+//
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
 // tenants and disables them when it ends, and the customer can pay by card in
-// the meantime.
+// the meantime. A row with billingMode=contract is refused and left as it is.
 //
-// The write only touches the billing row. An org that was in a grace period or
-// canceled may still have write-locked or disabled tenants, and the run warns
-// when it was; unlock those by hand.
+// Without --contract, the write only touches the billing row. An org that was
+// in a grace period or canceled may still have write-locked or disabled
+// tenants, and the run warns when it was; unlock those by hand.
 //
 // DRY RUN BY DEFAULT; --execute writes. The write is conditioned on the status
-// the run read, so a row a Stripe event changed in between is left alone.
+// the run read and, for a revert, on the contract mark still being absent or
+// still the value that was read. A row that changed in between is refused.
 //
 //   ./bin/set-manual-billing.ts --stage production --org-id <orgId>
 //   ./bin/set-manual-billing.ts --stage production --org-id <orgId> --execute
@@ -29,25 +38,27 @@ import { parseCli } from './lib/args.ts';
 
 const cli = parseCli({
   script: './bin/set-manual-billing.ts',
-  flags: ['--revert'],
-  options: ['--org-id'],
+  flags: ['--revert', '--contract'],
+  options: ['--org-id', '--subscription-id'],
   help: [
-    '--org-id <orgId>  Required. The org to move onto manual billing.',
-    '--revert          Move the org off manual billing into the paid grace period.',
+    '--org-id <orgId>              Required. The org to move onto manual billing.',
+    '--revert                      Move the org off manual billing into the paid grace period.',
+    '--contract                    Mark the manual row as a contract. Status stays manual.',
+    '--subscription-id <sub_...>   Required with --contract. The contract subscription to meter.',
   ],
   runbook: 'bin/README.md',
 });
 
-import {
-  ConditionalCheckFailedException,
-  DynamoDBClient,
-  GetItemCommand,
-  UpdateItemCommand,
-} from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
 import type { SubscriptionRecord } from '@filone/backend/src/lib/dynamo-records.ts';
 import { SubscriptionKeys } from '@filone/backend/src/lib/subscription-store.ts';
 import { decodeRow, text } from './lib/dynamo.ts';
-import { planManualBilling } from './lib/manual-billing.ts';
+import {
+  manualBillingExecuteFailure,
+  planManualBilling,
+  runManualBillingUpdate,
+} from './lib/manual-billing.ts';
+import { setOrgTenantsActive } from './lib/stage-tenant-unlock.ts';
 import { assertStageResources, awsRegionForStage, resolveStageTables } from './lib/stage.ts';
 
 const orgId = cli.option('--org-id');
@@ -56,6 +67,12 @@ if (!orgId) {
   process.exit(1);
 }
 const mode = cli.flag('--revert') ? 'revert' : 'set';
+const contract = cli.flag('--contract');
+const subscriptionId = cli.option('--subscription-id');
+if (contract && mode === 'revert') {
+  console.error('Refused: --contract cannot be combined with --revert. Nothing was written.');
+  process.exit(1);
+}
 
 const tables = resolveStageTables(cli.stage, { BillingTable: '::BillingTableTable' });
 assertStageResources(cli.stage, tables);
@@ -74,11 +91,14 @@ console.log(`  stage:  ${cli.stage} (${awsRegion})`);
 console.log(`  table:  ${tables.BillingTable}`);
 console.log(`  org:    ${orgId}`);
 console.log(`  status: ${text(row?.subscriptionStatus) ?? '(none)'}`);
+console.log(`  billing mode: ${text(row?.billingMode) ?? '(none)'}`);
 console.log('');
 
 const plan = planManualBilling({
   mode,
-  row: row && { subscriptionStatus: row.subscriptionStatus },
+  contract,
+  subscriptionId,
+  row: row && { subscriptionStatus: row.subscriptionStatus, billingMode: row.billingMode },
   now: new Date(),
 });
 if (!plan.ok) {
@@ -90,6 +110,9 @@ const { update, warnings } = plan.value;
 console.log(`  ${update.UpdateExpression}`);
 console.log(`  if ${update.ConditionExpression}`);
 for (const warning of warnings) console.log(`\nWARNING: ${warning}`);
+if (plan.value.unlockTenants) {
+  console.log('  tenants: set active after the billing row is written');
+}
 console.log('');
 
 if (!cli.execute) {
@@ -97,15 +120,28 @@ if (!cli.execute) {
   process.exit(0);
 }
 
+let rowWritten = false;
 try {
-  await dynamo.send(new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }));
+  await runManualBillingUpdate({
+    execute: true,
+    plan: plan.value,
+    write: async () => {
+      await dynamo.send(
+        new UpdateItemCommand({ TableName: tables.BillingTable, Key: key, ...update }),
+      );
+      rowWritten = true;
+    },
+    unlockTenants: () => setOrgTenantsActive(cli.stage, orgId),
+  });
 } catch (err) {
-  if (err instanceof ConditionalCheckFailedException) {
-    console.error(
-      'Refused: the row changed since it was read, or account teardown has scrubbed it. Nothing was written.',
-    );
-    process.exit(1);
-  }
-  throw err;
+  const lines = manualBillingExecuteFailure(err, {
+    stage: cli.stage,
+    orgId,
+    rowWritten,
+    mode,
+  });
+  if (!lines) throw err;
+  for (const line of lines) console.error(line);
+  process.exit(1);
 }
 console.log('Done.');

@@ -66,7 +66,9 @@ export function PolicyStatementCard({
           <Badge color={statement.Effect === 'Allow' ? 'green' : 'red'} size="sm" weight="medium">
             {statement.Effect}
           </Badge>
-          <span className="text-ui font-medium text-zinc-900">{title}</span>
+          <span className="min-w-0 truncate text-ui font-medium text-zinc-900" title={title}>
+            {title}
+          </span>
           {actions && (
             <div className="ml-auto">
               <RowActionsMenu
