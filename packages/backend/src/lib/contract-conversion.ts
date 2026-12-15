@@ -20,6 +20,7 @@ import { unmarshall } from '@aws-sdk/util-dynamodb';
 import type Stripe from 'stripe';
 
 import { listMeteredSubscriptionItems, stripeCustomerIdOf } from './contract-billing.ts';
+import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 
 /**
  * Why a subscription cannot be stored as this org's contract.
@@ -60,6 +61,8 @@ export type ContractSubscriptionRefusal =
 export const ContractRowWriteRefusal = {
   ConcurrentChange: 'concurrent_change',
   SubscriptionChanged: 'subscription_changed',
+  /** DynamoDB aborted the transaction. The row was not changed. */
+  TransactionConflict: 'transaction_conflict',
 } as const;
 export type ContractRowWriteRefusal =
   (typeof ContractRowWriteRefusal)[keyof typeof ContractRowWriteRefusal];
@@ -90,7 +93,7 @@ const REFUSAL_MESSAGES: Record<ContractSubscriptionRefusal, string> = {
   [ContractSubscriptionRefusal.MeterMissing]:
     'The metered item has no meter the usage worker reports to.',
   [ContractSubscriptionRefusal.MeterDeactivated]:
-    'The meter on this subscription is deactivated, so usage cannot be reported to it.',
+    'The meter on this subscription is not active, so usage cannot be reported to it.',
   [ContractSubscriptionRefusal.MeterMismatch]: 'The metered item is not on the configured meter.',
   [ContractSubscriptionRefusal.StripePageIncomplete]:
     'Stripe returned a page that cannot be continued, so the check stopped instead of treating it as the full list.',
@@ -104,6 +107,9 @@ export function contractCommitRefusalMessage(
   }
   if (reason === ContractRowWriteRefusal.SubscriptionChanged) {
     return 'The subscription or the billing row changed between the check and the write.';
+  }
+  if (reason === ContractRowWriteRefusal.TransactionConflict) {
+    return 'The write conflicted with another change. Run the dry run again.';
   }
   return contractSubscriptionRefusalMessage(reason);
 }
@@ -248,7 +254,11 @@ interface BillingRowSnapshot {
   subscriptionStatus?: string;
   subscriptionId?: string;
   billingMode?: string;
-  deletedAt?: string;
+  /**
+   * True when the raw item has `deletedAt`, whatever DynamoDB type it is.
+   * A string reader would miss a boolean or a number and treat the row as live.
+   */
+  hasDeletedAt: boolean;
 }
 
 /**
@@ -378,7 +388,7 @@ async function readBillingRow(
     subscriptionStatus: readString(raw.subscriptionStatus),
     subscriptionId: readString(raw.subscriptionId),
     billingMode: readString(raw.billingMode),
-    deletedAt: readString(raw.deletedAt),
+    hasDeletedAt: Object.hasOwn(Item, 'deletedAt'),
   };
 }
 
@@ -388,16 +398,16 @@ async function readBillingRow(
  *
  * Account deletion sets `deleting` to boolean true on UserInfoTable
  * `ORG#{orgId}` / `PROFILE` and never clears it. Any present `deleting`
- * attribute is that fence, whatever its type. `deletedAt` on the billing
- * row is the scrub's terminal stamp, including a blank one. A missing
- * profile cannot show the org is still live.
+ * attribute is that fence, whatever its type. Any present `deletedAt` on
+ * the billing row is the scrub's terminal stamp, including a blank string
+ * or a non-string type. A missing profile cannot show the org is still live.
  */
 async function isOrgDeleted(
   orgId: string,
   row: BillingRowSnapshot,
   deps: ContractSubscriptionDeps,
 ): Promise<boolean> {
-  if (row.deletedAt !== undefined) return true;
+  if (row.hasDeletedAt) return true;
   const { Item } = await deps.dynamo.send(
     new GetItemCommand({
       TableName: deps.userInfoTableName,
@@ -520,7 +530,7 @@ async function listSubscriptionItems(
   deps: ContractSubscriptionDeps,
 ): Promise<Stripe.SubscriptionItem[] | RefusedContractSubscription> {
   try {
-    return await collectPages((startingAfter) =>
+    return await collectStripePages((startingAfter) =>
       deps.stripe.subscriptionItems.list({
         subscription: subscriptionId,
         limit: 100,
@@ -553,7 +563,7 @@ async function readActiveMeter(
     if (deps.isResourceMissing(error)) return refused(ContractSubscriptionRefusal.MeterMissing);
     throw error;
   }
-  if (meter.status !== undefined && meter.status !== 'active') {
+  if (meter.status !== 'active') {
     return refused(ContractSubscriptionRefusal.MeterDeactivated);
   }
   if (meter.event_name !== meterEventName)
@@ -591,7 +601,7 @@ async function listInvoices(
   deps: ContractSubscriptionDeps,
 ): Promise<ContractOpenInvoice[] | RefusedContractSubscription> {
   try {
-    const invoices = await collectPages((startingAfter) =>
+    const invoices = await collectStripePages((startingAfter) =>
       deps.stripe.invoices.list({
         subscription: subscriptionId,
         status,
@@ -627,29 +637,6 @@ function toOpenInvoice(
     status,
     ...(dueDate ? { dueDate } : {}),
   };
-}
-
-class UnreadableStripePage extends Error {
-  constructor() {
-    super('unreadable stripe page');
-    this.name = 'UnreadableStripePage';
-  }
-}
-
-async function collectPages<T extends { id?: string }>(
-  listPage: (startingAfter: string | undefined) => Promise<{ data: T[]; has_more: boolean }>,
-): Promise<T[]> {
-  const collected: T[] = [];
-  let startingAfter: string | undefined;
-  for (;;) {
-    const page = await listPage(startingAfter);
-    if (!Array.isArray(page.data)) throw new UnreadableStripePage();
-    collected.push(...page.data);
-    if (!page.has_more) return collected;
-    const lastId = page.data.at(-1)?.id;
-    if (!lastId || lastId === startingAfter) throw new UnreadableStripePage();
-    startingAfter = lastId;
-  }
 }
 
 function refusalForSuppliedCustomer(

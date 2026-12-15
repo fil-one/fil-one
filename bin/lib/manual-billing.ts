@@ -19,6 +19,22 @@ import {
 } from '@filone/backend/src/lib/contract-conversion.ts';
 import { BillingMode, PAID_GRACE_DAYS, SubscriptionStatus } from '@filone/shared';
 
+import {
+  CONTRACT_FINGERPRINT_MISMATCH,
+  CONTRACT_FINGERPRINT_REQUIRED,
+  describeContractChange,
+  findContractReplacementRefusal,
+  fingerprintContractConversion,
+} from './contract-operator.ts';
+
+export {
+  CONTRACT_FINGERPRINT_MISMATCH,
+  CONTRACT_FINGERPRINT_REQUIRED,
+  describeContractChange,
+  findContractReplacementRefusal,
+  fingerprintContractConversion,
+};
+
 export type ManualBillingMode = 'set' | 'revert';
 
 export interface ManualBillingPlan {
@@ -168,26 +184,52 @@ export type ContractConversionResult =
       stripeCustomerId: string;
       stripeStatus: string;
       subscriptionId: string;
+      /** Exact stored subscription id, when the row had one. */
+      seenSubscriptionId?: string;
+      /** Exact stored status, when the row had one. */
+      subscriptionStatus?: string;
+      /** Exact stored billing mode, when the row had one. */
+      billingMode?: string;
+      /** The fingerprint of this check. `--execute` has to pass it back. */
+      fingerprint: string;
     }
   | { ok: false; written: false; refusal: string }
-  | { ok: false; written: true; failure: unknown };
+  | { ok: false; written: true; failure: unknown }
+  | { ok: false; written: 'unknown'; failure: unknown };
 
 /**
  * Checks that the subscription belongs to the billing row, and writes only
- * when `execute` is set.
+ * when `execute` is set and the operator confirmed this process's check.
  *
- * A dry run stops after the check. Execute calls `commitContractBillingRow`,
- * which runs the check again and refuses when that check does not match the
- * first, then writes both the billing row and the profile fence in one
- * transaction. Tenants are unlocked only after that. The write does not tag
- * Stripe. Invoices are returned for the preview and are not voided, deleted,
- * or marked uncollectible.
+ * A dry run stops after the check and returns a fingerprint of what it
+ * verified. Execute refuses unless `--confirmed` is that fingerprint for the
+ * fresh check, so a row another process converted after the dry run is not
+ * overwritten. It also refuses a row that is already a contract on a
+ * different subscription unless `--replace-subscription` is that stored id.
+ * It then calls `commitContractBillingRow`, which runs the check again and
+ * refuses when that check does not match, then writes the billing row and the
+ * profile fence in one transaction.
+ *
+ * Tenants are unlocked only after that transaction returns. The unlock is
+ * `setOrgTenantsActive`, which reads the profile again and does not set
+ * tenants active when the org is deleting or the profile is gone. The write
+ * does not tag Stripe. Invoices are returned for the preview and are not
+ * voided, deleted, or marked uncollectible.
+ *
+ * A throw from the transaction, after it was sent, is `written: 'unknown'`:
+ * the call cannot tell whether DynamoDB applied it. An unlock throw is
+ * `written: true`. A throw before the transaction leaves this function.
  */
 export async function runContractConversion(input: {
   execute: boolean;
+  stage: string;
   orgId: string;
   subscriptionId: string | undefined;
   meterEventName: string | undefined;
+  /** The fingerprint a dry run printed. Required when `execute` is set. */
+  confirmedFingerprint?: string;
+  /** The stored subscription id, when replacing a contract on a different one. */
+  replaceSubscriptionId?: string;
   now: Date;
   deps: ContractSubscriptionDeps;
   unlockTenants: () => Promise<void>;
@@ -197,11 +239,49 @@ export async function runContractConversion(input: {
 
   const preview = await checkedSubscription(input.orgId, ready, input.deps);
   if (!preview.ok) return { ok: false, written: false, refusal: preview.refusal };
-  const shown = shownSubscription(preview.verified, input.now, false);
+  const blocked = blockedContractWrite(preview.verified, input);
+  if (blocked) return { ok: false, written: false, refusal: blocked };
+  const shown = shownSubscription(preview.verified, input.stage, input.now, false);
   if (!input.execute) return shown;
 
+  try {
+    return await commitConfirmedContract(preview.verified, ready, input);
+  } catch (failure) {
+    return { ok: false, written: 'unknown', failure };
+  }
+}
+
+function blockedContractWrite(
+  verified: VerifiedContractSubscription,
+  input: {
+    execute: boolean;
+    stage: string;
+    confirmedFingerprint?: string;
+    replaceSubscriptionId?: string;
+  },
+): string | undefined {
+  if (input.execute) {
+    const confirmed = input.confirmedFingerprint?.trim() ?? '';
+    if (!confirmed) return CONTRACT_FINGERPRINT_REQUIRED;
+    const fresh = fingerprintContractConversion({ stage: input.stage, ...verified });
+    if (confirmed !== fresh) return CONTRACT_FINGERPRINT_MISMATCH;
+  }
+  return findContractReplacementRefusal(verified, input.replaceSubscriptionId);
+}
+
+async function commitConfirmedContract(
+  verified: VerifiedContractSubscription,
+  ready: { subscriptionId: string; meterEventName: string },
+  input: {
+    stage: string;
+    orgId: string;
+    now: Date;
+    deps: ContractSubscriptionDeps;
+    unlockTenants: () => Promise<void>;
+  },
+): Promise<ContractConversionResult> {
   const written = await commitContractBillingRow(
-    preview.verified,
+    verified,
     {
       orgId: input.orgId,
       subscriptionId: ready.subscriptionId,
@@ -216,20 +296,20 @@ export async function runContractConversion(input: {
       refusal: contractCommitRefusalMessage(written.reason),
     };
   }
-
   try {
     await input.unlockTenants();
   } catch (failure) {
     return { ok: false, written: true, failure };
   }
   return {
-    ...shownSubscription(preview.verified, input.now, true),
+    ...shownSubscription(verified, input.stage, input.now, true),
     openInvoices: written.openInvoices,
   };
 }
 
 function shownSubscription(
   verified: VerifiedContractSubscription,
+  stage: string,
   now: Date,
   executed: boolean,
 ): Extract<ContractConversionResult, { ok: true }> {
@@ -241,6 +321,14 @@ function shownSubscription(
     stripeCustomerId: verified.stripeCustomerId,
     stripeStatus: verified.stripeStatus,
     subscriptionId: verified.subscriptionId,
+    ...(verified.seenSubscriptionId !== undefined
+      ? { seenSubscriptionId: verified.seenSubscriptionId }
+      : {}),
+    ...(verified.subscriptionStatus !== undefined
+      ? { subscriptionStatus: verified.subscriptionStatus }
+      : {}),
+    ...(verified.billingMode !== undefined ? { billingMode: verified.billingMode } : {}),
+    fingerprint: fingerprintContractConversion({ stage, ...verified }),
   };
 }
 
@@ -293,6 +381,45 @@ function billingRowWrittenMessage(stage: string, orgId: string): string {
     'The billing row was updated. Tenants may still be locked. ' +
     `Re-run ./bin/unlock-tenants.ts --stage ${stage} --org-id ${orgId} --execute.`
   );
+}
+
+/**
+ * What the contract path prints for a result that did not finish.
+ *
+ * `written: false` is a refusal before the transaction. `written: 'unknown'`
+ * is a transaction that was sent and did not come back as a refusal, so the
+ * row might or might not have changed. `written: true` is a row that was
+ * written and an unlock that then failed.
+ */
+export function formatContractRunFailure(
+  result: Exclude<ContractConversionResult, { ok: true }>,
+  input: { stage: string; orgId: string },
+): string {
+  if (result.written === 'unknown') {
+    return (
+      `${errorText(result.failure, 'The write failed.')} ` +
+      'The write outcome is unknown. Check the billing row before running this again.'
+    );
+  }
+  if (result.written) {
+    const lines = manualBillingExecuteFailure(result.failure, {
+      stage: input.stage,
+      orgId: input.orgId,
+      rowWritten: true,
+      mode: 'set',
+    });
+    return lines?.join('\n') ?? formatContractThrown(result.failure);
+  }
+  return `Refused: ${result.refusal} Nothing was written.`;
+}
+
+/** A throw from before the transaction. The billing row was not written. */
+export function formatContractThrown(err: unknown): string {
+  return `${errorText(err, 'The script failed.')} Nothing was written.`;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message !== '' ? err.message : fallback;
 }
 
 export async function runManualBillingUpdate({
@@ -389,20 +516,21 @@ function expectedStatus(from: string | undefined): {
 /**
  * Stripe's minor-unit exponent. Most currencies use 2. The zero-decimal and
  * three-decimal sets are the ones Stripe bills that way. Anything else uses 2.
+ *
+ * ISK and UGX are left on the two-decimal path. Stripe's API still sends them
+ * as two-decimal amounts (500 is 5.00), even though cash has no minor unit.
  */
 const ZERO_DECIMAL_CURRENCIES = new Set([
   'BIF',
   'CLP',
   'DJF',
   'GNF',
-  'ISK',
   'JPY',
   'KMF',
   'KRW',
   'MGA',
   'PYG',
   'RWF',
-  'UGX',
   'VND',
   'VUV',
   'XAF',

@@ -7,7 +7,6 @@
 // Tag `billing_mode=contract` only after it returns ok.
 
 import {
-  TransactionCanceledException,
   TransactWriteItemsCommand,
   type AttributeValue,
   type TransactWriteItem,
@@ -133,7 +132,7 @@ async function transactContractBillingRow(
     await deps.dynamo.send(
       new TransactWriteItemsCommand({
         TransactItems: [
-          profileNotDeleting(deps.userInfoTableName, earlier.orgId),
+          buildContractProfileNotDeletingCheck(deps.userInfoTableName, earlier.orgId),
           {
             Update: {
               TableName: deps.billingTableName,
@@ -145,8 +144,9 @@ async function transactContractBillingRow(
       }),
     );
   } catch (error) {
-    if (error instanceof TransactionCanceledException) {
-      const reason = refusalForCanceledTransaction(error);
+    const canceled = canceledTransaction(error);
+    if (canceled) {
+      const reason = refusalForCanceledTransaction(canceled);
       if (reason) return { ok: false, reason };
     }
     throw error;
@@ -157,12 +157,15 @@ async function transactContractBillingRow(
 /**
  * Item 0, so CancellationReasons[0] is this fence.
  *
- * Same condition as the org profile guard: `deleting` is the boolean account
- * deletion sets on `ORG#{orgId}` / `PROFILE` and never clears. A missing
- * profile fails `attribute_exists(pk)`. This file does not import that guard:
- * the profile module builds an SST DynamoDB client at import time.
+ * Same condition as `orgNotDeletingCheckIn`: `deleting` is the boolean
+ * account deletion sets on `ORG#{orgId}` / `PROFILE` and never clears. A
+ * missing profile fails `attribute_exists(pk)`. This file does not import
+ * that guard: the profile module builds an SST DynamoDB client at import.
  */
-function profileNotDeleting(tableName: string, orgId: string): TransactWriteItem {
+export function buildContractProfileNotDeletingCheck(
+  tableName: string,
+  orgId: string,
+): TransactWriteItem {
   return {
     ConditionCheck: {
       TableName: tableName,
@@ -172,10 +175,32 @@ function profileNotDeleting(tableName: string, orgId: string): TransactWriteItem
   };
 }
 
+/**
+ * A canceled transaction, matched by `name`.
+ *
+ * `instanceof TransactionCanceledException` misses a plain object and an
+ * error from a second copy of the SDK. The name is what the service sets.
+ */
+function canceledTransaction(error: unknown): CanceledTransaction | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if (!('name' in error) || error.name !== 'TransactionCanceledException') return undefined;
+  // `name` is the SDK's TransactionCanceledException. A second copy of the
+  // SDK, or a plain object with that name, is the same cancellation.
+  return error as CanceledTransaction;
+}
+
+interface CanceledTransaction {
+  CancellationReasons?: Array<{ Code?: string } | undefined>;
+}
+
 function refusalForCanceledTransaction(
-  error: TransactionCanceledException,
+  error: CanceledTransaction,
 ): ContractSubscriptionRefusal | ContractRowWriteRefusal | undefined {
-  const [profile, billing] = error.CancellationReasons ?? [];
+  const reasons = error.CancellationReasons ?? [];
+  if (reasons.some((reason) => reason?.Code === 'TransactionConflict')) {
+    return ContractRowWriteRefusal.TransactionConflict;
+  }
+  const [profile, billing] = reasons;
   if (profile?.Code === 'ConditionalCheckFailed') return ContractSubscriptionRefusal.OrgDeleting;
   if (billing?.Code === 'ConditionalCheckFailed') return ContractRowWriteRefusal.ConcurrentChange;
   return undefined;

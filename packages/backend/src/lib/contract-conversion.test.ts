@@ -128,6 +128,7 @@ function stripeDoubles(): StripeDoubles {
 function putRow(
   fields: Record<string, unknown> | undefined,
   profile: { deleting?: boolean; missing?: boolean; rawDeleting?: AttributeValue } = {},
+  raw: Record<string, AttributeValue> = {},
 ): void {
   ddbMock.on(GetItemCommand).callsFake((input) => {
     if (input.Key?.sk?.S === 'PROFILE') {
@@ -139,10 +140,13 @@ function putRow(
     }
     if (!fields) return {};
     return {
-      Item: marshall(
-        { pk: `ORG#${ORG_ID}`, sk: 'SUBSCRIPTION', orgId: ORG_ID, ...fields },
-        { removeUndefinedValues: true },
-      ),
+      Item: {
+        ...marshall(
+          { pk: `ORG#${ORG_ID}`, sk: 'SUBSCRIPTION', orgId: ORG_ID, ...fields },
+          { removeUndefinedValues: true },
+        ),
+        ...raw,
+      },
     };
   });
 }
@@ -339,6 +343,18 @@ describe('verifyContractSubscription', () => {
 
   it('returns org_deleting when the billing row has a blank deletedAt', async () => {
     putRow({ ...ownedRow, deletedAt: '' });
+    const { doubles, result } = check({});
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.OrgDeleting,
+    });
+    expect(doubles.retrieveSubscription).not.toHaveBeenCalled();
+    expect(ddbMock.commandCalls(GetItemCommand)).toHaveLength(1);
+  });
+
+  it('returns org_deleting when deletedAt is present and not a string', async () => {
+    putRow(ownedRow, {}, { deletedAt: { BOOL: true } });
     const { doubles, result } = check({});
 
     await expect(result).resolves.toStrictEqual({
@@ -630,6 +646,19 @@ describe('verifyContractSubscription', () => {
     });
   });
 
+  it('returns meter_deactivated when the meter has no status', async () => {
+    const doubles = stripeDoubles();
+    doubles.retrieveMeter.mockResolvedValue({ event_name: METER_EVENT });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.MeterDeactivated,
+    });
+    expect(doubles.listInvoices).not.toHaveBeenCalled();
+  });
+
   it('returns meter_deactivated when the meter is not active', async () => {
     const doubles = stripeDoubles();
     doubles.retrieveMeter.mockResolvedValue({ event_name: METER_EVENT, status: 'inactive' });
@@ -645,7 +674,7 @@ describe('verifyContractSubscription', () => {
 
   it('returns meter_mismatch when the meter event is not the one the caller reports', async () => {
     const doubles = stripeDoubles();
-    doubles.retrieveMeter.mockResolvedValue({ event_name: 'other-meter' });
+    doubles.retrieveMeter.mockResolvedValue({ event_name: 'other-meter', status: 'active' });
 
     const { result } = check({ doubles });
 
@@ -696,6 +725,75 @@ describe('verifyContractSubscription', () => {
       reason: ContractSubscriptionRefusal.StripePageIncomplete,
     });
     expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+  });
+
+  it('returns stripe_page_incomplete when has_more is not a boolean', async () => {
+    const doubles = stripeDoubles();
+    doubles.listSubscriptionItems
+      .mockResolvedValueOnce({
+        data: [meteredPrice(METER_ID, 'si_one')],
+        has_more: 'false',
+      } as never)
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_two')], has_more: false });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.StripePageIncomplete,
+    });
+    expect(doubles.listSubscriptionItems).toHaveBeenCalledTimes(1);
+    expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+  });
+
+  it('returns stripe_page_incomplete when a later page repeats an earlier cursor', async () => {
+    const doubles = stripeDoubles();
+    doubles.listSubscriptionItems
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_first')], has_more: true })
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_second')], has_more: true })
+      .mockResolvedValueOnce({ data: [meteredPrice(METER_ID, 'si_first')], has_more: true });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.StripePageIncomplete,
+    });
+    expect(doubles.retrieveMeter).not.toHaveBeenCalled();
+  });
+
+  it('returns stripe_page_incomplete when an invoice page cannot be continued', async () => {
+    const doubles = stripeDoubles();
+    doubles.listInvoices.mockResolvedValue({ data: [], has_more: true });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.StripePageIncomplete,
+    });
+  });
+
+  it('returns stripe_page_incomplete when a later invoice page repeats an earlier cursor', async () => {
+    const doubles = stripeDoubles();
+    const invoice = (id: string) => ({
+      id,
+      amount_remaining: 100,
+      currency: 'usd',
+      due_date: null,
+      status: 'open',
+    });
+    doubles.listInvoices
+      .mockResolvedValueOnce({ data: [invoice('in_first')], has_more: true })
+      .mockResolvedValueOnce({ data: [invoice('in_second')], has_more: true })
+      .mockResolvedValueOnce({ data: [invoice('in_first')], has_more: true });
+
+    const { result } = check({ doubles });
+
+    await expect(result).resolves.toStrictEqual({
+      ok: false,
+      reason: ContractSubscriptionRefusal.StripePageIncomplete,
+    });
   });
 
   it('lists draft invoices on an unpaid subscription and no drafts on an active one', async () => {
@@ -797,7 +895,7 @@ describe('verifyContractSubscription', () => {
     ],
     [
       ContractSubscriptionRefusal.MeterDeactivated,
-      'The meter on this subscription is deactivated, so usage cannot be reported to it.',
+      'The meter on this subscription is not active, so usage cannot be reported to it.',
     ],
     [ContractSubscriptionRefusal.MeterMismatch, 'The metered item is not on the configured meter.'],
     [
@@ -817,6 +915,9 @@ describe('verifyContractSubscription', () => {
     );
     expect(contractCommitRefusalMessage('concurrent_change')).toBe(
       'The billing row changed during the write.',
+    );
+    expect(contractCommitRefusalMessage('transaction_conflict')).toBe(
+      'The write conflicted with another change. Run the dry run again.',
     );
   });
 });
@@ -1065,6 +1166,36 @@ describe('commitContractBillingRow', () => {
     await expect(
       commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
     ).resolves.toStrictEqual({ ok: false, reason: 'concurrent_change' });
+  });
+
+  it('returns transaction_conflict when the cancellation is named, not an instance', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects({
+      name: 'TransactionCanceledException',
+      CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'TransactionConflict' }],
+    } as unknown as Error);
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).resolves.toStrictEqual({ ok: false, reason: 'transaction_conflict' });
+    expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('rethrows a cancellation whose codes are not a refusal', async () => {
+    ddbMock.on(TransactWriteItemsCommand).rejects({
+      name: 'TransactionCanceledException',
+      message: 'cancelled for another code',
+      CancellationReasons: [{ Code: 'None' }, { Code: 'ItemCollectionSizeLimitExceeded' }],
+    } as unknown as Error);
+    const doubles = stripeDoubles();
+    const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
+    if (!verified.ok) throw new Error(verified.reason);
+
+    await expect(
+      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
+    ).rejects.toMatchObject({ name: 'TransactionCanceledException' });
   });
 
   it('rethrows a transaction that failed for another reason', async () => {

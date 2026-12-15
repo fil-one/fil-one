@@ -19,14 +19,22 @@
 // subscription is unpaid, and this script never voids, deletes, or marks them
 // uncollectible. A missing or blank customer is a refusal. The status stays
 // manual, so the account is still never auto-locked and never auto-canceled.
-// Grace and cancellation markers are cleared. On `--execute` the check runs
-// again and the billing row is updated in one transaction that also requires
-// the org profile not to be deleting. The transaction refuses when the
-// subscription or the row changed, then the org's tenants are set active, so a
-// lock left from a trial or a grace period does not keep the customer out. On
-// a row that is not manual yet, --contract moves it to manual as well. This
-// script does not tag Stripe `billing_mode=contract`. A caller that does tags
-// only after the row write.
+// Grace and cancellation markers are cleared. A dry run prints a fingerprint
+// of the snapshot it verified (stage, org, target subscription, and the exact
+// stored row). `--execute` requires `--confirmed` with that fingerprint and
+// refuses, without writing, when the fresh check does not match, so a row
+// another operator converted in between is not overwritten. A row that is
+// already `billingMode=contract` on a different subscription is refused unless
+// `--replace-subscription` is that stored id. The same subscription does not
+// need the flag. On `--execute` the check runs again and the billing row is
+// updated in one transaction that also requires the org profile not to be
+// deleting. The transaction refuses when the subscription or the row changed.
+// Tenants are set active only after that write. `setOrgTenantsActive` reads
+// the profile again and does not change tenants when the org is deleting or
+// the profile is gone, so a deletion that wins between the write and the
+// unlock does not turn tenants back on. On a row that is not manual yet,
+// --contract moves it to manual as well. This script does not tag Stripe
+// `billing_mode=contract`. A caller that does tags only after the row write.
 //
 // --revert ends manual billing the way a lapsed subscription ends: the row
 // enters the paid grace period, the grace-period enforcer write-locks the
@@ -55,12 +63,14 @@ import { parseCli } from './lib/args.ts';
 const cli = parseCli({
   script: './bin/set-manual-billing.ts',
   flags: ['--revert', '--contract'],
-  options: ['--org-id', '--subscription-id'],
+  options: ['--org-id', '--subscription-id', '--confirmed', '--replace-subscription'],
   help: [
     '--org-id <orgId>              Required. The org to move onto manual billing.',
     '--revert                      Move the org off manual billing into the paid grace period.',
     '--contract                    Mark the manual row as a contract after Stripe confirms it.',
     '--subscription-id <sub_...>   Required with --contract. The contract subscription to meter.',
+    '--confirmed <fingerprint>     Required with --contract --execute. The fingerprint the dry run printed.',
+    '--replace-subscription <sub>  The stored subscription id, when the row is already a contract on a different one.',
     'The meter event name is read from the stage UsageReportingWorker. A STRIPE_METER_EVENT_NAME in the shell must match it.',
   ],
   runbook: 'bin/README.md',
@@ -76,7 +86,10 @@ import { decodeRow, text } from './lib/dynamo.ts';
 import { readLambdaEnv, readStageSecret } from './lib/forge-network.ts';
 import {
   manualBillingExecuteFailure,
+  describeContractChange,
   describeOpenInvoices,
+  formatContractRunFailure,
+  formatContractThrown,
   planManualBilling,
   requireContractConversionInput,
   resolveStageMeterEventName,
@@ -105,8 +118,16 @@ if (contract && mode === 'revert') {
   console.error('Refused: --contract cannot be combined with --revert. Nothing was written.');
   process.exit(1);
 }
+const confirmed = cli.option('--confirmed');
+const replaceSubscriptionId = cli.option('--replace-subscription');
 if (subscriptionId && !contract) {
   console.error('Refused: --subscription-id is only used with --contract. Nothing was written.');
+  process.exit(1);
+}
+if ((confirmed || replaceSubscriptionId) && !contract) {
+  console.error(
+    'Refused: --confirmed and --replace-subscription are only used with --contract. Nothing was written.',
+  );
   process.exit(1);
 }
 
@@ -150,64 +171,68 @@ if (contract) {
     process.exit(1);
   }
   console.log(`  meter:  ${meterEventName}`);
-  // Read into a local and hand it to the client. Nothing below prints it.
-  const stripeKey = readStageSecret(cli.stage, 'StripeSecretKey');
-  // 8s and no retries, so one call cannot sit for the SDK's default 80s.
-  // The wrappers are reads. Invoices are listed and never voided, deleted,
-  // or marked uncollectible.
-  const stripe = new Stripe(stripeKey, { timeout: 8_000, maxNetworkRetries: 0 });
-  const result = await runContractConversion({
-    execute: cli.execute,
-    orgId,
-    subscriptionId,
-    meterEventName,
-    now: new Date(),
-    deps: {
-      dynamo,
-      billingTableName: tables.BillingTable,
-      userInfoTableName: userInfoTable,
-      stripe: {
-        subscriptions: { retrieve: (id) => stripe.subscriptions.retrieve(id) },
-        customers: { retrieve: (id) => stripe.customers.retrieve(id) },
-        billing: { meters: { retrieve: (id) => stripe.billing.meters.retrieve(id) } },
-        subscriptionItems: {
-          list: (params) => stripe.subscriptionItems.list(params),
+  // Throws here are from before the transaction: building the client, or the
+  // check. runContractConversion reports a transaction whose outcome it cannot
+  // see as written: 'unknown', and an unlock failure as written: true.
+  // setOrgTenantsActive refuses a deleting or missing profile, so the unlock
+  // does not turn a deleting org's tenants back on.
+  try {
+    // Read into a local and hand it to the client. Nothing below prints it.
+    const stripeKey = readStageSecret(cli.stage, 'StripeSecretKey');
+    // 8s and no retries, so one call cannot sit for the SDK's default 80s.
+    // The wrappers are reads. Invoices are listed and never voided, deleted,
+    // or marked uncollectible.
+    const stripe = new Stripe(stripeKey, { timeout: 8_000, maxNetworkRetries: 0 });
+    const result = await runContractConversion({
+      execute: cli.execute,
+      stage: cli.stage,
+      orgId,
+      subscriptionId,
+      meterEventName,
+      confirmedFingerprint: confirmed,
+      replaceSubscriptionId,
+      now: new Date(),
+      deps: {
+        dynamo,
+        billingTableName: tables.BillingTable,
+        userInfoTableName: userInfoTable,
+        stripe: {
+          subscriptions: { retrieve: (id) => stripe.subscriptions.retrieve(id) },
+          customers: { retrieve: (id) => stripe.customers.retrieve(id) },
+          billing: { meters: { retrieve: (id) => stripe.billing.meters.retrieve(id) } },
+          subscriptionItems: {
+            list: (params) => stripe.subscriptionItems.list(params),
+          },
+          invoices: { list: (params) => stripe.invoices.list(params) },
         },
-        invoices: { list: (params) => stripe.invoices.list(params) },
+        isResourceMissing: isStripeResourceMissing,
       },
-      isResourceMissing: isStripeResourceMissing,
-    },
-    unlockTenants: () => setOrgTenantsActive(cli.stage, orgId),
-  });
-  if (!result.ok) {
-    if (result.written) {
-      const lines = manualBillingExecuteFailure(result.failure, {
-        stage: cli.stage,
-        orgId,
-        rowWritten: true,
-        mode,
-      });
-      if (!lines) throw result.failure;
-      for (const line of lines) console.error(line);
+      unlockTenants: () => setOrgTenantsActive(cli.stage, orgId),
+    });
+    if (!result.ok) {
+      console.error(formatContractRunFailure(result, { stage: cli.stage, orgId }));
       process.exit(1);
     }
-    console.error(`Refused: ${result.refusal} Nothing was written.`);
+    for (const line of describeContractChange(result)) console.log(line);
+    for (const line of describeOpenInvoices(result.openInvoices)) console.log(line);
+    console.log(
+      '  tenants: set active after the billing row is written, unless the org is deleting',
+    );
+    console.log('  Stripe is not tagged and no invoice is changed.');
+    console.log('');
+    if (!result.executed) {
+      console.log(`  confirm: ${result.fingerprint}`);
+      console.log(
+        `Dry run only — nothing was written. Re-run with --execute --confirmed ${result.fingerprint} to apply.`,
+      );
+      process.exit(0);
+    }
+    console.log('Done.');
+    process.exit(0);
+  } catch (err) {
+    console.error(formatContractThrown(err));
     process.exit(1);
   }
-  console.log(`  subscription: ${result.subscriptionId} (${result.stripeStatus})`);
-  console.log(`  customer: ${result.stripeCustomerId}`);
-  for (const line of describeOpenInvoices(result.openInvoices)) console.log(line);
-  console.log(`  ${result.update.UpdateExpression}`);
-  console.log(`  if ${result.update.ConditionExpression}`);
-  console.log('  tenants: set active after the billing row is written');
-  console.log('  Stripe is not tagged and no invoice is changed.');
-  console.log('');
-  if (!result.executed) {
-    console.log('Dry run only — nothing was written. Re-run with --execute to apply.');
-    process.exit(0);
-  }
-  console.log('Done.');
-  process.exit(0);
 }
 
 const plan = planManualBilling({

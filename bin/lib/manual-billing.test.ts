@@ -14,13 +14,21 @@ import type { ContractSubscriptionDeps } from '@filone/backend/src/lib/contract-
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import {
+  CONTRACT_FINGERPRINT_MISMATCH,
+  CONTRACT_FINGERPRINT_REQUIRED,
+  describeContractChange,
   describeOpenInvoices,
+  findContractReplacementRefusal,
+  fingerprintContractConversion,
+  formatContractRunFailure,
+  formatContractThrown,
   formatInvoiceAmount,
   manualBillingExecuteFailure,
   planManualBilling,
   resolveStageMeterEventName,
   runContractConversion,
   runManualBillingUpdate,
+  type ContractConversionResult,
   type ManualBillingPlan,
 } from './manual-billing.ts';
 
@@ -301,7 +309,38 @@ const CONTRACT_ORG = 'any-org';
 const CONTRACT_CUSTOMER = 'cus_any';
 const CONTRACT_SUBSCRIPTION = 'sub_contract';
 const CONTRACT_METER = 'any-meter';
+const CONTRACT_STAGE = 'any-stage';
 const contractDdb = mockClient(DynamoDBClient);
+
+const CONFIRMED_TRIAL = fingerprintContractConversion({
+  stage: CONTRACT_STAGE,
+  orgId: CONTRACT_ORG,
+  subscriptionId: CONTRACT_SUBSCRIPTION,
+  storedStripeCustomerId: CONTRACT_CUSTOMER,
+  subscriptionStatus: SubscriptionStatus.Manual,
+  seenSubscriptionId: 'sub_trial',
+  stripeStatus: 'active',
+});
+
+function asContractFailure(
+  result: ContractConversionResult,
+): Exclude<ContractConversionResult, { ok: true }> {
+  if (result.ok) throw new Error('expected the contract run to fail');
+  return result;
+}
+
+function confirmedContract(seenSubscriptionId: string): string {
+  return fingerprintContractConversion({
+    stage: CONTRACT_STAGE,
+    orgId: CONTRACT_ORG,
+    subscriptionId: CONTRACT_SUBSCRIPTION,
+    storedStripeCustomerId: CONTRACT_CUSTOMER,
+    subscriptionStatus: SubscriptionStatus.Manual,
+    seenSubscriptionId,
+    billingMode: BillingMode.Contract,
+    stripeStatus: 'active',
+  });
+}
 
 function contractRow(subscriptionId: string, billingMode?: string) {
   return {
@@ -394,17 +433,19 @@ function contractDeps(): {
 describe('runContractConversion', () => {
   let deleting = false;
   let billingSubscriptionIds = ['sub_trial'];
+  let storedBillingMode: string | undefined;
 
   beforeEach(() => {
     contractDdb.reset();
     deleting = false;
     billingSubscriptionIds = ['sub_trial'];
+    storedBillingMode = undefined;
     let billingReads = 0;
     contractDdb.on(GetItemCommand).callsFake((input) => {
       if (input.Key?.sk?.S === 'PROFILE') return liveProfile(deleting);
       const subscriptionId = billingSubscriptionIds[billingReads] ?? billingSubscriptionIds.at(-1);
       billingReads += 1;
-      return contractRow(subscriptionId ?? 'sub_trial');
+      return contractRow(subscriptionId ?? 'sub_trial', storedBillingMode);
     });
     contractDdb.on(UpdateItemCommand).resolves({});
     contractDdb.on(TransactWriteItemsCommand).resolves({});
@@ -415,6 +456,8 @@ describe('runContractConversion', () => {
     subscriptionId: CONTRACT_SUBSCRIPTION,
     meterEventName: CONTRACT_METER,
     now: NOW,
+    stage: CONTRACT_STAGE,
+    confirmedFingerprint: CONFIRMED_TRIAL,
   };
 
   it('does not write or unlock on a dry run, and checks the subscription once', async () => {
@@ -432,6 +475,9 @@ describe('runContractConversion', () => {
       ok: true,
       executed: false,
       openInvoices: [],
+      fingerprint: CONFIRMED_TRIAL,
+      seenSubscriptionId: 'sub_trial',
+      subscriptionStatus: SubscriptionStatus.Manual,
       update: {
         UpdateExpression: expect.stringContaining(
           'billingMode = :billingMode, subscriptionId = :subscriptionId',
@@ -439,6 +485,14 @@ describe('runContractConversion', () => {
         ConditionExpression: expect.stringContaining('attribute_not_exists(billingMode)'),
       },
     });
+    if (!result.ok) throw new Error('expected the dry run to succeed');
+    expect(describeContractChange(result)).toStrictEqual([
+      '  subscription: sub_trial -> sub_contract',
+      '  status: manual -> manual',
+      '  billing mode: (none) -> contract',
+      '  stripe status: active',
+      '  customer: cus_any',
+    ]);
     expect(retrieveSubscription).toHaveBeenCalledTimes(1);
     expect(
       contractDdb.commandCalls(GetItemCommand).map((call) => call.args[0].input.Key),
@@ -749,8 +803,223 @@ describe('runContractConversion', () => {
       written: true,
       failure: { message: 'tenant unlock failed' },
     });
+    expect(
+      formatContractRunFailure(asContractFailure(result), {
+        stage: CONTRACT_STAGE,
+        orgId: CONTRACT_ORG,
+      }),
+    ).toBe(
+      'tenant unlock failed\n' +
+        'The billing row was updated. Tenants may still be locked. ' +
+        `Re-run ./bin/unlock-tenants.ts --stage ${CONTRACT_STAGE} --org-id ${CONTRACT_ORG} --execute.`,
+    );
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
+  });
+
+  it('refuses execute without the dry-run fingerprint and does not write', async () => {
+    const { deps } = contractDeps();
+
+    const result = await runContractConversion({
+      ...base,
+      confirmedFingerprint: '  ',
+      execute: true,
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(result).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal: CONTRACT_FINGERPRINT_REQUIRED,
+    });
+    expect(
+      formatContractRunFailure(asContractFailure(result), {
+        stage: CONTRACT_STAGE,
+        orgId: CONTRACT_ORG,
+      }),
+    ).toBe(`Refused: ${CONTRACT_FINGERPRINT_REQUIRED} Nothing was written.`);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('writes on a second invocation when --confirmed is the dry-run fingerprint', async () => {
+    const { deps } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+    const dry = await runContractConversion({
+      ...base,
+      execute: false,
+      deps,
+      unlockTenants,
+    });
+    if (!dry.ok) throw new Error('expected the dry run to succeed');
+
+    const again = await runContractConversion({
+      ...base,
+      execute: true,
+      confirmedFingerprint: dry.fingerprint,
+      deps,
+      unlockTenants,
+    });
+
+    expect(again).toMatchObject({ ok: true, executed: true });
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+    expect(unlockTenants).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not write when another conversion lands between the dry run and execute', async () => {
+    const { deps } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+    const dry = await runContractConversion({
+      ...base,
+      execute: false,
+      deps,
+      unlockTenants,
+    });
+    if (!dry.ok) throw new Error('expected the dry run to succeed');
+    billingSubscriptionIds = ['sub_other'];
+    storedBillingMode = BillingMode.Contract;
+
+    const again = await runContractConversion({
+      ...base,
+      execute: true,
+      confirmedFingerprint: dry.fingerprint,
+      replaceSubscriptionId: 'sub_other',
+      deps,
+      unlockTenants,
+    });
+
+    expect(again).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal: CONTRACT_FINGERPRINT_MISMATCH,
+    });
+    expect(
+      formatContractRunFailure(asContractFailure(again), {
+        stage: CONTRACT_STAGE,
+        orgId: CONTRACT_ORG,
+      }),
+    ).toBe(`Refused: ${CONTRACT_FINGERPRINT_MISMATCH} Nothing was written.`);
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+    expect(unlockTenants).not.toHaveBeenCalled();
+  });
+
+  it('refuses a contract on a different subscription when --replace-subscription is omitted', async () => {
+    billingSubscriptionIds = ['sub_other'];
+    storedBillingMode = BillingMode.Contract;
+    const { deps } = contractDeps();
+
+    const refused = await runContractConversion({
+      ...base,
+      execute: true,
+      confirmedFingerprint: confirmedContract('sub_other'),
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(refused).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal:
+        'The row is already a contract on sub_other. Pass --replace-subscription sub_other, then run the dry run again.',
+    });
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('replaces a contract subscription when --replace-subscription is the stored id', async () => {
+    billingSubscriptionIds = ['sub_other'];
+    storedBillingMode = BillingMode.Contract;
+    const { deps } = contractDeps();
+
+    const written = await runContractConversion({
+      ...base,
+      execute: true,
+      confirmedFingerprint: confirmedContract('sub_other'),
+      replaceSubscriptionId: 'sub_other',
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(written).toMatchObject({
+      ok: true,
+      executed: true,
+      seenSubscriptionId: 'sub_other',
+      billingMode: BillingMode.Contract,
+    });
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(1);
+    if (!written.ok) throw new Error('expected the replacement to be written');
+    expect(describeContractChange(written)).toStrictEqual([
+      '  subscription: sub_other -> sub_contract',
+      '  status: manual -> manual',
+      '  billing mode: contract -> contract',
+      '  stripe status: active',
+      '  customer: cus_any',
+    ]);
+  });
+
+  it('does not write when --replace-subscription is not the stored subscription', async () => {
+    billingSubscriptionIds = ['sub_other'];
+    storedBillingMode = BillingMode.Contract;
+    const { deps } = contractDeps();
+
+    const result = await runContractConversion({
+      ...base,
+      execute: false,
+      replaceSubscriptionId: 'sub_typo',
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(result).toStrictEqual({
+      ok: false,
+      written: false,
+      refusal:
+        "--replace-subscription is sub_typo, and the billing row's subscription is sub_other. Run the dry run again.",
+    });
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('reports an unknown outcome when the transaction throws', async () => {
+    contractDdb.on(TransactWriteItemsCommand).rejects(new Error('throttled'));
+    const { deps } = contractDeps();
+    const unlockTenants = vi.fn(async () => undefined);
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: 'unknown',
+      failure: { message: 'throttled' },
+    });
+    expect(
+      formatContractRunFailure(asContractFailure(result), {
+        stage: CONTRACT_STAGE,
+        orgId: CONTRACT_ORG,
+      }),
+    ).toBe(
+      'throttled The write outcome is unknown. Check the billing row before running this again.',
+    );
+    expect(unlockTenants).not.toHaveBeenCalled();
+  });
+
+  it('throws before the write when Stripe fails, so the caller can say nothing was written', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    retrieveSubscription.mockRejectedValue(new Error('stripe down'));
+
+    await expect(
+      runContractConversion({
+        ...base,
+        execute: true,
+        deps,
+        unlockTenants: async () => undefined,
+      }),
+    ).rejects.toThrow('stripe down');
+    expect(formatContractThrown(new Error('stripe down'))).toBe('stripe down Nothing was written.');
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 });
 
@@ -794,6 +1063,11 @@ describe('formatInvoiceAmount', () => {
     expect(formatInvoiceAmount(2500, 'jpy')).toBe('¥2500 JPY');
   });
 
+  it('prints ISK and UGX with the two decimals Stripe uses in its API', () => {
+    expect(formatInvoiceAmount(500, 'isk')).toBe('5.00 ISK');
+    expect(formatInvoiceAmount(2500, 'ugx')).toBe('25.00 UGX');
+  });
+
   it('prints a three-decimal currency', () => {
     expect(formatInvoiceAmount(1234, 'bhd')).toBe('1.234 BHD');
   });
@@ -819,5 +1093,36 @@ describe('formatInvoiceAmount', () => {
 
   it('says when the subscription has no invoices', () => {
     expect(describeOpenInvoices([])).toStrictEqual(['  invoices on this subscription: none']);
+  });
+});
+
+describe('fingerprintContractConversion', () => {
+  it('hashes a blank stored billing mode differently from an absent one', () => {
+    const shared = {
+      stage: CONTRACT_STAGE,
+      orgId: CONTRACT_ORG,
+      subscriptionId: CONTRACT_SUBSCRIPTION,
+      storedStripeCustomerId: CONTRACT_CUSTOMER,
+      stripeStatus: 'active',
+      seenSubscriptionId: 'sub_trial',
+      subscriptionStatus: SubscriptionStatus.Manual,
+    };
+
+    expect(fingerprintContractConversion({ ...shared, billingMode: '' })).not.toBe(
+      fingerprintContractConversion(shared),
+    );
+  });
+
+  it('does not ask to replace a contract that already names the target subscription', () => {
+    expect(
+      findContractReplacementRefusal(
+        {
+          billingMode: BillingMode.Contract,
+          seenSubscriptionId: CONTRACT_SUBSCRIPTION,
+          subscriptionId: CONTRACT_SUBSCRIPTION,
+        },
+        undefined,
+      ),
+    ).toBeUndefined();
   });
 });
