@@ -218,18 +218,20 @@ export async function confirmStoredHold(
     conversionId: string;
     invoice: StoredInvoice;
     holdSnapshot?: ConversionRecord['holdSnapshot'];
+    otherInvoiceId?: string;
     version: number;
   },
 ): Promise<boolean> {
   const invoice = { ...input.invoice, waitingForRelease: true };
   const snapshotSet = input.holdSnapshot ? ', holdSnapshot = :snapshot' : '';
+  const otherSet = input.otherInvoiceId ? ', otherInvoiceId = :other' : '';
   try {
     await client.send(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression: 'version = :seen AND firstInvoice.id = :id',
-        UpdateExpression: `SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting${snapshotSet}, version = :next`,
+        UpdateExpression: `SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting${snapshotSet}${otherSet}, version = :next`,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':id': invoice.id,
@@ -238,6 +240,7 @@ export async function confirmStoredHold(
           ':waiting': false,
           ':next': input.version + 1,
           ...(input.holdSnapshot ? { ':snapshot': input.holdSnapshot } : {}),
+          ...(input.otherInvoiceId ? { ':other': input.otherInvoiceId } : {}),
         }),
       }),
     );

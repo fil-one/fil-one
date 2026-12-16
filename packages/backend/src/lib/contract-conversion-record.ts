@@ -4,12 +4,7 @@
 // Applying or failed blocks a new one until this one finishes or is closed.
 // The apply lock is the status condition: only one update from previewed wins.
 
-import {
-  GetItemCommand,
-  TransactWriteItemsCommand,
-  UpdateItemCommand,
-  type DynamoDBClient,
-} from '@aws-sdk/client-dynamodb';
+import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 
 import {
   beginStoredRelease,
@@ -29,6 +24,7 @@ import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import type { PreviewMaterial } from './contract-conversion-material.ts';
 import { writeAudit, type ConversionAudit } from './contract-conversion-record-audit.ts';
+import { writePreviewRecord } from './contract-conversion-record-preview.ts';
 
 export type { ConversionAudit };
 
@@ -143,6 +139,24 @@ export interface ConversionRecord {
   cardSetupSessionIds?: string[];
   /** The card this conversion's own setup session saved. */
   cardPaymentMethodId?: string;
+  /** The customer default written by set_customer_card. Later reads must equal it. */
+  provenCardPaymentMethodId?: string;
+  /** An unrelated draft seen when the cycle was held. The worker alerts this id. */
+  otherInvoiceId?: string;
+  /** The residual stored with resolve. A replay returns this and does not read Stripe. */
+  resolveResidual?: {
+    billingMode: string | null;
+    subscriptionStatus: string | null;
+    subscriptionId: string | null;
+    stripeCustomerId: string | null;
+    liveStatus: string | null;
+    liveBillingMode: string | null;
+    blocksNewCreate: boolean;
+    rowMatchesLiveSubscription: boolean;
+    note: string;
+  };
+  emailSendUncertainAt?: string;
+  emailSendConfirmedAt?: string;
   /** Set while a release is in progress, so a second release waits. */
   releasingBy?: string;
   releasingUntil?: string;
@@ -216,6 +230,7 @@ export interface ConversionStore {
     conversionId: string;
     invoice: StoredInvoice;
     holdSnapshot?: HoldReadBack;
+    otherInvoiceId?: string;
     version: number;
   }): Promise<boolean>;
   /** One release at a time. `already` keeps the original actor. */
@@ -285,7 +300,7 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
   return {
     get: (orgId, conversionId) => readRecord(client, tableName, orgId, conversionId),
     openFor: (orgId) => readOpen(client, tableName, orgId),
-    putPreview: (record) => writePreview(client, tableName, record),
+    putPreview: (record) => writePreviewRecord(client, tableName, record),
     save: (record) => writeRecord(client, tableName, record),
     claim: (input) => claimRecord(client, tableName, input),
     release: (orgId, conversionId) => releaseLease(client, tableName, orgId, conversionId),
@@ -353,6 +368,15 @@ async function readOpen(
 }
 
 const CARD_FIELDS = new Set(['cardSetupSessionId', 'cardSetupSessionIds', 'cardPaymentMethodId']);
+// The hold writers own these. A later save of the apply record must not replace them.
+const HOLD_RESULT_FIELDS = new Set([
+  'firstInvoice',
+  'invoiceHeld',
+  'holdSnapshot',
+  'otherInvoiceId',
+  'resolveResidual',
+  'feeInvoiceItemId',
+]);
 const FAILURE_FIELDS = ['lastFailedStep', 'lastErrorCode', 'lastErrorMessage'] as const;
 const KEY_FIELDS = new Set(['pk', 'sk']);
 
@@ -374,46 +398,6 @@ function recordWithoutKeys(item: Record<string, unknown>): ConversionRecord {
   return record as unknown as ConversionRecord;
 }
 
-async function writePreview(
-  client: DynamoDBClient,
-  tableName: string,
-  record: ConversionRecord,
-): Promise<void> {
-  const prior = record.version - 1;
-  await client.send(
-    new TransactWriteItemsCommand({
-      TransactItems: [
-        {
-          Put: {
-            TableName: tableName,
-            Item: marshall(
-              { ...recordKey(record.orgId, record.conversionId), ...record },
-              { removeUndefinedValues: true },
-            ),
-            ConditionExpression:
-              'attribute_not_exists(sk) OR (#state = :previewed AND version = :prior)',
-            ExpressionAttributeNames: { '#state': 'state' },
-            ExpressionAttributeValues: marshall({ ':previewed': 'previewed', ':prior': prior }),
-          },
-        },
-        {
-          Put: {
-            TableName: tableName,
-            Item: marshall({
-              pk: `ORG#${record.orgId}`,
-              sk: LEASE,
-              conversionId: record.conversionId,
-            }),
-            ConditionExpression:
-              'attribute_not_exists(pk) OR conversionId = :id OR conversionId = :none OR attribute_not_exists(conversionId)',
-            ExpressionAttributeValues: marshall({ ':id': record.conversionId, ':none': '' }),
-          },
-        },
-      ],
-    }),
-  );
-}
-
 async function writeRecord(
   client: DynamoDBClient,
   tableName: string,
@@ -428,6 +412,7 @@ async function writeRecord(
     if (
       CARD_FIELDS.has(key) ||
       KEY_FIELDS.has(key) ||
+      HOLD_RESULT_FIELDS.has(key) ||
       key === 'version' ||
       key === 'invoiceMismatch' ||
       value === undefined

@@ -30,7 +30,7 @@ export type CyclePlan =
   | { action: 'wait' }
   | { action: 'hold'; invoice: Stripe.Invoice; otherInvoiceId?: string }
   | { action: 'foreign' }
-  | { action: 'many' }
+  | { action: 'many'; invoices: Stripe.Invoice[] }
   | { action: 'finalized'; invoiceId: string }
   | { action: 'other'; invoiceId: string };
 
@@ -45,6 +45,7 @@ export async function acceptOwnedCycleInvoice(
     return;
   }
   if (plan.action !== 'hold') refusePlannedCycle(plan.action);
+  record.otherInvoiceId = plan.otherInvoiceId;
   await holdPlannedCycle(record, plan.invoice, deps);
 }
 
@@ -122,6 +123,7 @@ async function holdPlannedCycle(
     conversionId: record.conversionId,
     invoice: confirmedInvoice,
     holdSnapshot,
+    otherInvoiceId: record.otherInvoiceId,
     version: record.version,
   });
   if (!confirmed) refuseConversion('invoice_not_held', 'The cycle invoice hold was not stored.');
@@ -157,7 +159,12 @@ function decideCyclePlan(notes: { invoice: Stripe.Invoice; kind: CycleKind }[]):
   const candidates = notes.filter((note) => note.kind === 'candidate');
   const finalized = notes.filter((note) => note.kind === 'finalized');
   const other = notes.find((note) => note.kind === 'other');
-  if (candidates.length + finalized.length > 1) return { action: 'many' };
+  if (candidates.length + finalized.length > 1) {
+    return {
+      action: 'many',
+      invoices: [...candidates, ...finalized].map((note) => note.invoice),
+    };
+  }
   const billed = finalized[0];
   if (billed && candidates.length === 0) {
     return { action: 'finalized', invoiceId: billed.invoice.id };

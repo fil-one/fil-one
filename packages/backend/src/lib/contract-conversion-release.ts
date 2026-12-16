@@ -9,6 +9,7 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
+import { assertClearExcept } from './contract-conversion-invoice-preflight.ts';
 import {
   assertApprovedInvoice,
   invoiceLineFingerprint,
@@ -96,6 +97,9 @@ async function collectCardInvoice(
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
     if (current.status === 'open') {
       await assertOwnReleaseClaim(record, deps);
+      if (record.stripeSubscriptionId) {
+        await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
+      }
       current = await payWithApprovedMethod(record, current, deps);
     }
   } catch (error) {
@@ -314,8 +318,17 @@ async function sendEmailedInvoice(
   }
   assertSendWindow(record, deps.now);
   await markSendUncertain(record, deps);
+  if (record.emailSendState !== 'uncertain' || record.emailSendOperationId !== operationId) {
+    refuseConversion(
+      'invoice_send_unreconciled',
+      'The emailed invoice is not in an uncertain send that matches this operation.',
+    );
+  }
   try {
     await assertOwnReleaseClaim(record, deps);
+    if (record.stripeSubscriptionId) {
+      await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
+    }
     current = await deps.stripe.invoices.sendInvoice(current.id, {
       idempotencyKey: operationId,
     });

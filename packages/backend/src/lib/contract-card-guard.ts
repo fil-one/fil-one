@@ -31,6 +31,7 @@ export async function assertUsableDefaultCard(
   }
   const saved = record.cardPaymentMethodId;
   const live = defaultPaymentMethodId(customer);
+  refuseProvenCard(record, live);
   refuseAddedDefault(
     record.material.snapshot.defaultPaymentMethodId,
     live,
@@ -66,13 +67,20 @@ export async function assertUsableDefaultCard(
   }
 }
 
+function refuseProvenCard(record: ConversionRecord, live: string | null): void {
+  if (!record.completedSteps.includes('set_customer_card')) return;
+  if (!record.provenCardPaymentMethodId || live !== record.provenCardPaymentMethodId) {
+    refuseConversion(
+      'card_changed',
+      'The customer default card changed after it was set. The preview must be approved again.',
+    );
+  }
+}
+
 function cardDefaultProven(record: ConversionRecord, live: string | null): boolean {
-  const saved = record.cardPaymentMethodId;
-  if (!saved || !live || live !== saved) return false;
-  return (
-    record.completedSteps.includes('set_customer_card') ||
-    record.completedSteps.includes('close_out_old')
-  );
+  const proven = record.provenCardPaymentMethodId;
+  if (!proven || !live || live !== proven) return false;
+  return record.completedSteps.includes('set_customer_card');
 }
 
 function refuseAddedDefault(

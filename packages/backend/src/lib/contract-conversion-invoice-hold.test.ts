@@ -201,6 +201,21 @@ describe('holdCreatedInvoice', () => {
     expect(reasons).toContain('hold_incomplete');
     expect(reasons).not.toContain('first_invoice_not_held');
   });
+
+  it('rethrows a self-serve subscription read failure and does not alert', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(
+      holdCreatedInvoice(invoice('sub_new'), {
+        functionName: 'ContractConversion',
+        retrieveSubscription: async () => {
+          throw new Error('stripe down');
+        },
+      }),
+    ).rejects.toThrow('stripe down');
+    expect(warn).not.toHaveBeenCalled();
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
 
 describe('loadInvoiceLines', () => {

@@ -4,9 +4,12 @@
 // the approved period, stop commit, tag, and close-out. The selected invoice
 // is the only one left out of the overlap check.
 
+import type Stripe from 'stripe';
+
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { linesCoverPeriod } from './contract-conversion-invoice-guard.ts';
+import { priorFeeCovers } from './contract-conversion-invoice-guard.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
+import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
@@ -18,8 +21,44 @@ export async function assertInvoicesSafe(
   const subscriptionId =
     record.stripeSubscriptionId ?? record.material.terms.stripeSubscriptionId ?? undefined;
   if (!subscriptionId) return;
-  await assertDraftsSafe(record, subscriptionId, deps);
+  await assertDraftsSafe(record, subscriptionId, undefined, deps);
   await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
+}
+
+export async function assertClearExcept(
+  record: ConversionRecord,
+  subscriptionId: string,
+  excludedInvoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (await hasPriorFee(record, subscriptionId, excludedInvoiceId, deps)) {
+    refuseConversion(
+      'stripe_already_invoiced',
+      'Stripe already has an open or paid invoice for this period.',
+    );
+  }
+  await assertDraftsSafe(record, subscriptionId, excludedInvoiceId, deps);
+}
+
+export async function hasPriorFee(
+  record: ConversionRecord,
+  subscriptionId: string,
+  excludedInvoiceId: string | undefined,
+  deps: ContractConversionDeps,
+): Promise<boolean> {
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  for (const status of ['open', 'paid'] as const) {
+    const listed = await listInvoices(subscriptionId, status, deps);
+    for (const invoice of listed) {
+      if (invoice.id === excludedInvoiceId) continue;
+      const full = await deps.stripe.invoices.retrieve(invoice.id);
+      if (full.id === excludedInvoiceId) continue;
+      if (invoiceSubscriptionId(full) !== subscriptionId) continue;
+      if (await priorFeeCovers(full, { start, end }, deps)) return true;
+    }
+  }
+  return false;
 }
 
 export async function assertApprovedPeriodClear(
@@ -28,13 +67,11 @@ export async function assertApprovedPeriodClear(
   excludedInvoiceId: string | undefined,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  const start = unix(record.material.charges.firstInvoice.periodStart);
-  const end = unix(record.material.charges.firstInvoice.periodEnd);
-  for (const status of ['open', 'paid'] as const) {
-    const listed = await listInvoices(subscriptionId, status, deps);
-    for (const invoice of listed) {
-      await refuseCoveringInvoice(invoice, { subscriptionId, excludedInvoiceId, start, end }, deps);
-    }
+  if (await hasPriorFee(record, subscriptionId, excludedInvoiceId, deps)) {
+    refuseConversion(
+      'stripe_already_invoiced',
+      'Stripe already has an open or paid invoice for this period.',
+    );
   }
 }
 
@@ -60,54 +97,122 @@ async function listInvoices(
   }
 }
 
-async function refuseCoveringInvoice(
-  invoice: { id: string },
-  period: {
-    subscriptionId: string;
-    excludedInvoiceId: string | undefined;
-    start: number;
-    end: number;
-  },
-  deps: ContractConversionDeps,
-): Promise<void> {
-  if (invoice.id === period.excludedInvoiceId) return;
-  const full = await deps.stripe.invoices.retrieve(invoice.id);
-  if (full.id === period.excludedInvoiceId) return;
-  if (invoiceSubscriptionId(full) !== period.subscriptionId) return;
-  const covers = await linesCoverPeriod(
-    full,
-    { start: period.start, end: period.end, emptyCovers: false },
-    deps,
-  );
-  if (!covers) return;
-  refuseConversion(
-    'stripe_already_invoiced',
-    'Stripe already has an open or paid invoice for this period.',
-  );
-}
-
 async function assertDraftsSafe(
   record: ConversionRecord,
   subscriptionId: string,
+  excludedInvoiceId: string | undefined,
   deps: ContractConversionDeps,
 ): Promise<void> {
   const listed = await listInvoices(subscriptionId, 'draft', deps);
-  let unmarked = 0;
+  const notes: { kind: DraftKind }[] = [];
   for (const invoice of listed) {
+    if (invoice.id === excludedInvoiceId) continue;
     const full = await deps.stripe.invoices.retrieve(invoice.id);
+    if (full.id === excludedInvoiceId) continue;
     if (invoiceSubscriptionId(full) !== subscriptionId) continue;
-    const owner = full.metadata?.filone_conversion_id;
-    if (owner && owner !== record.conversionId) {
-      refuseConversion('invoice_already_exists', 'A draft belongs to another conversion.');
-    }
-    if (!owner) unmarked += 1;
+    notes.push({ kind: await draftKind(full, record, deps) });
   }
-  if (record.material.charges.firstInvoiceKind !== 'full_period' && unmarked > 1) {
+  refuseDangerousDrafts(notes, record);
+}
+
+type DraftKind = 'foreign' | 'predecessor' | 'candidate' | 'manual_fee' | 'tagged' | 'unrelated';
+
+function refuseDangerousDrafts(notes: { kind: DraftKind }[], record: ConversionRecord): void {
+  if (notes.some((note) => note.kind === 'foreign')) {
+    refuseConversion('invoice_already_exists', 'A draft belongs to another conversion.');
+  }
+  const fees = notes.filter((note) => note.kind === 'candidate' || note.kind === 'manual_fee');
+  if (fees.length > 1) {
+    refuseConversion(
+      'invoice_already_exists',
+      'More than one invoice covers the approved first period.',
+    );
+  }
+  if (
+    record.material.charges.firstInvoiceKind === 'full_period' &&
+    notes.some((note) => note.kind === 'manual_fee')
+  ) {
+    refuseConversion(
+      'invoice_already_exists',
+      'A manual invoice already covers the approved first period.',
+    );
+  }
+  const tagged = notes.some((note) => note.kind === 'tagged');
+  const unmarked = notes.some(
+    (note) => note.kind === 'unrelated' || note.kind === 'candidate' || note.kind === 'manual_fee',
+  );
+  if (tagged && unmarked) {
+    refuseConversion(
+      'adopted_invoice_ambiguous',
+      'The subscription has a tagged draft and an unmarked draft.',
+    );
+  }
+  if (record.material.charges.firstInvoiceKind === 'full_period') return;
+  const open = notes.filter((note) => note.kind !== 'predecessor' && note.kind !== 'tagged');
+  if (open.length > 1) {
     refuseConversion(
       'adopted_invoice_ambiguous',
       'The adopted subscription has more than one unmarked draft.',
     );
   }
+}
+
+async function draftKind(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<DraftKind> {
+  const owner = invoice.metadata?.filone_conversion_id;
+  if (owner && owner !== record.conversionId) return 'foreign';
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (isZeroPredecessor(invoice, lines, record)) return 'predecessor';
+  if (isCycleCandidate(invoice, lines, record)) return 'candidate';
+  if (manualFeeCovers(lines, record)) return 'manual_fee';
+  if (owner === record.conversionId) return 'tagged';
+  return 'unrelated';
+}
+
+function isCycleCandidate(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (invoice.billing_reason !== 'subscription_cycle') return false;
+  return lines.some((line) => approvedFeeLine(line, record));
+}
+
+function approvedFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
+  const price = line.pricing?.price_details?.price;
+  const item = line.parent?.subscription_item_details?.subscription_item;
+  const priceMatches = typeof price === 'string' && price === record.feePriceId;
+  const itemMatches = typeof item === 'string' && item === record.feeSubscriptionItemId;
+  if (!priceMatches && !itemMatches) return false;
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  return line.period?.start === start && line.period?.end === end;
+}
+
+function manualFeeCovers(lines: Stripe.InvoiceLineItem[], record: ConversionRecord): boolean {
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  return lines.some(
+    (line) =>
+      (line.amount ?? 0) !== 0 &&
+      line.period !== undefined &&
+      line.period.start < end &&
+      line.period.end > start,
+  );
+}
+
+function isZeroPredecessor(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (invoice.status !== 'draft') return false;
+  if ((invoice.amount_due ?? 0) !== 0 || (invoice.total ?? 0) !== 0) return false;
+  const anchor = unix(record.material.anchorAt);
+  return lines.every((line) => (line.period?.end ?? anchor) <= anchor);
 }
 
 function unix(iso: string): number {

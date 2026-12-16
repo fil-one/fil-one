@@ -3735,5 +3735,62 @@ describe('stripe-event-worker handler', () => {
       );
       warned.mockRestore();
     });
+
+    it('rethrows a self-serve subscription read failure and does not alert', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockRejectedValue(new Error('stripe down'));
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(deliver()).rejects.toThrow('stripe down');
+
+      expect(mockLambdaSend).not.toHaveBeenCalled();
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(warned).not.toHaveBeenCalled();
+      warned.mockRestore();
+    });
+
+    it('fails the delivery when the hold throws and holds on the next delivery', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        id: 'in_held',
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(
+        mockSubscription({
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            filone_conversion_id: 'cc_any',
+          },
+        }),
+      );
+      mockLambdaSend.mockRejectedValueOnce(new Error('hold down')).mockResolvedValueOnce({
+        Payload: Buffer.from(
+          JSON.stringify({
+            ok: true,
+            action: 'hold_invoice',
+            invoiceId: 'in_held',
+            held: true,
+          }),
+        ),
+      });
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(deliver()).rejects.toThrow('hold down');
+      expect(warned).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ reason: 'first_invoice_not_held', invoiceId: 'in_held' }),
+      );
+
+      await deliver();
+
+      expect(mockLambdaSend).toHaveBeenCalledTimes(2);
+      warned.mockRestore();
+    });
   });
 });

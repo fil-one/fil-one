@@ -58,14 +58,16 @@ export async function resolveContractConversion(
     if (record.state !== wanted) {
       refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
     }
-    const live = await assertLiveState(record, input, deps);
+    if (!record.resolveResidual) {
+      refuseConversion('resolve_not_failed', 'The stored resolve has no residual to replay.');
+    }
     return {
       ok: true,
       action: 'resolve',
       state: record.state,
       attempt: record.attempt,
-      stripeSubscriptionId: record.stripeSubscriptionId ?? live.subscription?.id ?? null,
-      residual: live.residual,
+      stripeSubscriptionId: record.stripeSubscriptionId ?? null,
+      residual: record.resolveResidual,
     };
   }
   if (record.state !== 'failed') {
@@ -83,6 +85,7 @@ export async function resolveContractConversion(
     actorId: input.actor.id,
     at,
     requireNothingWritten: false,
+    resolveResidual: live.residual,
     audit: {
       orgId: record.orgId,
       conversionId: record.conversionId,

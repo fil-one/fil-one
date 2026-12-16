@@ -127,6 +127,8 @@ export interface ConversionStripe extends ContractStripeReader {
 
 export interface ContractConversionDeps {
   now: Date;
+  /** A fresh clock read immediately before subscriptions.create. Tests advance it. */
+  clock?: () => Date;
   dynamo: DynamoDBClient;
   billingTableName: string;
   userInfoTableName: string;

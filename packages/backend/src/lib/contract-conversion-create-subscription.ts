@@ -39,7 +39,14 @@ export async function createSubscription(
     await assertStripeDidNotInvoice(record, ours.id, deps);
     return;
   }
-  assertAnchorReachable(record, deps.now);
+  const now = deps.clock?.() ?? deps.now;
+  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
+    refuseConversion(
+      'anchor_passed',
+      'The stored billing anchor has passed. Preview again before applying.',
+    );
+  }
+  assertAnchorReachable(record, now);
   const customer = await deps.stripe.customers.retrieve(customerId);
   const created = await deps.stripe.subscriptions.create(
     subscriptionParams(record, prices, userIdOf(customer)),

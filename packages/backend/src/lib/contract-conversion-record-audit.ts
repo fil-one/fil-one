@@ -17,6 +17,8 @@ export interface ConversionAudit {
   outcome: string;
   /** Separates repeated declines, handoffs, and resolves that share an attempt. */
   operationId?: string;
+  /** What the approver saw when reconciling an emailed send. */
+  evidence?: string;
   /** Decision 39. Present on the approval audit. */
   termYears?: 1 | 2 | 3;
   termEndAt?: string;

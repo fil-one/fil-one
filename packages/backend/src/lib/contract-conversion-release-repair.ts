@@ -78,17 +78,24 @@ export async function rejectStoredMismatch(
   if (!mismatch) {
     refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
   }
-  if (
-    input.invoiceId !== mismatch.invoiceId ||
-    input.reviewedAmountCents !== mismatch.amountCents
-  ) {
+  if (input.invoiceId !== mismatch.invoiceId) {
     refuseConversion(
       'invoice_changed',
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
   const live = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
-  if (live.id !== input.invoiceId || String(live.amount_due ?? '') !== input.reviewedAmountCents) {
+  if (live.id !== mismatch.invoiceId) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
+  const liveAmount = String(live.amount_due ?? '');
+  if (liveAmount !== mismatch.amountCents) {
+    return refreshPendingReview(record, mismatch, liveAmount, deps);
+  }
+  if (input.reviewedAmountCents !== mismatch.amountCents) {
     refuseConversion(
       'invoice_changed',
       'The invoice changed after review. Review the current invoice before releasing it.',
@@ -113,6 +120,59 @@ export async function rejectStoredMismatch(
   record.version += 1;
   await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
   return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
+}
+
+async function refreshPendingReview(
+  record: ConversionRecord,
+  mismatch: NonNullable<ConversionRecord['invoiceMismatch']>,
+  liveAmount: string,
+  deps: ContractConversionDeps,
+): Promise<{
+  ok: true;
+  action: 'reject';
+  invoiceId: string;
+  review: 'pending';
+  amountCents: string;
+}> {
+  const pending = { ...mismatch, review: 'pending' as const, amountCents: liveAmount };
+  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    mismatch: pending,
+    version: record.version,
+  });
+  if (!noted) {
+    const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+      record.orgId,
+      record.conversionId,
+    );
+    if (
+      fresh?.invoiceMismatch?.review === 'pending' &&
+      fresh.invoiceMismatch.amountCents === liveAmount &&
+      fresh.invoiceMismatch.invoiceId === mismatch.invoiceId
+    ) {
+      return {
+        ok: true,
+        action: 'reject',
+        invoiceId: mismatch.invoiceId,
+        review: 'pending',
+        amountCents: liveAmount,
+      };
+    }
+    refuseConversion(
+      'release_not_ready',
+      'The invoice review changed before it could be refreshed.',
+    );
+  }
+  record.invoiceMismatch = pending;
+  record.version += 1;
+  return {
+    ok: true,
+    action: 'reject',
+    invoiceId: mismatch.invoiceId,
+    review: 'pending',
+    amountCents: liveAmount,
+  };
 }
 
 async function lostReject(

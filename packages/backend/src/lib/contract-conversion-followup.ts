@@ -74,6 +74,12 @@ async function pendingResolved(
 ): Promise<boolean> {
   const mismatch = record.invoiceMismatch;
   if (!mismatch) return false;
+  if (
+    mismatch.reason === 'stripe_already_invoiced' ||
+    mismatch.reason === 'adopted_invoice_ambiguous'
+  ) {
+    return false;
+  }
   const invoice = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
   const lines = await loadInvoiceLines(invoice, deps);
   return invoiceMatchesApproved(invoice, record, lines);

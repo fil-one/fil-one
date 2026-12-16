@@ -456,9 +456,10 @@ async function retrySave(record: ConversionRecord, deps: ContractConversionDeps)
   if (fresh.draftInvoiceId && fresh.draftInvoiceId !== record.draftInvoiceId) {
     record.draftInvoiceId = fresh.draftInvoiceId;
   }
-  if (fresh.firstInvoice && fresh.firstInvoice.id !== record.firstInvoice?.id) {
-    record.firstInvoice = fresh.firstInvoice;
-  }
+  if (fresh.firstInvoice) record.firstInvoice = fresh.firstInvoice;
+  if (fresh.holdSnapshot) record.holdSnapshot = fresh.holdSnapshot;
+  if (fresh.invoiceHeld !== undefined) record.invoiceHeld = fresh.invoiceHeld;
+  if (fresh.otherInvoiceId) record.otherInvoiceId = fresh.otherInvoiceId;
   try {
     await conversionStore(deps.dynamo, deps.billingTableName).save(record);
     return true;

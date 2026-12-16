@@ -469,6 +469,7 @@ async function setCustomerCard(
   await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
     invoice_settings: { default_payment_method: methodId },
   });
+  record.provenCardPaymentMethodId = methodId;
 }
 
 function requiredSubscription(record: ConversionRecord): string {

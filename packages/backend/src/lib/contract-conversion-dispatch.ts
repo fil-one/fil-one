@@ -14,6 +14,7 @@ import {
 import { statusContractConversion, type StatusSuccess } from './contract-conversion-status.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { previewContractConversion, type PreviewSuccess } from './contract-conversion-preview.ts';
+import { reconcileEmailSend } from './contract-conversion-release-send.ts';
 import { resolveContractConversion } from './contract-conversion-resolve.ts';
 import { ContractConversionRefused } from './contract-conversion-terms.ts';
 
@@ -53,6 +54,14 @@ const RELEASE_FIELDS = new Set([
   'reviewedAmountCents',
 ]);
 const HOLD_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'invoiceId']);
+const RECONCILE_FIELDS = new Set([
+  'action',
+  'orgId',
+  'backendConversionId',
+  'actor',
+  'disposition',
+  'evidence',
+]);
 const RESOLVE_FIELDS = new Set([
   'action',
   'orgId',
@@ -70,6 +79,7 @@ export type ConversionOutcome =
   | ApplySuccess
   | StatusSuccess
   | ConversionFailure
+  | { ok: true; action: 'reconcile_send'; emailSendState: 'confirmed' | 'prepared' }
   | { ok: true };
 
 export async function dispatchContractConversion(
@@ -78,7 +88,7 @@ export async function dispatchContractConversion(
 ): Promise<ConversionOutcome> {
   if (!isRecord(event) || typeof event.action !== 'string') {
     refuse(
-      'action must be preview, apply, status, release, close, handoff, resolve, or hold_invoice.',
+      'action must be preview, apply, status, release, close, handoff, resolve, reconcile_send, or hold_invoice.',
     );
   }
   if (event.action === 'preview') return previewContractConversion(previewInput(event), deps);
@@ -89,9 +99,10 @@ export async function dispatchContractConversion(
   if (event.action === 'close') return closeContractConversion(actorInput(event), deps);
   if (event.action === 'handoff') return handoffContractConversion(actorInput(event), deps);
   if (event.action === 'resolve') return resolveContractConversion(resolveInput(event), deps);
+  if (event.action === 'reconcile_send') return reconcileEmailSend(reconcileInput(event), deps);
   if (event.action === 'hold_invoice') return holdContractInvoice(holdInput(event), deps);
   refuse(
-    'action must be preview, apply, status, release, close, handoff, resolve, or hold_invoice.',
+    'action must be preview, apply, status, release, close, handoff, resolve, reconcile_send, or hold_invoice.',
   );
 }
 
@@ -201,6 +212,25 @@ function nullableId(value: unknown, field: string): string | null {
   if (value === null) return null;
   if (typeof value !== 'string') refuse(`${field} must be a string or null.`);
   return value;
+}
+
+function reconcileInput(event: Record<string, unknown>): {
+  orgId: string;
+  backendConversionId: string;
+  actor: { id: string; email?: string };
+  disposition: 'confirmed' | 'retry';
+  evidence: string;
+} {
+  rejectUnknown(event, RECONCILE_FIELDS);
+  if (event.disposition !== 'confirmed' && event.disposition !== 'retry') {
+    refuse('disposition must be confirmed or retry.');
+  }
+  return {
+    ...idInput(event, RECONCILE_FIELDS),
+    actor: requireActor(event.actor, 'actor'),
+    disposition: event.disposition,
+    evidence: requireString(event.evidence, 'evidence'),
+  };
 }
 
 function holdInput(event: Record<string, unknown>) {

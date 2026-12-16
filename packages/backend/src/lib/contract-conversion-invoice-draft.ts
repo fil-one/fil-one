@@ -27,6 +27,11 @@ import {
   type ConversionRecord,
   type StoredInvoice,
 } from './contract-conversion-record.ts';
+import {
+  confirmStubHold,
+  rememberFeeItem,
+  retryNotedMismatch,
+} from './contract-conversion-stub-hold.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export async function holdFirstInvoice(
@@ -137,23 +142,14 @@ async function finishDraft(
     const withLine = await addFeeLine(invoice.id, record, deps);
     const added = await loadInvoiceLines(withLine, deps);
     await rememberMismatch(withLine, record, added, deps);
-    return confirmedInvoice(withLine, record, added);
+    return confirmStubHold(withLine, record, deps, (read, addedLines) =>
+      storedInvoice(read, record, addedLines),
+    );
   }
   await rememberMismatch(invoice, record, lines, deps);
-  const read = await deps.stripe.invoices.retrieve(invoice.id);
-  if (read.auto_advance !== false) {
-    refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
-  }
-  return confirmedInvoice(read, record, lines);
-}
-
-function confirmedInvoice(
-  invoice: Stripe.Invoice,
-  record: ConversionRecord,
-  lines: Stripe.InvoiceLineItem[],
-): StoredInvoice {
-  record.invoiceHeld = true;
-  return storedInvoice(invoice, record, lines);
+  return confirmStubHold(invoice, record, deps, (read, readLines) =>
+    storedInvoice(read, record, readLines),
+  );
 }
 
 async function rememberMismatch(
@@ -186,20 +182,7 @@ async function rememberMismatch(
     version: record.version,
   });
   if (!noted) {
-    const fresh = await store.get(record.orgId, record.conversionId);
-    const stored = fresh?.invoiceMismatch;
-    const same =
-      stored?.invoiceId === state.invoiceId &&
-      stored.amountCents === state.amountCents &&
-      stored.review === state.review &&
-      stored.reason === state.reason;
-    if (!same) {
-      refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
-    }
-    if (fresh) {
-      record.version = fresh.version;
-      record.invoiceMismatch = fresh.invoiceMismatch;
-    }
+    await retryNotedMismatch(record, state, deps);
     return;
   }
   record.invoiceMismatch = state;
@@ -318,23 +301,6 @@ async function addFeeLine(
   return deps.stripe.invoices.retrieve(invoiceId);
 }
 
-async function rememberFeeItem(
-  record: ConversionRecord,
-  itemId: string,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const saved = await conversionStore(deps.dynamo, deps.billingTableName).rememberFeeItem({
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    itemId,
-    version: record.version,
-  });
-  if (!saved) {
-    refuseConversion('invoice_not_held', 'The fee invoice item could not be stored.');
-  }
-  record.version += 1;
-}
-
 function createdItemId(created: unknown): string {
   if (
     typeof created === 'object' &&
@@ -346,6 +312,14 @@ function createdItemId(created: unknown): string {
     return created.id;
   }
   refuseConversion('invoice_not_held', 'Stripe did not return the fee invoice item.');
+}
+
+export async function unmarkedDrafts(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Invoice[]> {
+  return draftsFor(subscriptionId, record, deps, 'unmarked');
 }
 
 async function draftsFor(

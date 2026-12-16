@@ -140,6 +140,12 @@ function idOf(value: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * The worker's own deadline is 60 seconds. The invoke stops before that, so a
+ * timeout still leaves time to alert and fail the delivery.
+ */
+const HOLD_INVOKE_BUDGET_MS = 45_000;
+
 export async function holdCreatedInvoice(
   invoice: Stripe.Invoice,
   deps: {
@@ -147,46 +153,51 @@ export async function holdCreatedInvoice(
     retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
   },
 ): Promise<void> {
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  if (!subscriptionId || !invoice.id) return;
+  const subscription = await deps.retrieveSubscription(subscriptionId);
+  const conversionId = subscription.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
+  const orgId = subscription.metadata?.orgId;
+  if (!conversionId || !orgId) return;
   const hold = conversionHoldInvoker(deps.functionName);
   try {
-    const held = await maybeHoldConversionInvoice(invoice, {
-      ...hold,
-      retrieveSubscription: deps.retrieveSubscription,
+    const outcome = await hold.invoke({
+      orgId,
+      backendConversionId: conversionId,
+      invoiceId: invoice.id,
     });
-    if (!held) return;
+    if (!outcome?.alert) return;
+    await alertContractBillingIssue({
+      kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+      eventType: 'invoice.created',
+      orgId,
+      subscriptionId,
+      invoiceId: invoice.id,
+      reason: outcome.alert,
+    });
+  } catch (error) {
+    await alertFailedHold({ orgId, subscriptionId, invoiceId: invoice.id });
+    throw error;
+  }
+}
+
+async function alertFailedHold(held: {
+  orgId: string;
+  subscriptionId: string;
+  invoiceId: string;
+}): Promise<void> {
+  try {
     await alertContractBillingIssue({
       kind: ContractBillingAlertKind.FirstInvoiceMismatch,
       eventType: 'invoice.created',
       orgId: held.orgId,
       subscriptionId: held.subscriptionId,
       invoiceId: held.invoiceId,
-      reason: held.alert,
+      reason: 'first_invoice_not_held',
     });
-  } catch (error) {
-    await alertFailedHold(invoice, deps);
-    throw error;
+  } catch {
+    // The original hold error is the one the worker rethrows.
   }
-}
-
-async function alertFailedHold(
-  invoice: Stripe.Invoice,
-  deps: { retrieveSubscription: (id: string) => Promise<Stripe.Subscription> },
-): Promise<void> {
-  const subscriptionId = invoiceSubscriptionId(invoice);
-  let orgId: string | undefined;
-  if (subscriptionId) {
-    const subscription = await deps.retrieveSubscription(subscriptionId);
-    const stored = subscription.metadata?.orgId;
-    if (typeof stored === 'string') orgId = stored;
-  }
-  await alertContractBillingIssue({
-    kind: ContractBillingAlertKind.FirstInvoiceMismatch,
-    eventType: 'invoice.created',
-    orgId,
-    subscriptionId,
-    invoiceId: invoice.id,
-    reason: 'first_invoice_not_held',
-  });
 }
 
 export function conversionHoldInvoker(functionName: string | undefined): {
@@ -206,6 +217,7 @@ export function conversionHoldInvoker(functionName: string | undefined): {
           FunctionName: functionName,
           Payload: Buffer.from(JSON.stringify({ action: 'hold_invoice', ...payload })),
         }),
+        { abortSignal: AbortSignal.timeout(HOLD_INVOKE_BUDGET_MS) },
       );
       if (response.FunctionError) {
         throw new Error(`hold_invoice failed: ${response.FunctionError}`);

@@ -210,7 +210,11 @@
       "termYears": 1,
       "termEndAt": "2028-01-01T15:00:00.000Z",
       "renewalNoticeAt": "2027-10-03T15:00:00.000Z",
-      "disposition": null
+      "disposition": null,
+      "emailSendState": null,
+      "emailSendPreparedAt": null,
+      "emailSendUncertainAt": null,
+      "emailSendConfirmedAt": null
     }
   }
 }

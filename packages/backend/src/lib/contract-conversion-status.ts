@@ -33,6 +33,10 @@ export interface StatusSuccess {
   renewalNoticeAt: string;
   /** Set only when state is closed. A failed row stays open until then. */
   disposition: 'nothing_applied' | 'cleaned_up' | null;
+  emailSendState: ConversionRecord['emailSendState'] | null;
+  emailSendPreparedAt: string | null;
+  emailSendUncertainAt: string | null;
+  emailSendConfirmedAt: string | null;
 }
 
 export async function statusContractConversion(
@@ -68,6 +72,10 @@ export async function statusContractConversion(
     termEndAt: record.material.charges.termEndAt,
     renewalNoticeAt: record.material.charges.renewalNoticeAt,
     disposition: closedDisposition(record),
+    emailSendState: record.emailSendState ?? null,
+    emailSendPreparedAt: record.emailSendPreparedAt ?? null,
+    emailSendUncertainAt: record.emailSendUncertainAt ?? null,
+    emailSendConfirmedAt: record.emailSendConfirmedAt ?? null,
   };
 }
 
