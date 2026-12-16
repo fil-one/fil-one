@@ -6,6 +6,7 @@
 import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
+import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import type {
   ConversionRecord,
   InvoiceMismatchState,
@@ -156,15 +157,7 @@ function sameMismatch(
   stored: InvoiceMismatchState | undefined,
   requested: InvoiceMismatchState,
 ): boolean {
-  if (!stored) return false;
-  return (
-    stored.invoiceId === requested.invoiceId &&
-    stored.amountCents === requested.amountCents &&
-    stored.approvedAmountCents === requested.approvedAmountCents &&
-    stored.currency === requested.currency &&
-    stored.reason === requested.reason &&
-    stored.review === requested.review
-  );
+  return samePendingMismatch(stored, requested);
 }
 
 export async function claimStoredFirstInvoice(

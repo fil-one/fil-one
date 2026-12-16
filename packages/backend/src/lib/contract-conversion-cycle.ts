@@ -13,7 +13,9 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   assertApprovedPeriodClear,
   classifyLoadedDraft,
+  selectDrafts,
 } from './contract-conversion-invoice-preflight.ts';
+import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import {
   holdReadBack,
   invoiceMatchesApproved,
@@ -58,13 +60,19 @@ export async function planCycleHold(
   deps: ContractConversionDeps,
   focus?: Stripe.Invoice,
 ): Promise<CyclePlan> {
+  const selection = await selectDrafts(record, subscriptionId, deps);
+  const excluded = new Set(selection.excludedInvoiceIds);
   const notes = [];
   for (const invoice of await listedInvoices(subscriptionId, deps, focus)) {
     if (invoiceSubscription(invoice) !== subscriptionId) continue;
     const lines = await loadInvoiceLines(invoice, deps);
-    notes.push({ invoice, kind: classifyCycle(invoice, lines, record) });
+    const kind = classifyCycle(invoice, lines, record);
+    notes.push({
+      invoice,
+      kind: kind === 'candidate' && excluded.has(invoice.id) ? 'other' : kind,
+    });
   }
-  return decideCyclePlan(notes);
+  return decideCyclePlan(notes, selection.selectedInvoiceId);
 }
 
 async function listedInvoices(
@@ -120,7 +128,7 @@ async function holdPlannedCycle(
   }
   const readLines = await loadInvoiceLines(read, deps);
   const confirmedInvoice = { ...storedCycle(read, record, readLines), waitingForRelease: true };
-  const holdSnapshot = holdReadBack(read, readLines);
+  const holdSnapshot = { ...holdReadBack(read, readLines), readAt: deps.now.toISOString() };
   const confirmed = await conversionStore(deps.dynamo, deps.billingTableName).confirmHold({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -157,7 +165,10 @@ function refusePlannedCycle(action: 'foreign' | 'many' | 'finalized' | 'other'):
   refuseConversion('invoice_already_exists', 'A draft belongs to another conversion.');
 }
 
-function decideCyclePlan(notes: { invoice: Stripe.Invoice; kind: CycleKind }[]): CyclePlan {
+function decideCyclePlan(
+  notes: { invoice: Stripe.Invoice; kind: CycleKind }[],
+  selectedInvoiceId?: string,
+): CyclePlan {
   if (notes.some((note) => note.kind === 'foreign')) return { action: 'foreign' };
   const candidates = notes.filter((note) => note.kind === 'candidate');
   const finalized = notes.filter((note) => note.kind === 'finalized');
@@ -172,7 +183,7 @@ function decideCyclePlan(notes: { invoice: Stripe.Invoice; kind: CycleKind }[]):
   if (billed && candidates.length === 0) {
     return { action: 'finalized', invoiceId: billed.invoice.id };
   }
-  const chosen = candidates[0];
+  const chosen = candidates.find((note) => note.invoice.id === selectedInvoiceId) ?? candidates[0];
   if (chosen) {
     return {
       action: 'hold',
@@ -226,7 +237,7 @@ async function recordCycleMismatch(
   });
   if (!noted) {
     const fresh = await store.get(record.orgId, record.conversionId);
-    if (!sameStoredMismatch(fresh?.invoiceMismatch, state)) {
+    if (!samePendingMismatch(fresh?.invoiceMismatch, state)) {
       refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
     }
     if (fresh) {
@@ -237,19 +248,6 @@ async function recordCycleMismatch(
   }
   record.invoiceMismatch = state;
   record.version += 1;
-}
-
-function sameStoredMismatch(
-  stored: ConversionRecord['invoiceMismatch'],
-  requested: NonNullable<ConversionRecord['invoiceMismatch']>,
-): boolean {
-  if (!stored) return false;
-  return (
-    stored.invoiceId === requested.invoiceId &&
-    stored.amountCents === requested.amountCents &&
-    stored.review === requested.review &&
-    stored.reason === requested.reason
-  );
 }
 
 async function invoicesOnSubscription(

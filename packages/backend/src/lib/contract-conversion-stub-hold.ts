@@ -8,6 +8,7 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { holdReadBack, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -30,7 +31,13 @@ export async function confirmStubHold(
   const stored = { ...buildStored(read, lines), waitingForRelease: true };
   const adopted = await adoptExistingInvoice(record, read, stored, deps);
   if (adopted) return adopted;
-  return confirmSnapshot({ record, read, stored, snapshot: holdReadBack(read, lines), deps });
+  return confirmSnapshot({
+    record,
+    read,
+    stored,
+    snapshot: { ...holdReadBack(read, lines), readAt: deps.now.toISOString() },
+    deps,
+  });
 }
 
 export async function rememberFeeItem(
@@ -262,11 +269,5 @@ function sameMismatch(
   stored: ConversionRecord['invoiceMismatch'],
   state: NonNullable<ConversionRecord['invoiceMismatch']>,
 ): boolean {
-  if (!stored) return false;
-  return (
-    stored.invoiceId === state.invoiceId &&
-    stored.amountCents === state.amountCents &&
-    stored.review === state.review &&
-    stored.reason === state.reason
-  );
+  return samePendingMismatch(stored, state);
 }

@@ -205,6 +205,16 @@
         "waitingForRelease": true
       },
       "invoiceMismatch": null,
+      "pendingReviewDigest": null,
+      "invoiceHeld": true,
+      "awaitingCycle": false,
+      "holdSnapshot": {
+        "invoiceId": "in_stub",
+        "status": "draft",
+        "autoAdvance": false,
+        "amountCents": "65806",
+        "readAt": "2026-12-15T18:00:00.000Z"
+      },
       "firstPeriod": "stub",
       "firstInvoiceKind": "stub",
       "termYears": 1,

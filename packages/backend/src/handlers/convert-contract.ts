@@ -25,24 +25,40 @@ import {
   isStripeResourceMissing,
 } from '../lib/stripe-client.ts';
 
-export async function handler(
+// AWS passes the Lambda context as the second argument. It is not the
+// dependencies. dependencies() runs inside the try so a missing secret is the
+// structured conversion_unconfigured refusal.
+export async function handler(event: unknown, context?: unknown): Promise<ConversionOutcome> {
+  void context;
+  try {
+    return await dispatchContractConversion(event, dependencies());
+  } catch (error) {
+    return refused(error);
+  }
+}
+
+export async function handleWith(
   event: unknown,
-  deps: ContractConversionDeps = dependencies(),
+  deps: ContractConversionDeps,
 ): Promise<ConversionOutcome> {
   try {
     return await dispatchContractConversion(event, deps);
   } catch (error) {
-    if (error instanceof ContractConversionRefused) {
-      return {
-        ok: false,
-        code: error.code,
-        message: error.message,
-        reasons: error.reasons,
-        ...(error.attempt !== undefined ? { attempt: error.attempt } : {}),
-      };
-    }
-    throw error;
+    return refused(error);
   }
+}
+
+function refused(error: unknown): ConversionOutcome {
+  if (error instanceof ContractConversionRefused) {
+    return {
+      ok: false,
+      code: error.code,
+      message: error.message,
+      reasons: error.reasons,
+      ...(error.attempt !== undefined ? { attempt: error.attempt } : {}),
+    };
+  }
+  throw error;
 }
 
 export function handlerDependencies() {

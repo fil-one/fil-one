@@ -65,4 +65,41 @@ describe('adaptStripe', () => {
       tiers: [{ flat_amount: 5, flat_amount_decimal: '5' }],
     });
   });
+
+  it('leaves a non-string invoice.sent id unset', async () => {
+    const stripe = {
+      events: {
+        list: async () => ({
+          data: [
+            {
+              id: 'evt_number',
+              type: 'invoice.sent',
+              created: 1,
+              data: { object: { id: 12 } },
+            },
+            {
+              id: 'evt_blank',
+              type: 'invoice.sent',
+              created: 2,
+              data: { object: { id: '' } },
+            },
+            {
+              id: 'evt_text',
+              type: 'invoice.sent',
+              created: 3,
+              data: { object: { id: 'in_any' } },
+            },
+          ],
+          has_more: false,
+        }),
+      },
+    };
+    const adapted = adaptStripe(stripe as never);
+    const page = await adapted.events.list({ type: 'invoice.sent', limit: 100 });
+    expect(page.data.map((event) => event.data?.object?.id)).toStrictEqual([
+      undefined,
+      undefined,
+      'in_any',
+    ]);
+  });
 });

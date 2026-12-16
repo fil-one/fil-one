@@ -230,7 +230,10 @@ async function alertFailedHold(held: {
 }): Promise<void> {
   try {
     await alertContractBillingIssue({
-      kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+      kind:
+        held.reason === 'hold_invoke_failed'
+          ? ContractBillingAlertKind.HoldInvokeFailed
+          : ContractBillingAlertKind.FirstInvoiceMismatch,
       eventType: 'invoice.created',
       orgId: held.orgId,
       subscriptionId: held.subscriptionId,

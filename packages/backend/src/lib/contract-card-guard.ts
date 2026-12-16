@@ -89,8 +89,8 @@ function refuseLegacySource(customer: Stripe.Customer | Stripe.DeletedCustomer):
   if ('deleted' in customer && customer.deleted) return;
   if (!customer.default_source) return;
   refuseConversion(
-    'card_changed',
-    `The customer has a legacy default source. ${CARD_CHANGED_NEXT}`,
+    'legacy_card_source',
+    'The customer has a legacy default source. Remove that source before applying this conversion.',
   );
 }
 

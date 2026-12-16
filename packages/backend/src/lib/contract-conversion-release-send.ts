@@ -311,6 +311,9 @@ function sendEvidenceSince(preparedAt: string | undefined, now: Date): number | 
   if (!preparedAt) return undefined;
   const preparedMs = Date.parse(preparedAt);
   if (!Number.isFinite(preparedMs)) return undefined;
+  // Stripe keeps events for about 30 days. Older than 29 days is unknown, so
+  // confirm and retry both stay refused. The manual path is to look at the
+  // invoice in Stripe. This action does not invent a send it can no longer read.
   if (preparedMs < now.getTime() - EVENT_RETENTION_MS) return undefined;
   return Math.floor((preparedMs - EVENT_MARGIN_MS) / 1000);
 }
@@ -337,6 +340,8 @@ async function readSendEvents(
     if (!cursor || cursor === startingAfter) return 'unknown';
     startingAfter = cursor;
   }
+  // Ten pages of 100 is 1,000 events. A longer list is unknown, same as a
+  // failed read: confirm and retry both stay refused.
   return 'unknown';
 }
 
@@ -404,6 +409,10 @@ async function commitReconciledSend(
       paymentStatus: 'sent',
     };
     expression += ', emailSendConfirmedAt = :confirmedAt, firstInvoice = :invoice';
+  }
+  if (state === 'prepared') {
+    values[':preparedAt'] = at;
+    expression += ', emailSendPreparedAt = :preparedAt';
   }
   const audit: ConversionAudit = {
     orgId: record.orgId,

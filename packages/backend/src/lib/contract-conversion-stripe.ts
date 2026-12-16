@@ -90,10 +90,7 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
             created: event.created,
             data: {
               object: {
-                id:
-                  event.data.object && 'id' in event.data.object
-                    ? String(event.data.object.id)
-                    : undefined,
+                id: eventObjectId(event.data.object),
               },
             },
           })),
@@ -112,6 +109,12 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
 
 function idempotency(key: string | undefined): { idempotencyKey: string } | undefined {
   return key ? { idempotencyKey: key } : undefined;
+}
+
+function eventObjectId(object: unknown): string | undefined {
+  if (!object || typeof object !== 'object' || !('id' in object)) return undefined;
+  const id = object.id;
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
 function reusablePrice(price: Stripe.Price) {

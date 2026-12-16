@@ -12,8 +12,8 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   assertApprovedPeriodClear,
   assertClearExcept,
+  adoptedStubChoice,
   assertInvoicesSafe,
-  selectDrafts,
 } from './contract-conversion-invoice-preflight.ts';
 import {
   invoiceMatchesApproved,
@@ -74,7 +74,7 @@ async function holdAdoptedDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  const selection = await selectDrafts(record, subscriptionId, deps);
+  const selection = await adoptedStubChoice(record, deps, subscriptionId);
   if (selection.refusal) refuseConversion(selection.refusal.code, selection.refusal.message);
   const draftId = selection.selectedInvoiceId;
   if (!draftId) {

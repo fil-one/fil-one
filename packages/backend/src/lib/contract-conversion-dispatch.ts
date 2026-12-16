@@ -52,6 +52,7 @@ const RELEASE_FIELDS = new Set([
   'review',
   'invoiceId',
   'reviewedAmountCents',
+  'reviewedDigest',
 ]);
 const HOLD_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'invoiceId']);
 const RECONCILE_FIELDS = new Set([
@@ -158,29 +159,69 @@ function releaseInput(event: Record<string, unknown>): {
   review?: 'release' | 'reject';
   invoiceId?: string;
   reviewedAmountCents?: string;
+  reviewedDigest?: string;
 } {
   rejectUnknown(event, RELEASE_FIELDS);
-  const review = event.review === 'release' || event.review === 'reject' ? event.review : undefined;
-  if (event.review !== undefined && !review) refuse('review must be release or reject.');
-  const invoiceId =
-    event.invoiceId === undefined ? undefined : requireString(event.invoiceId, 'invoiceId');
-  const reviewedAmountCents =
-    event.reviewedAmountCents === undefined
-      ? undefined
-      : requireString(event.reviewedAmountCents, 'reviewedAmountCents');
-  if ((review === 'release' || review === 'reject') && (!invoiceId || !reviewedAmountCents)) {
+  const review = reviewChoice(event.review);
+  return {
+    ...idInput(event, RELEASE_FIELDS),
+    actor: requireActor(event.actor, 'actor'),
+    ...presentReview({ review, ...reviewedInvoice(event, review) }),
+  };
+}
+
+function reviewChoice(value: unknown): 'release' | 'reject' | undefined {
+  if (value === undefined) return undefined;
+  if (value === 'release' || value === 'reject') return value;
+  refuse('review must be release or reject.');
+}
+
+function reviewedInvoice(
+  event: Record<string, unknown>,
+  review: 'release' | 'reject' | undefined,
+): { invoiceId?: string; reviewedAmountCents?: string; reviewedDigest?: string } {
+  const invoiceId = optionalString(event.invoiceId, 'invoiceId');
+  const reviewedAmountCents = optionalString(event.reviewedAmountCents, 'reviewedAmountCents');
+  const reviewedDigest = optionalString(event.reviewedDigest, 'reviewedDigest');
+  if (review && (!invoiceId || !reviewedAmountCents)) {
     refuse('A review needs the invoice id and the reviewed amount.');
+  }
+  if (review && !reviewedDigest) {
+    refuse('A review needs the digest of the invoice that was reviewed.');
   }
   if (reviewedAmountCents !== undefined && !/^(?:0|[1-9]\d*)$/.test(reviewedAmountCents)) {
     refuse('reviewedAmountCents must be an integer string.');
   }
-  return {
-    ...idInput(event, RELEASE_FIELDS),
-    actor: requireActor(event.actor, 'actor'),
-    ...(review ? { review } : {}),
-    ...(invoiceId ? { invoiceId } : {}),
-    ...(reviewedAmountCents ? { reviewedAmountCents } : {}),
-  };
+  return { invoiceId, reviewedAmountCents, reviewedDigest };
+}
+
+function optionalString(value: unknown, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  return requireString(value, name);
+}
+
+function presentReview(fields: {
+  review?: 'release' | 'reject';
+  invoiceId?: string;
+  reviewedAmountCents?: string;
+  reviewedDigest?: string;
+}): {
+  review?: 'release' | 'reject';
+  invoiceId?: string;
+  reviewedAmountCents?: string;
+  reviewedDigest?: string;
+} {
+  const present: {
+    review?: 'release' | 'reject';
+    invoiceId?: string;
+    reviewedAmountCents?: string;
+    reviewedDigest?: string;
+  } = {};
+  if (fields.review) present.review = fields.review;
+  if (fields.invoiceId) present.invoiceId = fields.invoiceId;
+  if (fields.reviewedAmountCents) present.reviewedAmountCents = fields.reviewedAmountCents;
+  if (fields.reviewedDigest) present.reviewedDigest = fields.reviewedDigest;
+  return present;
 }
 
 function resolveInput(event: Record<string, unknown>): {

@@ -13,6 +13,7 @@ import {
   rejectStoredMismatch,
   repairRejected,
   repairReleaseAudit,
+  requireReviewedDigest,
 } from './contract-conversion-release-repair.ts';
 import { invoiceMatchesApproved, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import { collectInvoiceForRelease, type ReviewedInvoice } from './contract-conversion-release.ts';
@@ -34,6 +35,7 @@ export async function releaseFirstInvoice(
     review?: 'release' | 'reject';
     invoiceId?: string;
     reviewedAmountCents?: string;
+    reviewedDigest?: string;
   },
   deps: ContractConversionDeps,
 ): Promise<
@@ -46,6 +48,12 @@ export async function releaseFirstInvoice(
     refuseConversion('approver_not_allowed', 'The actor is not on the approver list.');
   }
   assertCardReleaseAllowed(record, deps);
+  if (input.review && !input.reviewedDigest) {
+    refuseConversion(
+      'invalid_input',
+      'A review needs the digest of the invoice that was reviewed.',
+    );
+  }
   const rejected = await decideMismatchReview(record, input, deps);
   if (rejected) return rejected;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
@@ -76,6 +84,7 @@ async function pendingResolved(
   if (!mismatch) return false;
   if (
     mismatch.reason === 'stripe_already_invoiced' ||
+    mismatch.reason === 'invoice_already_exists' ||
     mismatch.reason === 'adopted_invoice_ambiguous'
   ) {
     return false;
@@ -91,6 +100,7 @@ function reviewedBinding(
     review?: 'release' | 'reject';
     invoiceId?: string;
     reviewedAmountCents?: string;
+    reviewedDigest?: string;
   },
 ): ReviewedInvoice | undefined {
   if (input.review !== 'release') return undefined;
@@ -123,6 +133,7 @@ async function decideMismatchReview(
     review?: 'release' | 'reject';
     invoiceId?: string;
     reviewedAmountCents?: string;
+    reviewedDigest?: string;
   },
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
@@ -148,6 +159,7 @@ async function rejectedReview(
     review?: 'release' | 'reject';
     invoiceId?: string;
     reviewedAmountCents?: string;
+    reviewedDigest?: string;
   },
   mismatch: { invoiceId: string; amountCents: string },
   deps: ContractConversionDeps,
@@ -159,6 +171,7 @@ async function rejectedReview(
     );
   }
   assertReviewedInvoice(input, mismatch);
+  await requireReviewedDigest(record, input.reviewedDigest, deps);
   return repairRejected(record, input.actor.id, deps);
 }
 
@@ -169,6 +182,7 @@ async function pendingReview(
     review?: 'release' | 'reject';
     invoiceId?: string;
     reviewedAmountCents?: string;
+    reviewedDigest?: string;
   },
   mismatch: { invoiceId: string; amountCents: string },
   deps: ContractConversionDeps,
@@ -182,6 +196,7 @@ async function pendingReview(
     );
   }
   assertReviewedInvoice(input, mismatch);
+  await requireReviewedDigest(record, input.reviewedDigest, deps);
   return undefined;
 }
 

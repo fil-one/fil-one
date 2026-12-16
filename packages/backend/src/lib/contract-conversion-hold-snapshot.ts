@@ -7,6 +7,8 @@ export interface HoldReadBack {
   currency: string;
   dueDate: string | null;
   snapshotDigest: string;
+  /** When this read was taken. Older snapshots may omit it. */
+  readAt?: string;
   lines: {
     description: string;
     amountCents: string;

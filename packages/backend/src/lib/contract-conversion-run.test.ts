@@ -131,6 +131,7 @@ interface World {
   loseFeeItemDifferent: boolean;
   loseConfirmOnce: boolean;
   loseMismatchOnce: boolean;
+  conflictMismatchLines: boolean;
   blockMismatchWrites: boolean;
   cardIntentPresent: boolean;
   versionConflicts: number;
@@ -248,6 +249,7 @@ function world(options?: {
     loseFeeItemDifferent: false,
     loseConfirmOnce: false,
     loseMismatchOnce: false,
+    conflictMismatchLines: false,
     blockMismatchWrites: false,
     cardIntentPresent: false,
     versionConflicts: 0,
@@ -398,6 +400,17 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
     }
     if (state().loseMismatchOnce && input.UpdateExpression?.includes('invoiceMismatch')) {
       state().loseMismatchOnce = false;
+      throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
+    }
+    if (state().conflictMismatchLines && input.UpdateExpression?.includes('invoiceMismatch')) {
+      state().conflictMismatchLines = false;
+      const requested = values[':mismatch'] as { amountCents?: string };
+      plain.invoiceMismatch = {
+        ...requested,
+        lines: [{ description: 'other', amountCents: requested.amountCents ?? '0' }],
+      };
+      plain.version = Number(plain.version ?? 0) + 1;
+      items.set(key, marshall(plain, { removeUndefinedValues: true }));
       throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
     }
     if (state().blockMismatchWrites && input.UpdateExpression?.includes('invoiceMismatch')) {
@@ -3304,14 +3317,11 @@ describe('round 3', () => {
       amountCents: '1',
     });
     const rejected = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: badPreview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(mismatched, badPreview.backendConversionId, {
         review: 'reject',
         invoiceId: 'in_bad',
         reviewedAmountCents: '1',
-      },
+      }),
       mismatched.deps,
     );
     expect(rejected).toMatchObject({ ok: true, action: 'reject', invoiceId: 'in_bad' });
@@ -4544,14 +4554,11 @@ describe('round 5', () => {
     const rejected = await heldMismatch();
     rejected.env.loseRejectOnce = true;
     const outcome = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: rejected.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(rejected.env, rejected.preview.backendConversionId, {
         review: 'reject',
         invoiceId: 'in_stub',
         reviewedAmountCents: '1',
-      },
+      }),
       rejected.env.deps,
     );
     expect(outcome).toMatchObject({
@@ -4567,14 +4574,11 @@ describe('round 5', () => {
   it('lets an approver reject a mismatch or release it after review', async () => {
     const rejected = await heldMismatch();
     const outcome = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: rejected.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(rejected.env, rejected.preview.backendConversionId, {
         review: 'reject',
         invoiceId: 'in_stub',
         reviewedAmountCents: '1',
-      },
+      }),
       rejected.env.deps,
     );
     expect(outcome).toMatchObject({ ok: true, action: 'reject', invoiceId: 'in_stub' });
@@ -4587,14 +4591,11 @@ describe('round 5', () => {
 
     const accepted = await heldMismatch();
     const released = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: accepted.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(accepted.env, accepted.preview.backendConversionId, {
         review: 'release',
         invoiceId: 'in_stub',
         reviewedAmountCents: '1',
-      },
+      }),
       accepted.env.deps,
     );
     expect(released).toMatchObject({ ok: true, action: 'release', invoiceId: 'in_stub' });
@@ -4977,14 +4978,11 @@ describe('round 5', () => {
     await saveConversion(reviewed.env, stored);
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: reviewed.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
           review: 'reject',
           invoiceId: 'in_stub',
           reviewedAmountCents: '1',
-        },
+        }),
         reviewed.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'release_not_ready' });
@@ -5089,19 +5087,16 @@ describe('round 5', () => {
     reviewed.env.deps.stripe.invoices.retrieve = async (id, params) => {
       const invoice = await readInvoice(id, params);
       reads += 1;
-      if (reads < 2) return invoice;
+      if (reads < 3) return invoice;
       return { ...invoice, amount_due: 2, total: 2 };
     };
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: reviewed.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
           review: 'release',
           invoiceId: 'in_stub',
           reviewedAmountCents: '1',
-        },
+        }),
         reviewed.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'invoice_changed' });
@@ -5614,14 +5609,11 @@ describe('round 5', () => {
   it('refuses an ordinary release after a rejected invoice is corrected', async () => {
     const rejected = await heldMismatch();
     await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: rejected.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(rejected.env, rejected.preview.backendConversionId, {
         review: 'reject',
         invoiceId: 'in_stub',
         reviewedAmountCents: '1',
-      },
+      }),
       rejected.env.deps,
     );
     const stub = rejected.env.invoices.find((invoice) => invoice.id === 'in_stub');
@@ -5634,14 +5626,11 @@ describe('round 5', () => {
     ).rejects.toMatchObject({ code: 'invoice_rejected' });
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: rejected.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(rejected.env, rejected.preview.backendConversionId, {
           review: 'reject',
           invoiceId: 'in_other',
           reviewedAmountCents: '1',
-        },
+        }),
         rejected.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'invoice_changed' });
@@ -5911,6 +5900,144 @@ describe('round 5', () => {
     expect(env.invoices.find((invoice) => invoice.id === 'in_cycle_sub_new')?.auto_advance).toBe(
       false,
     );
+    await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
+      code: 'invoice_needs_review',
+    });
+  });
+
+  it('freezes the cycle and a same-period manual fee draft before refusing', async () => {
+    const env = world({ now: new Date('2026-12-01T14:00:00.000Z') });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    await applyContractConversion(applyOf(preview), env.deps);
+    const start = Math.floor(Date.parse('2026-12-01T15:00:00.000Z') / 1000);
+    const end = Math.floor(Date.parse('2027-01-01T15:00:00.000Z') / 1000);
+    env.invoices.push(cycleDraftForCreate(start, end, 120000), {
+      ...draftInvoice('in_manual'),
+      auto_advance: true,
+      customer: CUSTOMER,
+      subscription: 'sub_new',
+      parent: { subscription_details: { subscription: 'sub_new' } },
+      amount_due: 100,
+      total: 100,
+      lines: {
+        data: [{ id: 'il_manual', amount: 100, description: 'manual fee', period: { start, end } }],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const retrieve = env.deps.stripe.invoices.retrieve.bind(env.deps.stripe.invoices);
+    env.deps.stripe.invoices.retrieve = async (id, params) => {
+      env.calls.push({ name: 'invoices.retrieve', args: [id] });
+      return retrieve(id, params);
+    };
+    const held = await holdContractInvoice(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        invoiceId: 'in_cycle_sub_new',
+      },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: false, alert: 'invoice_already_exists' });
+    for (const id of ['in_cycle_sub_new', 'in_manual']) {
+      const invoice = env.invoices.find((item) => item.id === id);
+      expect(invoice?.auto_advance, id).toBe(false);
+      expect(invoice?.metadata?.filone_invoice_role, id).toBeUndefined();
+      const index = env.calls.findIndex(
+        (call) =>
+          call.name === 'invoices.update' &&
+          call.args[0] === id &&
+          (call.args[1] as { metadata?: unknown }).metadata === undefined,
+      );
+      expect(env.calls[index - 1], id).toMatchObject({
+        name: 'invoices.retrieve',
+        args: [id],
+      });
+    }
+    const stored = await storedConversion(env, preview.backendConversionId);
+    expect(stored.invoiceMismatch).toMatchObject({ review: 'pending' });
+    await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
+      code: 'invoice_needs_review',
+    });
+  });
+
+  it('freezes a claimed draft when a covering invoice appears on redelivery', async () => {
+    const env = world({ now: new Date('2026-12-01T14:00:00.000Z') });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    await applyContractConversion(applyOf(preview), env.deps);
+    const start = Math.floor(Date.parse('2026-12-01T15:00:00.000Z') / 1000);
+    const end = Math.floor(Date.parse('2027-01-01T15:00:00.000Z') / 1000);
+    env.invoices.push(cycleDraftForCreate(start, end, 120000));
+    await env.deps.dynamo.send(
+      new UpdateItemCommand({
+        TableName: env.deps.billingTableName,
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: `CONTRACT_CONVERSION#${preview.backendConversionId}`,
+        }),
+        UpdateExpression:
+          'SET firstInvoice = :invoice, invoiceHeld = :held, draftInvoiceId = :draft',
+        ExpressionAttributeValues: marshall({
+          ':invoice': {
+            id: 'in_cycle_sub_new',
+            amountCents: '120000',
+            currency: 'usd',
+            dueDate: null,
+            lines: [],
+            waitingForRelease: false,
+          },
+          ':held': false,
+          ':draft': 'in_cycle_sub_new',
+        }),
+      }),
+    );
+    env.invoices.push({
+      ...draftInvoice('in_open_cover'),
+      status: 'open',
+      customer: CUSTOMER,
+      subscription: 'sub_new',
+      parent: { subscription_details: { subscription: 'sub_new' } },
+      amount_due: 120000,
+      total: 120000,
+      lines: {
+        data: [{ id: 'il_cover', amount: 120000, period: { start, end } }],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const held = await holdContractInvoice(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        invoiceId: 'in_cycle_sub_new',
+      },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: false, alert: 'stripe_already_invoiced' });
+    const cycle = env.invoices.find((invoice) => invoice.id === 'in_cycle_sub_new');
+    expect(cycle?.auto_advance).toBe(false);
+    expect(cycle?.metadata?.filone_invoice_role).toBeUndefined();
+    const after = await storedConversion(env, preview.backendConversionId);
+    expect(after.invoiceMismatch).toMatchObject({
+      review: 'pending',
+      reason: 'stripe_already_invoiced',
+    });
     await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
       code: 'invoice_needs_review',
     });
@@ -6401,6 +6528,18 @@ describe('round 5', () => {
     await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toThrow(
       'stripe unavailable',
     );
+    const earlier = '2026-12-15T17:00:00.000Z';
+    await env.deps.dynamo.send(
+      new UpdateItemCommand({
+        TableName: env.deps.billingTableName,
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: `CONTRACT_CONVERSION#${preview.backendConversionId}`,
+        }),
+        UpdateExpression: 'SET emailSendPreparedAt = :at',
+        ExpressionAttributeValues: marshall({ ':at': earlier }),
+      }),
+    );
     const reset = await dispatchContractConversion(
       {
         action: 'reconcile_send',
@@ -6413,6 +6552,8 @@ describe('round 5', () => {
       env.deps,
     );
     expect(reset).toMatchObject({ ok: true, action: 'reconcile_send', emailSendState: 'prepared' });
+    const prepared = await storedConversion(env, preview.backendConversionId);
+    expect(prepared.emailSendPreparedAt).toBe(NOW.toISOString());
     env.deps.stripe.invoices.sendInvoice = async (id) => {
       env.calls.push({ name: 'invoices.sendInvoice', args: [id] });
       return { ...draftInvoice(id), status: 'open' } as Stripe.Invoice;
@@ -6531,7 +6672,7 @@ describe('round 5', () => {
     expect(env.calls.filter((call) => call.name === 'invoices.update')).toHaveLength(updates);
   });
 
-  it('does not write when a covering duplicate appears before the claim is finished', async () => {
+  it('freezes a claimed draft when a covering duplicate appears before the hold finishes', async () => {
     const { env, preview, updates } = await unfrozenStub();
     env.invoices.push({
       ...draftInvoice('in_cover'),
@@ -6542,13 +6683,19 @@ describe('round 5', () => {
       total: 100,
       lines: { data: [{ id: 'il_cover', amount: 100 }], has_more: false },
     } as unknown as Stripe.Invoice);
-    await expect(
-      holdContractInvoice(
-        { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_stub' },
-        env.deps,
-      ),
-    ).rejects.toMatchObject({ code: 'invoice_already_exists' });
-    expect(env.calls.filter((call) => call.name === 'invoices.update')).toHaveLength(updates);
+    const held = await holdContractInvoice(
+      { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_stub' },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: false, alert: 'invoice_already_exists' });
+    const written = env.calls.filter((call) => call.name === 'invoices.update').slice(updates);
+    expect(written.length).toBeGreaterThan(0);
+    expect(
+      written.every((call) => {
+        const params = call.args[1] as { auto_advance?: boolean; metadata?: unknown };
+        return params.auto_advance === false && params.metadata === undefined;
+      }),
+    ).toBe(true);
   });
 
   it('refuses the subscription create when the anchor passes at the Stripe call', async () => {
@@ -6617,7 +6764,6 @@ describe('round 5', () => {
 
   it('refuses exactly 08:00 through the handler before the row goes manual', async () => {
     const { readFreshClock } = await import('./contract-conversion-clock.ts');
-    const { handler } = await import('../handlers/convert-contract.ts');
     const start = new Date('2026-12-01T14:59:59.999Z');
     let instant = start.getTime();
     const RealDate = Date;
@@ -6648,13 +6794,73 @@ describe('round 5', () => {
     const previous = globalThis.Date;
     globalThis.Date = MockDate;
     try {
-      const applied = await handler({ action: 'apply', ...applyOf(preview) }, env.deps);
+      const { handleWith } = await import('../handlers/convert-contract.ts');
+      const applied = await handleWith({ action: 'apply', ...applyOf(preview) }, env.deps);
       expect(applied).toMatchObject({ ok: false, code: 'anchor_passed' });
       expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
       expect(env.row().subscriptionStatus).toBe(SubscriptionStatus.Active);
     } finally {
       globalThis.Date = previous;
     }
+  });
+
+  it('refuses at the manual-row commit when the clock passes after the anchor check', async () => {
+    const start = new Date('2026-12-01T14:59:59.999Z');
+    const passed = new Date('2026-12-01T15:00:00.000Z');
+    let reads = 0;
+    const env = world({
+      now: start,
+      clock: () => {
+        reads += 1;
+        return reads === 1 ? start : passed;
+      },
+    });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: false, code: 'anchor_passed' });
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+    expect(env.row().subscriptionStatus).toBe(SubscriptionStatus.Active);
+  });
+
+  it('refuses the subscription create when the customer read crosses 08:00', async () => {
+    const start = new Date('2026-12-01T14:59:59.999Z');
+    let instant = start.getTime();
+    let armRetrieve = false;
+    const env = world({ now: start, clock: () => new Date(instant) });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    const list = env.deps.stripe.subscriptions.list.bind(env.deps.stripe.subscriptions);
+    env.deps.stripe.subscriptions.list = async (params) => {
+      const page = await list(params);
+      if (env.row().subscriptionStatus === SubscriptionStatus.Manual) armRetrieve = true;
+      return page;
+    };
+    const retrieve = env.deps.stripe.customers.retrieve.bind(env.deps.stripe.customers);
+    env.deps.stripe.customers.retrieve = async (id: string) => {
+      if (armRetrieve) instant = Date.parse('2026-12-01T15:00:00.000Z');
+      return retrieve(id);
+    };
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: false, code: 'anchor_passed' });
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+    expect(env.row().subscriptionStatus).toBe(SubscriptionStatus.Manual);
   });
 
   it('leaves a February draft untouched when January is finalized and unclaimed', async () => {
@@ -6796,6 +7002,42 @@ describe('round 5', () => {
       env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_prev'),
     ).toStrictEqual([]);
     expect(env.invoices.find((invoice) => invoice.id === 'in_prev')?.auto_advance).toBe(true);
+  });
+
+  it('refuses an adopted stub whose fee is hidden by a credit', async () => {
+    const env = world({ handBuilt: {} });
+    env.invoices.push({
+      ...draftInvoice('in_offset'),
+      amount_due: 0,
+      total: 0,
+      auto_advance: true,
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+      parent: { subscription_details: { subscription: 'sub_handbuilt' } },
+      lines: {
+        data: [
+          {
+            id: 'il_fee',
+            amount: 100,
+            description: 'fee',
+            metadata: { filone_conversion_id: 'cc_any' },
+            parent: {
+              type: 'invoice_item_details',
+              invoice_item_details: { invoice_item: 'ii_fee' },
+            },
+          },
+          { id: 'il_credit', amount: -100, description: 'credit' },
+        ],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const preview = await previewContractConversion(adoptRequest(), env.deps);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: false, code: 'invoice_already_exists' });
+    expect(env.calls.filter((call) => call.name === 'invoices.create')).toStrictEqual([]);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_offset'),
+    ).toStrictEqual([]);
   });
 
   it('refuses to add a fee when the draft already has a fee and an offsetting credit', async () => {
@@ -7192,7 +7434,8 @@ describe('round 5', () => {
       );
     }).length;
     await expect(applyContractConversion(applyOf(preview), env.deps)).rejects.toMatchObject({
-      code: 'card_changed',
+      code: 'legacy_card_source',
+      message: expect.stringContaining('Remove that source'),
     });
     expect(
       env.calls.filter((call) => {
@@ -7267,14 +7510,11 @@ describe('round 5', () => {
     if (liveLine) liveLine.amount = 9;
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: reviewed.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
           review: 'reject',
           invoiceId: 'in_stub',
           reviewedAmountCents: '1',
-        },
+        }),
         reviewed.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'review_refreshed' });
@@ -7291,26 +7531,20 @@ describe('round 5', () => {
     expect(stored.invoiceMismatch?.snapshotDigest).toEqual(expect.any(String));
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: reviewed.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
           review: 'reject',
           invoiceId: 'in_other',
           reviewedAmountCents: '9',
-        },
+        }),
         reviewed.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'invoice_changed' });
     const released = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: reviewed.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
         review: 'release',
         invoiceId: 'in_stub',
         reviewedAmountCents: '9',
-      },
+      }),
       reviewed.env.deps,
     );
     expect(released).toMatchObject({ ok: true, action: 'release', invoiceId: 'in_stub' });
@@ -7324,14 +7558,11 @@ describe('round 5', () => {
     if (liveLine) liveLine.description = 'also wrong';
     await expect(
       releaseFirstInvoice(
-        {
-          orgId: ORG,
-          backendConversionId: reviewed.preview.backendConversionId,
-          actor: { id: 'approver-1' },
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
           review: 'reject',
           invoiceId: 'in_stub',
           reviewedAmountCents: '1',
-        },
+        }),
         reviewed.env.deps,
       ),
     ).rejects.toMatchObject({ code: 'review_refreshed' });
@@ -7342,17 +7573,71 @@ describe('round 5', () => {
       lines: [{ description: 'also wrong', amountCents: '1' }],
     });
     const released = await releaseFirstInvoice(
-      {
-        orgId: ORG,
-        backendConversionId: reviewed.preview.backendConversionId,
-        actor: { id: 'approver-1' },
+      await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
         review: 'release',
         invoiceId: 'in_stub',
         reviewedAmountCents: '1',
-      },
+      }),
       reviewed.env.deps,
     );
     expect(released).toMatchObject({ ok: true, action: 'release', invoiceId: 'in_stub' });
+  });
+
+  it('refuses a review digest that is not the stored invoice', async () => {
+    const reviewed = await heldMismatch();
+    await expect(
+      releaseFirstInvoice(
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
+          review: 'reject',
+          invoiceId: 'in_stub',
+          reviewedAmountCents: '1',
+          reviewedDigest: 'not-the-invoice',
+        }),
+        reviewed.env.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'review_changed' });
+    const stored = await storedConversion(reviewed.env, reviewed.preview.backendConversionId);
+    expect(stored.invoiceMismatch?.review).toBe('pending');
+  });
+
+  it('refuses a pending review conflict when the lines differ at the same amount', async () => {
+    const reviewed = await heldMismatch();
+    reviewed.env.conflictMismatchLines = true;
+    await expect(
+      holdContractInvoice(
+        {
+          orgId: ORG,
+          backendConversionId: reviewed.preview.backendConversionId,
+          invoiceId: 'in_stub',
+        },
+        reviewed.env.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'invoice_not_held' });
+    const stored = await storedConversion(reviewed.env, reviewed.preview.backendConversionId);
+    expect(stored.invoiceMismatch).toMatchObject({
+      amountCents: '1',
+      lines: [{ description: 'other', amountCents: '1' }],
+    });
+  });
+
+  it('returns the hold and the pending review digest', async () => {
+    const reviewed = await heldMismatch();
+    const status = await statusContractConversion(
+      { orgId: ORG, backendConversionId: reviewed.preview.backendConversionId },
+      reviewed.env.deps,
+    );
+    expect(status).toMatchObject({
+      invoiceHeld: true,
+      awaitingCycle: false,
+      holdSnapshot: {
+        invoiceId: 'in_stub',
+        status: 'draft',
+        autoAdvance: false,
+        amountCents: '1',
+        readAt: NOW.toISOString(),
+      },
+    });
+    expect(status.pendingReviewDigest).toEqual(expect.any(String));
   });
 
   async function adoptedStub() {
@@ -7516,6 +7801,29 @@ async function uncertainSend() {
     'stripe unavailable',
   );
   return { env, preview };
+}
+
+async function reviewedRelease(
+  env: World,
+  conversionId: string,
+  input: {
+    review: 'release' | 'reject';
+    invoiceId: string;
+    reviewedAmountCents: string;
+    reviewedDigest?: string;
+  },
+) {
+  const stored = await storedConversion(env, conversionId);
+  return {
+    orgId: ORG,
+    backendConversionId: conversionId,
+    actor: { id: 'approver-1' },
+    review: input.review,
+    invoiceId: input.invoiceId,
+    reviewedAmountCents: input.reviewedAmountCents,
+    reviewedDigest:
+      input.reviewedDigest ?? stored.invoiceMismatch?.snapshotDigest ?? 'missing-digest',
+  };
 }
 
 async function storedConversion(env: World, conversionId: string) {

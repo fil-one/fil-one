@@ -150,6 +150,13 @@ async function writeAuditIntent(
 }
 
 async function markManual(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
+  const now = deps.clock?.() ?? deps.now;
+  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
+    refuseConversion(
+      'anchor_passed',
+      'The stored billing anchor has passed. Preview again before applying.',
+    );
+  }
   const written = await commitManualOnlyBillingRow(
     record.orgId,
     manualSnapshot(record.material.snapshot),

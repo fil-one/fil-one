@@ -3,6 +3,7 @@
 
 import { cardSetupLink } from './contract-card-setup-token.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -26,6 +27,17 @@ export interface StatusSuccess {
   cardSetupUrl: string | null;
   firstInvoice: StoredInvoice | null;
   invoiceMismatch: ConversionRecord['invoiceMismatch'] | null;
+  /** The digest of a pending review. Release and reject send it back. */
+  pendingReviewDigest: string | null;
+  invoiceHeld: boolean;
+  awaitingCycle: boolean;
+  holdSnapshot: {
+    invoiceId: string;
+    status: string | null;
+    autoAdvance: boolean;
+    amountCents: string;
+    readAt: string | null;
+  } | null;
   firstPeriod: 'stub' | 'comp';
   firstInvoiceKind: 'stub' | 'full_period';
   termYears: 1 | 2 | 3;
@@ -66,6 +78,13 @@ export async function statusContractConversion(
     }),
     firstInvoice: record.firstInvoice ?? null,
     invoiceMismatch: record.invoiceMismatch ?? null,
+    pendingReviewDigest:
+      record.invoiceMismatch?.review === 'pending'
+        ? (record.invoiceMismatch.snapshotDigest ?? null)
+        : null,
+    invoiceHeld: record.invoiceHeld === true,
+    awaitingCycle: record.awaitingCycle === true,
+    holdSnapshot: holdSummary(record.holdSnapshot),
     firstPeriod: record.material.extras.firstPeriod,
     firstInvoiceKind: record.material.charges.firstInvoiceKind,
     termYears: record.material.charges.termYears,
@@ -76,6 +95,17 @@ export async function statusContractConversion(
     emailSendPreparedAt: record.emailSendPreparedAt ?? null,
     emailSendUncertainAt: record.emailSendUncertainAt ?? null,
     emailSendConfirmedAt: record.emailSendConfirmedAt ?? null,
+  };
+}
+
+function holdSummary(snapshot: HoldReadBack | undefined): StatusSuccess['holdSnapshot'] {
+  if (!snapshot) return null;
+  return {
+    invoiceId: snapshot.invoiceId,
+    status: snapshot.status,
+    autoAdvance: snapshot.autoAdvance,
+    amountCents: snapshot.amountCents,
+    readAt: snapshot.readAt ?? null,
   };
 }
 

@@ -268,10 +268,11 @@ describe('holdCreatedInvoice', () => {
         retrieveSubscription,
       }),
     ).rejects.toThrow('hold_invoice failed: Unhandled');
-    const reasons = warn.mock.calls
+    const alerts = warn.mock.calls
       .filter((call) => call[0] === '[contract-billing] alert')
-      .map((call) => (call[1] as { reason?: string }).reason);
-    expect(reasons).toStrictEqual(['hold_invoke_failed']);
+      .map((call) => call[1] as { reason?: string; kind?: string });
+    expect(alerts.map((alert) => alert.reason)).toStrictEqual(['hold_invoke_failed']);
+    expect(alerts.map((alert) => alert.kind)).toStrictEqual(['hold_invoke_failed']);
     expect(JSON.stringify(warn.mock.calls)).not.toContain('later invoice');
     warn.mockRestore();
   });

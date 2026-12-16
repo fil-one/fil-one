@@ -65,9 +65,56 @@ export async function repairReleaseAudit(
   });
 }
 
+export async function requireReviewedDigest(
+  record: ConversionRecord,
+  reviewedDigest: string | undefined,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const mismatch = record.invoiceMismatch;
+  if (!reviewedDigest) {
+    refuseConversion(
+      'invalid_input',
+      'A review needs the digest of the invoice that was reviewed.',
+    );
+  }
+  if (!mismatch || mismatch.review !== 'pending') {
+    if (mismatch?.snapshotDigest && reviewedDigest !== mismatch.snapshotDigest) {
+      refuseConversion(
+        'review_changed',
+        'The review no longer matches the invoice. Review the current invoice before releasing it.',
+      );
+    }
+    return;
+  }
+  const live = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
+  if (live.id !== mismatch.invoiceId) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
+  const lines = await loadInvoiceLines(live, deps);
+  const pending = pendingMismatchState(live, record, lines, mismatch.reason);
+  if (!sameReviewEvidence(mismatch, pending)) {
+    await refreshPendingReview(record, mismatch, live, deps);
+  }
+  const storedDigest = record.invoiceMismatch?.snapshotDigest ?? mismatch.snapshotDigest;
+  if (reviewedDigest !== storedDigest || reviewedDigest !== pending.snapshotDigest) {
+    refuseConversion(
+      'review_changed',
+      'The review no longer matches the invoice. Review the current invoice before releasing it.',
+    );
+  }
+}
+
 export async function rejectStoredMismatch(
   record: ConversionRecord,
-  input: { actor: { id: string }; invoiceId?: string; reviewedAmountCents?: string },
+  input: {
+    actor: { id: string };
+    invoiceId?: string;
+    reviewedAmountCents?: string;
+    reviewedDigest?: string;
+  },
   deps: ContractConversionDeps,
 ): Promise<{
   ok: true;
@@ -87,19 +134,8 @@ export async function rejectStoredMismatch(
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
-  const live = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
-  if (live.id !== mismatch.invoiceId) {
-    refuseConversion(
-      'invoice_changed',
-      'The invoice changed after review. Review the current invoice before releasing it.',
-    );
-  }
-  if (mismatch.review === 'pending') {
-    await refreshPendingReview(record, mismatch, live, deps);
-  } else if (String(live.amount_due ?? '') !== mismatch.amountCents) {
-    await refreshPendingReview(record, mismatch, live, deps);
-  }
-  if (input.reviewedAmountCents !== mismatch.amountCents) {
+  await requireReviewedDigest(record, input.reviewedDigest, deps);
+  if (input.reviewedAmountCents !== (record.invoiceMismatch ?? mismatch).amountCents) {
     refuseConversion(
       'invoice_changed',
       'The invoice changed after review. Review the current invoice before releasing it.',

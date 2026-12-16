@@ -31,6 +31,8 @@ export const ContractBillingAlertKind = {
   CardSetupIgnored: 'card_setup_ignored',
   /** A held first invoice does not match the approved preview. */
   FirstInvoiceMismatch: 'first_invoice_mismatch',
+  /** The hold invoke failed and the invoice could not be identified. */
+  HoldInvokeFailed: 'hold_invoke_failed',
 } as const;
 export type ContractBillingAlertKind =
   (typeof ContractBillingAlertKind)[keyof typeof ContractBillingAlertKind];
