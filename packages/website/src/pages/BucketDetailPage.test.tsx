@@ -394,7 +394,7 @@ describe('BucketDetailPage: the bucket details', () => {
     expect(screen.queryByText('Versioning')).not.toBeInTheDocument();
   });
 
-  it('lists the endpoint to connect with, and the object count and storage from analytics', async () => {
+  it('lists what to connect with, and the object count and storage from analytics', async () => {
     mockApiRequest.mockImplementation((path: string) =>
       path.includes('/analytics')
         ? Promise.resolve({ objectCount: 1204, bytesUsed: 588_390 })
@@ -407,10 +407,28 @@ describe('BucketDetailPage: the bucket details', () => {
     await waitFor(() =>
       expect(within(details).getByTestId('bucket-details-drawer-facts')).toHaveTextContent(
         `S3 endpoint${getS3Endpoint(REGION, FILONE_STAGE)}` +
+          `S3 paths3://${BUCKET}` +
           'Objects1,204' +
           'Storage used588.4 KB',
       ),
     );
+  });
+
+  it('copies the region code, the endpoint and the path, each from its own row', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.assign(navigator, { clipboard: { writeText } });
+    renderPage(OrgRole.ReadOnly);
+
+    const facts = within(await openDetails()).getByTestId('bucket-details-drawer-facts');
+    for (const button of within(facts).getAllByRole('button', { name: 'Copy to clipboard' })) {
+      fireEvent.click(button);
+    }
+
+    expect(writeText.mock.calls.map(([value]) => value)).toStrictEqual([
+      REGION,
+      getS3Endpoint(REGION, FILONE_STAGE),
+      `s3://${BUCKET}`,
+    ]);
   });
 
   it('states each setting as off for a bucket created with none', async () => {

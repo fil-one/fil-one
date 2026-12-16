@@ -52,29 +52,25 @@ export function BucketDetailsDrawer({
       <DrawerBody bands>
         <DrawerFacts testId="bucket-details-drawer-facts">
           <DrawerFact label="Region">
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-0 items-center gap-2">
               {/* The name beside the flag already says where it is */}
               <span aria-hidden="true" className="flex">
                 <RegionFlag region={region} />
               </span>
               {getRegionLabel(region)}
-              <span className="text-zinc-500">{region}</span>
+              {/* The code is what an S3 client asks for, so it is the part
+                  that copies */}
+              <span className="flex items-center gap-1 text-zinc-500">
+                {region}
+                <CopyInRow value={region} />
+              </span>
             </span>
           </DrawerFact>
           <DrawerFact label="S3 endpoint">
-            {/* Shown as the access key ID is: mono a size down, since at the
-                same size its wider letters read larger than the text around
-                it, on one line with the full value in `title` and the copy
-                button. The button's negative margin keeps this row as tall as
-                its text, like every other row. */}
-            <span className="flex min-w-0 items-center gap-1">
-              <span className="truncate font-mono text-xs" title={endpoint}>
-                {endpoint}
-              </span>
-              <span className="-my-1 flex">
-                <CopyButton value={endpoint} />
-              </span>
-            </span>
+            <CopyableValue value={endpoint} />
+          </DrawerFact>
+          <DrawerFact label="S3 path">
+            <CopyableValue value={`s3://${bucket.bucketName}`} />
           </DrawerFact>
           <DrawerFact label="Objects">
             {objectCount === undefined ? 'Not counted yet' : objectCount.toLocaleString()}
@@ -106,5 +102,30 @@ export function BucketDetailsDrawer({
         </DrawerSection>
       </DrawerBody>
     </Drawer>
+  );
+}
+
+/**
+ * A connection value shown as the access key ID is: mono a size down, since at
+ * the same size its wider letters read larger than the text around it, on one
+ * line with the full value in `title` and a copy button.
+ */
+function CopyableValue({ value }: { value: string }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <span className="truncate font-mono text-xs" title={value}>
+        {value}
+      </span>
+      <CopyInRow value={value} />
+    </span>
+  );
+}
+
+/** The button's negative margin keeps its row as tall as its text, like every other row. */
+function CopyInRow({ value }: { value: string }) {
+  return (
+    <span className="-my-1 flex">
+      <CopyButton value={value} />
+    </span>
   );
 }
