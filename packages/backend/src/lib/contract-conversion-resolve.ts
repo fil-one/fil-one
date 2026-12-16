@@ -133,9 +133,11 @@ function attemptWroteTheFinish(
   actorId: string,
   at: string,
 ): boolean {
-  // A repaired race keeps the other actor's proof. Only this attempt's own
-  // actor and time mean the result just written is the one to return.
-  return finished !== false && finished.actorId === actorId && finished.at === at;
+  // A repaired race keeps the stored proof, even when the actor and time match.
+  // Only a proof this attempt wrote is this attempt's result.
+  return (
+    finished !== false && finished.written && finished.actorId === actorId && finished.at === at
+  );
 }
 
 async function failIfClaimExpired(

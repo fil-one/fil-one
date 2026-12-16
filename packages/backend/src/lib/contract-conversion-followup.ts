@@ -9,6 +9,10 @@
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import { holdContractInvoice } from './contract-conversion-hold-invoice.ts';
 import {
+  assertGenuineReviewedRelease,
+  refuseMovedHold,
+} from './contract-conversion-release-changed.ts';
+import {
   followupOperationId,
   isClearFailure,
   rejectStoredMismatch,
@@ -73,6 +77,7 @@ export async function releaseFirstInvoice(
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const reviewed = reviewedBinding(record, input);
   const evidence = await releaseEvidence(record, deps);
+  if (!input.review) await refuseMovedHold(record, evidence, deps);
   const begun = await store.beginRelease({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -141,6 +146,13 @@ async function pendingResolved(
   if (!invoiceMatchesApproved(invoice, record, lines)) return undefined;
   if (!genuineCycleFee(invoice, lines, record)) return undefined;
   const evidence = holdReadBack(invoice, lines);
+  // A changed hold stays in review until the confirmed invoice is restored.
+  if (
+    mismatch.reason === 'changed' &&
+    evidence.snapshotDigest !== record.holdSnapshot?.snapshotDigest
+  ) {
+    return undefined;
+  }
   return {
     invoiceId: evidence.invoiceId,
     amountCents: evidence.amountCents,
@@ -253,6 +265,7 @@ async function pendingReview(
   }
   assertReviewedInvoice(input, mismatch);
   await requireReviewedDigest(record, input.reviewedDigest, deps);
+  await assertGenuineReviewedRelease(record, deps);
   return undefined;
 }
 

@@ -328,6 +328,7 @@ async function readSendEvents(
 ): Promise<'sent' | 'unsent' | 'unknown'> {
   let startingAfter: string | undefined;
   let saw = false;
+  const seenCursors = new Set<string>();
   for (let pageNumber = 0; pageNumber < EVENT_PAGE_LIMIT; pageNumber += 1) {
     const page = await deps.stripe.events.list({
       type: 'invoice.sent',
@@ -338,7 +339,7 @@ async function readSendEvents(
     const read = readSendPage(page, invoiceId, gte);
     if (read === 'unknown') return 'unknown';
     if (read === 'sent') saw = true;
-    const next = nextSendCursor(page, startingAfter, saw);
+    const next = nextSendCursor(page, startingAfter, saw, seenCursors);
     if (next.done) return next.done;
     startingAfter = next.cursor;
   }
@@ -351,6 +352,7 @@ function nextSendCursor(
   page: { data?: { id?: string }[]; has_more?: unknown },
   startingAfter: string | undefined,
   saw: boolean,
+  seenCursors: Set<string>,
 ):
   | { done: 'sent' | 'unsent' | 'unknown'; cursor?: undefined }
   | { done?: undefined; cursor: string } {
@@ -358,9 +360,12 @@ function nextSendCursor(
   if (startingAfter !== undefined && Array.isArray(page.data) && page.data.length === 0) {
     return { done: 'unknown' };
   }
-  if (!page.has_more) return { done: saw ? 'sent' : 'unsent' };
   const cursor = page.data?.at(-1)?.id;
-  if (!cursor || cursor === startingAfter) return { done: 'unknown' };
+  // Any cursor already used, not only the previous page, means the list looped.
+  if (cursor && (cursor === startingAfter || seenCursors.has(cursor))) return { done: 'unknown' };
+  if (!page.has_more) return { done: saw ? 'sent' : 'unsent' };
+  if (!cursor) return { done: 'unknown' };
+  seenCursors.add(cursor);
   return { cursor };
 }
 

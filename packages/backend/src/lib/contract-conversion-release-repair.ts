@@ -4,7 +4,11 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
+import {
+  holdReadBack,
+  loadInvoiceLines,
+  pendingMismatchState,
+} from './contract-conversion-invoice-match.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -17,8 +21,22 @@ export async function repairRejected(
   if (!mismatch) {
     refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
   }
+  if (mismatch.review === 'rejected') assertStoredRejectProof(record, mismatch.invoiceId);
   await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
   return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
+}
+
+function assertStoredRejectProof(record: ConversionRecord, invoiceId: string): void {
+  const digest = record.invoiceMismatch?.snapshotDigest;
+  const expected = digest ? rejectOperationId(invoiceId, digest) : undefined;
+  if (
+    !record.rejectedBy ||
+    !record.rejectedAt ||
+    !expected ||
+    record.rejectOperationId !== expected
+  ) {
+    refuseConversion('release_not_ready', 'The recorded rejection cannot be proven.');
+  }
 }
 
 export async function writeRejectedAudit(
@@ -27,13 +45,21 @@ export async function writeRejectedAudit(
   invoiceId: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  const actor = record.rejectedBy ?? actorId;
+  const at = record.rejectedAt ?? deps.now.toISOString();
+  const operationId =
+    record.rejectOperationId ??
+    rejectOperationId(invoiceId, record.invoiceMismatch?.snapshotDigest);
+  if (!record.rejectedBy || !record.rejectedAt || !record.rejectOperationId) {
+    refuseConversion('release_not_ready', 'The recorded rejection cannot be proven.');
+  }
   await writeAudit(record, deps, {
     kind: 'release',
-    actorId: record.rejectedBy ?? actorId,
-    at: record.rejectedAt ?? deps.now.toISOString(),
+    actorId: actor,
+    at,
     outcome: 'rejected',
     attempt: record.attempt,
-    operationId: record.rejectOperationId ?? rejectOperationId(invoiceId, undefined),
+    operationId,
   });
 }
 
@@ -254,13 +280,24 @@ async function assertRejectReconciled(
 ): Promise<void> {
   if (record.releasedAt) return;
   const live = await deps.stripe.invoices.retrieve(invoiceId);
+  const lines = await loadInvoiceLines(live, deps);
+  const reviewedDigest = record.invoiceMismatch?.snapshotDigest;
+  if (reviewedDigest && holdReadBack(live, lines).snapshotDigest !== reviewedDigest) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
   const paid = live.status === 'paid';
   const sent =
     Boolean(record.firstInvoice?.sentAt) ||
     record.emailSendState === 'confirmed' ||
     record.emailSendState === 'uncertain';
-  const openRelease = Boolean(record.releasingBy);
-  if (paid || sent || openRelease) {
+  const now = (deps.clock?.() ?? deps.now).toISOString();
+  const leaseOpen = typeof record.releasingUntil === 'string' && record.releasingUntil >= now;
+  const openRelease = Boolean(record.releasingBy) && leaseOpen;
+  const unresolved = record.firstInvoice?.paymentStatus === 'uncertain';
+  if (paid || sent || openRelease || unresolved) {
     refuseConversion(
       'release_not_ready',
       'Reconcile the paid or sent invoice before rejecting it.',

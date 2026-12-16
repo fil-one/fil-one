@@ -74,7 +74,18 @@ export async function noteChangedHoldReview(
     mismatch: state,
     version: record.version,
   });
-  if (!noted) return;
+  if (!noted) {
+    const kept = await conversionStore(deps.dynamo, deps.billingTableName).get(
+      record.orgId,
+      record.conversionId,
+    );
+    const stored = kept?.invoiceMismatch;
+    if (stored?.reason === 'changed' && stored.snapshotDigest === state.snapshotDigest) {
+      record.invoiceMismatch = stored;
+      return;
+    }
+    throw new Error('first_invoice_not_held');
+  }
   record.invoiceMismatch = state;
   record.version += 1;
 }

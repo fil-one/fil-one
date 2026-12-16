@@ -205,12 +205,13 @@ async function finishDraft(
     const withLine = await addFeeLine(invoice.id, record, deps);
     const added = await loadInvoiceLines(withLine, deps);
     await rememberMismatch(withLine, record, added, deps);
-    return confirmStubHold(withLine, record, deps, (read, addedLines) =>
-      storedInvoice(read, record, addedLines),
+    return confirmStubHold(
+      { invoice: withLine, beforeLines: added, record, deps },
+      (read, addedLines) => storedInvoice(read, record, addedLines),
     );
   }
   await rememberMismatch(invoice, record, lines, deps);
-  return confirmStubHold(invoice, record, deps, (read, readLines) =>
+  return confirmStubHold({ invoice, beforeLines: lines, record, deps }, (read, readLines) =>
     storedInvoice(read, record, readLines),
   );
 }

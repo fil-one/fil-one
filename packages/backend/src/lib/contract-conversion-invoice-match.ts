@@ -189,13 +189,29 @@ function canonicalInvoiceSnapshot(
     const item = lineItemId(line) ?? '';
     const description = line.description ?? '';
     const quantity = line.quantity ?? '';
-    return `${price}|${item}|${line.period?.start ?? ''}|${line.period?.end ?? ''}|${line.amount ?? 0}|${description}|${quantity}`;
+    // Line id and the manual invoice item are part of the digest, so replacing
+    // either one is a different invoice even when the amount and period match.
+    return [
+      line.id ?? '',
+      price,
+      item,
+      manualInvoiceItemId(line) ?? '',
+      line.period?.start ?? '',
+      line.period?.end ?? '',
+      line.amount ?? 0,
+      description,
+      quantity,
+      joinedReferences(line.discounts),
+      joinedTax(line.taxes),
+    ].join('|');
   });
   rows.sort();
+  // due_date is left out. Finalize writes it, and a reviewed draft must still
+  // match whether the draft was dated or not. The snapshot keeps the real date.
   const header = [
     invoice.id,
     invoice.currency ?? '',
-    invoice.due_date ?? '',
+    '',
     invoice.amount_due ?? '',
     invoice.total ?? '',
     discountDigest(invoice),
@@ -336,6 +352,23 @@ export function genuineCycleFee(
     (line) =>
       !manualInvoiceItemId(line) && isFeeLine(line, record) && periodMatches(line, start, end),
   );
+}
+
+/** A fee price, fee item, or checkpointed invoice item, including a manual one. */
+export function isProtectiveFeeLine(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): boolean {
+  // Collection still ignores a manual item. A hold still has to see one, and
+  // it still has to see a stub line this conversion already marked.
+  if (isFeeLine(line, record)) return true;
+  if (isMeteredUsageLine(line, record)) return false;
+  const priceId = linePriceId(line);
+  if (record.feePriceId && priceId === record.feePriceId) return true;
+  const itemId = lineItemId(line);
+  if (record.feeSubscriptionItemId && itemId === record.feeSubscriptionItemId) return true;
+  const invoiceItem = manualInvoiceItemId(line);
+  return Boolean(record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId);
 }
 
 function manualInvoiceItemId(line: Stripe.InvoiceLineItem): string | undefined {

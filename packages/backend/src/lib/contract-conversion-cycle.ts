@@ -154,7 +154,11 @@ async function holdPlannedCycle(
     version: record.version,
   });
   if (!confirmed) refuseConversion('invoice_not_held', 'The cycle invoice hold was not stored.');
-  record.version += 1;
+  const kept = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  record.version = kept?.version ?? record.version;
   record.invoiceHeld = true;
   record.awaitingCycle = false;
   record.firstInvoice = confirmedInvoice;

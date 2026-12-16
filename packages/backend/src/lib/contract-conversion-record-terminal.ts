@@ -93,7 +93,12 @@ export async function finishStoredTerminal(
   }
 }
 
-export type TerminalProof = { actorId: string; at: string; operationId: string };
+export type TerminalProof = {
+  actorId: string;
+  at: string;
+  operationId: string;
+  written: boolean;
+};
 
 function proofFrom(input: {
   actorId: string;
@@ -105,6 +110,7 @@ function proofFrom(input: {
     actorId: input.actorId,
     at: input.at,
     operationId: input.audit?.operationId ?? `${input.state}-${input.at}`,
+    written: true,
   };
 }
 
@@ -274,7 +280,7 @@ function committedProof(
   const actorId = state === 'closed' ? current.closedBy : current.resolvedBy;
   const at = state === 'closed' ? current.closedAt : current.resolvedAt;
   if (!actorId || !at || !current.terminalOperationId) return undefined;
-  return { actorId, at, operationId: current.terminalOperationId };
+  return { actorId, at, operationId: current.terminalOperationId, written: false };
 }
 
 async function writeRepairAudit(

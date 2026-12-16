@@ -103,14 +103,22 @@ async function reusePrice(
   lookupKey: string,
   matches: (price: ReusablePrice) => boolean,
 ): Promise<string> {
-  const listed = await collectStripePages((startingAfter) =>
-    deps.stripe.prices.list({
-      lookup_keys: [lookupKey],
-      limit: 100,
-      expand: ['data.tiers'],
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+  let listed;
+  try {
+    listed = await collectStripePages((startingAfter) =>
+      deps.stripe.prices.list({
+        lookup_keys: [lookupKey],
+        limit: 100,
+        expand: ['data.tiers'],
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('stripe_page_incomplete', 'The price catalog could not be read.');
+    }
+    throw error;
+  }
   // The Stripe key already selects the environment. A live price is reusable
   // when this conversion is running against live mode. The ensure script, not
   // this lookup, is what refuses to create live prices.

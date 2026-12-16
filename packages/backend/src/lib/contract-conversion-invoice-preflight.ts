@@ -10,7 +10,7 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { priorFeeCovers } from './contract-conversion-invoice-guard.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
-  isIdentifiedFeeLine,
+  isProtectiveFeeLine,
   loadInvoiceLines,
   priorLineCovers,
 } from './contract-conversion-invoice-match.ts';
@@ -175,7 +175,7 @@ export async function selectDrafts(
       ? notes.filter((note) => isAmbiguousFreezeTarget(note)).map((note) => note.id)
       : [],
     relatedInvoiceIds: notes.filter((note) => isRelatedCandidate(note)).map((note) => note.id),
-    taggedInvoiceIds: notes.filter((note) => note.kind === 'tagged').map((note) => note.id),
+    taggedInvoiceIds: notes.filter((note) => note.ownedFirst).map((note) => note.id),
     ...(refusal ? { refusal } : {}),
   };
 }
@@ -227,6 +227,7 @@ async function draftNotes(
       kind: classifyLoadedDraft(full, lines, record),
       lineCount: lines.length,
       related: isRelatedDraft(full, lines, record),
+      ownedFirst: ownedFirstInvoice(full, record),
     });
   }
   return notes;
@@ -246,6 +247,15 @@ interface DraftNote {
   kind: DraftKind;
   lineCount: number;
   related: boolean;
+  /** This conversion's metadata and the first-invoice role, whatever the kind. */
+  ownedFirst: boolean;
+}
+
+function ownedFirstInvoice(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+  return (
+    invoice.metadata?.filone_conversion_id === record.conversionId &&
+    invoice.metadata?.filone_invoice_role === 'first'
+  );
 }
 
 function draftRefusal(
@@ -395,7 +405,7 @@ export function isRelatedDraft(
 ): boolean {
   if (isCycleCandidate(invoice, lines, record)) return true;
   return lines.some(
-    (line) => isIdentifiedFeeLine(line, record) && feePeriodOverlapsApproved(line, record),
+    (line) => isProtectiveFeeLine(line, record) && feePeriodOverlapsApproved(line, record),
   );
 }
 
@@ -431,7 +441,7 @@ function feeHiddenOnDraft(
   const anchor = unix(record.material.anchorAt);
   const hidden = lines.some(
     (line) =>
-      isIdentifiedFeeLine(line, record) &&
+      isProtectiveFeeLine(line, record) &&
       feePeriodOverlapsApproved(line, record) &&
       !isCompedFeeLine(line, anchor, record),
   );
@@ -499,7 +509,7 @@ function feeLineBlocksPredecessor(
   record: ConversionRecord,
   anchor: number,
 ): boolean {
-  return isIdentifiedFeeLine(line, record) && !isCompedFeeLine(line, anchor, record);
+  return isProtectiveFeeLine(line, record) && !isCompedFeeLine(line, anchor, record);
 }
 
 function isCompedFeeLine(

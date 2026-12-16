@@ -26,6 +26,7 @@ import {
 } from './contract-conversion-material.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { findContractReplacementRefusal } from './contract-conversion-replace.ts';
+import { UnreadableStripePage } from './contract-conversion-pages.ts';
 import { listExpandedSubscriptionItems } from './contract-conversion-subscription-items.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
 import { adoptShapeMismatch } from './contract-conversion-steps.ts';
@@ -166,7 +167,15 @@ async function assertAdoptedItems(
 ): Promise<void> {
   const subscriptionId = material.terms.stripeSubscriptionId;
   if (!subscriptionId) return;
-  const items = await listExpandedSubscriptionItems(subscriptionId, deps);
+  let items;
+  try {
+    items = await listExpandedSubscriptionItems(subscriptionId, deps);
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('adopt_shape_mismatch', 'The subscription items could not be read.');
+    }
+    throw error;
+  }
   const mismatch = adoptShapeMismatch({
     subscription,
     items,

@@ -7,7 +7,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { heldLinesChanged } from './contract-conversion-hold-recover.ts';
+import { readBackCanBeConfirmed } from './contract-conversion-hold-recover.ts';
 import { sameHoldEvidence } from './contract-conversion-hold-snapshot.ts';
 import {
   holdReadBack,
@@ -24,19 +24,27 @@ import {
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export async function confirmStubHold(
-  invoice: Stripe.Invoice,
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
+  input: {
+    invoice: Stripe.Invoice;
+    beforeLines: Stripe.InvoiceLineItem[];
+    record: ConversionRecord;
+    deps: ContractConversionDeps;
+  },
   buildStored: (invoice: Stripe.Invoice, lines: Stripe.InvoiceLineItem[]) => StoredInvoice,
 ): Promise<StoredInvoice> {
-  const beforeLines = [...(invoice.lines?.data ?? [])];
+  const { invoice, beforeLines, record, deps } = input;
   const read = await deps.stripe.invoices.retrieve(invoice.id);
   const readAt = stripeReadAt(deps);
   const lines = await loadInvoiceLines(read, deps);
+  // The caller already loaded every page. The embedded page is not the before list.
   if (
-    read.status !== 'draft' ||
-    read.auto_advance !== false ||
-    heldLinesChanged(invoice, beforeLines, read, lines)
+    !readBackCanBeConfirmed({
+      record,
+      before: invoice,
+      beforeLines,
+      after: read,
+      afterLines: lines,
+    })
   ) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }

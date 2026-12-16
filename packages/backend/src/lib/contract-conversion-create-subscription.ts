@@ -349,14 +349,22 @@ async function assertStripeDidNotInvoice(
     );
   }
   for (const status of ['open', 'paid'] as const) {
-    const listed = await collectStripePages((startingAfter) =>
-      deps.stripe.invoices.list({
-        subscription: subscriptionId,
-        status,
-        limit: 100,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      }),
-    );
+    let listed;
+    try {
+      listed = await collectStripePages((startingAfter) =>
+        deps.stripe.invoices.list({
+          subscription: subscriptionId,
+          status,
+          limit: 100,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        }),
+      );
+    } catch (error) {
+      if (error instanceof UnreadableStripePage) {
+        refuseConversion('stripe_page_incomplete', 'The subscription invoices could not be read.');
+      }
+      throw error;
+    }
     for (const invoice of listed) {
       const full = await deps.stripe.invoices.retrieve(invoice.id);
       if (invoiceSubscriptionId(full) === subscriptionId) {

@@ -98,7 +98,7 @@ async function collectCardInvoice(
     if (approvedReleaseCents(record, reviewed) === 0) {
       await assertOwnReleaseClaim(record, deps);
     }
-    current = await finalizeHeldDraft(current, deps);
+    current = await finalizeHeldDraft(record, current, deps);
     current = await recheckAfterFinalize(record, current, deps, reviewed);
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
     if (current.status === 'open' && approvedReleaseCents(record, reviewed) === 0) {
@@ -122,11 +122,13 @@ async function collectCardInvoice(
 }
 
 async function finalizeHeldDraft(
+  record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Invoice> {
   if (invoice.status !== 'draft') return invoice;
   await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
+  await assertOwnReleaseClaim(record, deps);
   return deps.stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
 }
 
@@ -333,6 +335,7 @@ async function sendEmailedInvoice(
   }
   if (current.status === 'draft') {
     await deps.stripe.invoices.update(current.id, { auto_advance: false });
+    await assertOwnReleaseClaim(record, deps);
     current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
   }
   current = await recheckAfterFinalize(record, current, deps, reviewed);
@@ -355,9 +358,8 @@ async function sendEmailedInvoice(
     if (record.stripeSubscriptionId) {
       await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
     }
-    const sendAt = deps.clock?.() ?? deps.now;
-    assertSendWindow(record, sendAt);
     await assertOwnReleaseClaim(record, deps);
+    assertSendWindow(record, deps.clock?.() ?? deps.now);
     current = await deps.stripe.invoices.sendInvoice(current.id, {
       idempotencyKey: operationId,
     });

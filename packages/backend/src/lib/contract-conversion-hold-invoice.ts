@@ -220,7 +220,11 @@ async function finishHold(
     if (!confirmed) {
       return await observeChangedHold({ record, read, stored, holdSnapshot, deps }, reportHeld);
     }
-    record.version += 1;
+    const kept = await conversionStore(deps.dynamo, deps.billingTableName).get(
+      record.orgId,
+      record.conversionId,
+    );
+    record.version = kept?.version ?? record.version;
     return await reportHeld(record, read, deps);
   } catch (error) {
     if (error instanceof ContractConversionRefused) {

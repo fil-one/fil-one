@@ -126,10 +126,16 @@ async function sameObservationRead(input: {
     input.record.orgId,
     input.record.conversionId,
   );
-  const existing = kept?.changedHoldObservation?.holdSnapshot.readAt;
+  const existing = kept?.changedHoldObservation?.holdSnapshot;
   const incoming = input.holdSnapshot.readAt ?? '';
-  // The same read may still refresh the pending review. An older read must not.
-  return typeof existing === 'string' && existing === incoming && existing !== '';
+  // The same read is the same time and the same digest. A different digest is
+  // a different observation even when the clock did not move.
+  return (
+    typeof existing?.readAt === 'string' &&
+    existing.readAt === incoming &&
+    existing.readAt !== '' &&
+    existing.snapshotDigest === input.holdSnapshot.snapshotDigest
+  );
 }
 
 function recordKey(orgId: string, conversionId: string) {
