@@ -56,6 +56,12 @@ updates:
           - 'oxlint'
           - 'oxlint-*'
           - '@oxlint/*'
+      # Storybook fails to start when the core and its addons are on
+      # different major versions.
+      storybook:
+        patterns:
+          - 'storybook'
+          - '@storybook/*'
 
   # ── GitHub Actions ──
   - package-ecosystem: github-actions
