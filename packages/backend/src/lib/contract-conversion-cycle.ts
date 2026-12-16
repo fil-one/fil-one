@@ -4,12 +4,15 @@
 // The same selection is used by apply and by the webhook: one subscription-cycle
 // draft, with the approved fee price or item, covering the approved period.
 // A $0 draft whose lines end at or before the anchor is left as it is.
-// Anything else is refused before a tag is written.
+// An unrelated draft does not block the one cycle draft. The hold runs, then
+// the worker alerts. A foreign draft is still refused before a tag is written.
 
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { assertApprovedPeriodClear } from './contract-conversion-invoice-preflight.ts';
 import {
+  holdReadBack,
   invoiceMatchesApproved,
   invoiceMismatch,
   loadInvoiceLines,
@@ -25,7 +28,7 @@ import { refuseConversion } from './contract-conversion-terms.ts';
 
 export type CyclePlan =
   | { action: 'wait' }
-  | { action: 'hold'; invoice: Stripe.Invoice }
+  | { action: 'hold'; invoice: Stripe.Invoice; otherInvoiceId?: string }
   | { action: 'foreign' }
   | { action: 'many' }
   | { action: 'finalized'; invoiceId: string }
@@ -49,9 +52,10 @@ export async function planCycleHold(
   record: ConversionRecord,
   subscriptionId: string,
   deps: ContractConversionDeps,
+  focus?: Stripe.Invoice,
 ): Promise<CyclePlan> {
   const notes = [];
-  for (const invoice of await invoicesOnSubscription(subscriptionId, deps)) {
+  for (const invoice of await listedInvoices(subscriptionId, deps, focus)) {
     if (invoiceSubscription(invoice) !== subscriptionId) continue;
     const lines = await loadInvoiceLines(invoice, deps);
     notes.push({ invoice, kind: classifyCycle(invoice, lines, record) });
@@ -59,11 +63,26 @@ export async function planCycleHold(
   return decideCyclePlan(notes);
 }
 
+async function listedInvoices(
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+  focus: Stripe.Invoice | undefined,
+): Promise<Stripe.Invoice[]> {
+  let invoices = await invoicesOnSubscription(subscriptionId, deps);
+  if (!focus || invoices.some((invoice) => invoice.id === focus.id)) return invoices;
+  invoices = await invoicesOnSubscription(subscriptionId, deps);
+  if (invoices.some((invoice) => invoice.id === focus.id)) return invoices;
+  return [focus, ...invoices];
+}
+
 async function holdPlannedCycle(
   record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  if (record.stripeSubscriptionId) {
+    await assertApprovedPeriodClear(record, record.stripeSubscriptionId, invoice.id, deps);
+  }
   const lines = await loadInvoiceLines(invoice, deps);
   const stored = storedCycle(invoice, record, lines);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claimFirstInvoice({
@@ -97,10 +116,12 @@ async function holdPlannedCycle(
   }
   const readLines = await loadInvoiceLines(read, deps);
   const confirmedInvoice = { ...storedCycle(read, record, readLines), waitingForRelease: true };
+  const holdSnapshot = holdReadBack(read, readLines);
   const confirmed = await conversionStore(deps.dynamo, deps.billingTableName).confirmHold({
     orgId: record.orgId,
     conversionId: record.conversionId,
     invoice: confirmedInvoice,
+    holdSnapshot,
     version: record.version,
   });
   if (!confirmed) refuseConversion('invoice_not_held', 'The cycle invoice hold was not stored.');
@@ -108,6 +129,7 @@ async function holdPlannedCycle(
   record.invoiceHeld = true;
   record.awaitingCycle = false;
   record.firstInvoice = confirmedInvoice;
+  record.holdSnapshot = holdSnapshot;
   await recordCycleMismatch(record, read, readLines, deps);
 }
 
@@ -132,16 +154,23 @@ function refusePlannedCycle(action: 'foreign' | 'many' | 'finalized' | 'other'):
 
 function decideCyclePlan(notes: { invoice: Stripe.Invoice; kind: CycleKind }[]): CyclePlan {
   if (notes.some((note) => note.kind === 'foreign')) return { action: 'foreign' };
-  const blocking = notes.find((note) => note.kind === 'other');
-  if (blocking) return { action: 'other', invoiceId: blocking.invoice.id };
   const candidates = notes.filter((note) => note.kind === 'candidate');
   const finalized = notes.filter((note) => note.kind === 'finalized');
+  const other = notes.find((note) => note.kind === 'other');
   if (candidates.length + finalized.length > 1) return { action: 'many' };
   const billed = finalized[0];
-  if (billed && candidates.length === 0)
+  if (billed && candidates.length === 0) {
     return { action: 'finalized', invoiceId: billed.invoice.id };
+  }
   const chosen = candidates[0];
-  if (chosen) return { action: 'hold', invoice: chosen.invoice };
+  if (chosen) {
+    return {
+      action: 'hold',
+      invoice: chosen.invoice,
+      ...(other ? { otherInvoiceId: other.invoice.id } : {}),
+    };
+  }
+  if (other) return { action: 'other', invoiceId: other.invoice.id };
   return { action: 'wait' };
 }
 
@@ -217,9 +246,32 @@ async function recordCycleMismatch(
     mismatch: state,
     version: record.version,
   });
-  if (!noted) return;
+  if (!noted) {
+    const fresh = await store.get(record.orgId, record.conversionId);
+    if (!sameStoredMismatch(fresh?.invoiceMismatch, state)) {
+      refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
+    }
+    if (fresh) {
+      record.version = fresh.version;
+      record.invoiceMismatch = fresh.invoiceMismatch;
+    }
+    return;
+  }
   record.invoiceMismatch = state;
   record.version += 1;
+}
+
+function sameStoredMismatch(
+  stored: ConversionRecord['invoiceMismatch'],
+  requested: NonNullable<ConversionRecord['invoiceMismatch']>,
+): boolean {
+  if (!stored) return false;
+  return (
+    stored.invoiceId === requested.invoiceId &&
+    stored.amountCents === requested.amountCents &&
+    stored.review === requested.review &&
+    stored.reason === requested.reason
+  );
 }
 
 async function invoicesOnSubscription(

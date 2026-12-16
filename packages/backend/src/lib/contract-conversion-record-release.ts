@@ -119,6 +119,7 @@ export async function noteStoredInvoiceMismatch(
   } catch (error) {
     if (!isConditional(error)) throw error;
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    if (rejecting) return false;
     return sameMismatch(current?.invoiceMismatch, input.mismatch);
   }
 }
@@ -212,17 +213,23 @@ export async function claimStoredFirstInvoice(
 export async function confirmStoredHold(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; invoice: StoredInvoice; version: number },
+  input: {
+    orgId: string;
+    conversionId: string;
+    invoice: StoredInvoice;
+    holdSnapshot?: ConversionRecord['holdSnapshot'];
+    version: number;
+  },
 ): Promise<boolean> {
   const invoice = { ...input.invoice, waitingForRelease: true };
+  const snapshotSet = input.holdSnapshot ? ', holdSnapshot = :snapshot' : '';
   try {
     await client.send(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression: 'version = :seen AND firstInvoice.id = :id',
-        UpdateExpression:
-          'SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting, version = :next',
+        UpdateExpression: `SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting${snapshotSet}, version = :next`,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':id': invoice.id,
@@ -230,6 +237,7 @@ export async function confirmStoredHold(
           ':held': true,
           ':waiting': false,
           ':next': input.version + 1,
+          ...(input.holdSnapshot ? { ':snapshot': input.holdSnapshot } : {}),
         }),
       }),
     );
@@ -268,6 +276,8 @@ export async function beginStoredRelease(
   const reviewCondition = input.reviewed
     ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount AND invoiceMismatch.currency = :reviewedCurrency AND invoiceMismatch.lineFingerprint = :reviewedFingerprint AND invoiceMismatch.snapshotDigest = :reviewedDigest'
     : '';
+  const notRejected =
+    ' AND (attribute_not_exists(invoiceMismatch) OR invoiceMismatch.#review <> :rejectedReview)';
   try {
     await client.send(
       new UpdateItemCommand({
@@ -276,12 +286,13 @@ export async function beginStoredRelease(
         ConditionExpression:
           'version = :seen AND #state = :succeeded AND attribute_not_exists(releasedAt) AND ' +
           '(attribute_not_exists(releasingUntil) OR releasingUntil < :now)' +
+          notRejected +
           reviewCondition,
         UpdateExpression:
           'SET releasingBy = :actor, releasingUntil = :until, releaseOperationId = :op, version = :next',
         ExpressionAttributeNames: {
           '#state': 'state',
-          ...(input.reviewed ? { '#review': 'review' } : {}),
+          '#review': 'review',
         },
         ExpressionAttributeValues: marshall({
           ':seen': current.version,
@@ -291,6 +302,7 @@ export async function beginStoredRelease(
           ':until': until,
           ':op': operationId,
           ':next': current.version + 1,
+          ':rejectedReview': 'rejected',
           ...(input.reviewed
             ? {
                 ':pendingReview': 'pending',
@@ -428,6 +440,7 @@ function releaseOperation(record: ConversionRecord): string {
 }
 
 function releaseReady(record: ConversionRecord): boolean {
+  if (record.invoiceMismatch?.review === 'rejected') return false;
   return record.state === 'succeeded' && record.firstInvoice?.waitingForRelease === true;
 }
 

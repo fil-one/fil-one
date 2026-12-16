@@ -9,6 +9,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import type { ConversionRecord, InvoiceMismatchState } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -37,8 +38,12 @@ export async function loadInvoiceLines(
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<Stripe.InvoiceLineItem[]> {
+  if (invoice.lines && !Array.isArray(invoice.lines.data)) refuseLines();
+  if (invoice.lines && 'has_more' in invoice.lines && typeof invoice.lines.has_more !== 'boolean') {
+    refuseLines();
+  }
   const lines = [...(invoice.lines?.data ?? [])];
-  if (!invoice.lines?.has_more) return lines;
+  if (invoice.lines?.has_more !== true) return lines;
   const seen = new Set<string>();
   let startingAfter = requiredLineCursor(lines.at(-1));
   seen.add(startingAfter);
@@ -49,6 +54,7 @@ export async function loadInvoiceLines(
       starting_after: startingAfter,
     });
     if (!page || !Array.isArray(page.data) || page.data.length === 0) refuseLines();
+    if (typeof page.has_more !== 'boolean') refuseLines();
     lines.push(...page.data);
     more = page.has_more;
     const next = requiredLineCursor(page.data.at(-1));
@@ -131,6 +137,29 @@ function extraLineMismatch(
     return 'unexplained';
   }
   return undefined;
+}
+
+export function holdReadBack(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+): HoldReadBack {
+  return {
+    invoiceId: invoice.id,
+    status: invoice.status ?? null,
+    autoAdvance: invoice.auto_advance === true,
+    amountCents: String(invoice.amount_due ?? 0),
+    currency: invoice.currency ?? '',
+    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
+    snapshotDigest: invoiceSnapshotDigest(invoice, lines),
+    lines: lines.map((line) => ({
+      description: line.description ?? '',
+      amountCents: String(line.amount ?? 0),
+      priceId: linePriceId(line) ?? null,
+      itemId: lineItemId(line) ?? null,
+      periodStart: line.period?.start ?? null,
+      periodEnd: line.period?.end ?? null,
+    })),
+  };
 }
 
 export function invoiceSnapshotDigest(

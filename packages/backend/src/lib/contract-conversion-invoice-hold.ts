@@ -49,9 +49,9 @@ export function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefin
 /**
  * Why a hold invoke did not hold the invoice.
  *
- * A Lambda error or `{ ok: false }` fails the webhook event so SQS retries
- * it. An empty or incomplete body is reported as an alert instead, because a
- * retry cannot tell whether the hold already happened.
+ * A Lambda error, a timeout, or `{ ok: false }` fails the webhook event so SQS
+ * retries it. An incomplete body with no error is reported as an alert instead,
+ * because a retry cannot tell whether the hold already happened.
  */
 export function holdInvokeFailure(
   functionError: string | undefined,
@@ -118,6 +118,21 @@ function completeHold(payload: Uint8Array | undefined, requestedInvoiceId: strin
   );
 }
 
+function isTimeoutPayload(payload: Uint8Array | undefined): boolean {
+  if (!payload || payload.length === 0) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return false;
+  }
+  if (typeof body !== 'object' || body === null) return false;
+  const type = 'errorType' in body && typeof body.errorType === 'string' ? body.errorType : '';
+  const message =
+    'errorMessage' in body && typeof body.errorMessage === 'string' ? body.errorMessage : '';
+  return type.includes('Timedout') || type.includes('Timeout') || /timed out/iu.test(message);
+}
+
 function idOf(value: unknown): string | undefined {
   if (typeof value === 'string' && value) return value;
   if (typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string')
@@ -148,9 +163,7 @@ export async function holdCreatedInvoice(
       reason: held.alert,
     });
   } catch (error) {
-    if (error instanceof Error && error.message.includes('first_invoice_not_held')) {
-      await alertFailedHold(invoice, deps);
-    }
+    await alertFailedHold(invoice, deps);
     throw error;
   }
 }
@@ -194,12 +207,14 @@ export function conversionHoldInvoker(functionName: string | undefined): {
           Payload: Buffer.from(JSON.stringify({ action: 'hold_invoice', ...payload })),
         }),
       );
-      const complete = completeHold(response.Payload, payload.invoiceId);
       if (response.FunctionError) {
-        if (!complete) return { alert: 'hold_incomplete' };
         throw new Error(`hold_invoice failed: ${response.FunctionError}`);
       }
-      const failure = holdInvokeFailure(response.FunctionError, response.Payload);
+      if (isTimeoutPayload(response.Payload)) {
+        throw new Error('hold_invoice failed: timeout');
+      }
+      const complete = completeHold(response.Payload, payload.invoiceId);
+      const failure = holdInvokeFailure(undefined, response.Payload);
       if (failure) throw new Error(`hold_invoice failed: ${failure}`);
       if (!complete) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);

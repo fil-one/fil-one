@@ -1,7 +1,8 @@
-// The emailed-invoice send is stored before Stripe is asked to send it.
+// The emailed-invoice send is prepared, then uncertain, then confirmed.
 //
-// A retry uses the same operation id and does not send again once sentAt
-// is already on the record.
+// Uncertain is stored immediately before Stripe is asked. Inside 24 hours a
+// retry uses the same idempotency key. Outside that window the send has to
+// be reconciled before another request is made. Confirmed means sentAt is stored.
 
 import { UpdateItemCommand, GetItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -13,6 +14,19 @@ import {
   type StoredInvoice,
 } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
+
+const SEND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export function assertSendWindow(record: ConversionRecord, now: Date): void {
+  if (record.emailSendState !== 'uncertain') return;
+  const preparedAt = Date.parse(record.emailSendPreparedAt ?? '');
+  if (!Number.isFinite(preparedAt) || now.getTime() - preparedAt > SEND_WINDOW_MS) {
+    refuseConversion(
+      'invoice_send_unreconciled',
+      'The invoice send has to be reconciled before it can be sent again.',
+    );
+  }
+}
 
 export async function ensureSendOperation(
   record: ConversionRecord,
@@ -26,6 +40,8 @@ export async function ensureSendOperation(
       conversionId: record.conversionId,
       version: record.version,
       operationId,
+      state: 'prepared',
+      preparedAt: deps.now.toISOString(),
     });
     if (saved === 'conflict') {
       refuseConversion('invoice_not_held', 'The invoice send could not be stored.');
@@ -33,6 +49,28 @@ export async function ensureSendOperation(
   }
   await copySendProgress(record, deps);
   return record.emailSendOperationId ?? operationId;
+}
+
+export async function markSendUncertain(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.emailSendState === 'uncertain' || record.emailSendState === 'confirmed') return;
+  const operationId = record.emailSendOperationId;
+  if (!operationId) {
+    refuseConversion('invoice_not_held', 'The invoice send could not be stored.');
+  }
+  const saved = await rememberEmailSend(deps.dynamo, deps.billingTableName, {
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    version: record.version,
+    operationId,
+    state: 'uncertain',
+  });
+  if (saved === 'conflict') {
+    refuseConversion('invoice_not_held', 'The invoice send could not be stored.');
+  }
+  await copySendProgress(record, deps);
 }
 
 export async function markInvoiceSent(
@@ -52,6 +90,7 @@ export async function markInvoiceSent(
     conversionId: record.conversionId,
     version: record.version,
     operationId,
+    state: 'confirmed',
     invoice,
   });
   if (saved === 'conflict') {
@@ -68,6 +107,8 @@ async function rememberEmailSend(
     conversionId: string;
     version: number;
     operationId: string;
+    state: 'prepared' | 'uncertain' | 'confirmed';
+    preparedAt?: string;
     invoice?: StoredInvoice;
   },
 ): Promise<'stored' | 'sent' | 'conflict'> {
@@ -75,12 +116,24 @@ async function rememberEmailSend(
     ':seen': input.version,
     ':next': input.version + 1,
     ':op': input.operationId,
+    ':state': input.state,
   };
-  let expression = 'SET emailSendOperationId = :op, #version = :next';
+  let expression = 'SET emailSendOperationId = :op, emailSendState = :state, #version = :next';
   let condition =
     '#version = :seen AND (attribute_not_exists(emailSendOperationId) OR emailSendOperationId = :op)';
+  if (input.state === 'prepared' && input.preparedAt) {
+    expression += ', emailSendPreparedAt = :at';
+    values[':at'] = input.preparedAt;
+    condition += ' AND (attribute_not_exists(emailSendState) OR emailSendState = :prepared)';
+    values[':prepared'] = 'prepared';
+  }
+  if (input.state === 'uncertain') {
+    condition += ' AND emailSendState = :prepared';
+    values[':prepared'] = 'prepared';
+  }
   if (input.invoice) {
-    expression = 'SET emailSendOperationId = :op, firstInvoice = :invoice, #version = :next';
+    expression =
+      'SET emailSendOperationId = :op, emailSendState = :state, firstInvoice = :invoice, #version = :next';
     values[':invoice'] = input.invoice;
     condition += ' AND firstInvoice.id = :id';
     values[':id'] = input.invoice.id;
@@ -150,5 +203,7 @@ async function copySendProgress(
   if (!fresh) return;
   record.version = fresh.version;
   if (fresh.emailSendOperationId) record.emailSendOperationId = fresh.emailSendOperationId;
+  record.emailSendState = fresh.emailSendState;
+  record.emailSendPreparedAt = fresh.emailSendPreparedAt;
   if (fresh.firstInvoice) record.firstInvoice = fresh.firstInvoice;
 }

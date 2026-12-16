@@ -18,13 +18,15 @@ export function adoptShapeMismatch(input: {
   material: PreviewMaterial;
   meterId: string;
   now: Date;
+  /** After customer_updates, tax is off. Before that step, either value is the lost checkpoint. */
+  automaticTax?: boolean | 'either';
 }): string | undefined {
   const { subscription, material, now } = input;
   const pinned = pinnedPayment(subscription);
   if (pinned) return pinned;
   const basic = adoptionMismatch(subscription, material.terms, material.charges.cancelAt, now);
   if (basic) return basic;
-  const approved = approvedTargetMismatch(subscription, material);
+  const approved = approvedTargetMismatch(subscription, material, input.automaticTax);
   if (approved) return approved;
   if (customerIdOf(subscription.customer) !== material.snapshot.storedStripeCustomerId) {
     return 'customer';
@@ -140,10 +142,14 @@ export function adoptionMismatch(
 function approvedTargetMismatch(
   subscription: Stripe.Subscription,
   material: PreviewMaterial,
+  automaticTax: boolean | 'either' | undefined,
 ): string | undefined {
   const target = material.tax?.target;
   if (!target) return undefined;
-  if ((subscription.automatic_tax?.enabled === true) !== target.automaticTaxEnabled) return 'tax';
+  if (automaticTax !== 'either') {
+    const expected = automaticTax ?? target.automaticTaxEnabled;
+    if ((subscription.automatic_tax?.enabled === true) !== expected) return 'tax';
+  }
   if (target.status !== null && subscription.status !== target.status) return 'status';
   return undefined;
 }

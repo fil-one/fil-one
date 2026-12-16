@@ -81,6 +81,17 @@ describe('contract anchor', () => {
     });
   });
 
+  it('counts one millisecond after 08:00 Phoenix as after the anchor', () => {
+    expect(contractAnchor(new Date('2026-12-01T15:00:00.000Z'))).toMatchObject({
+      anchorAt: '2026-12-01T15:00:00.000Z',
+      stubDays: 0,
+    });
+    expect(contractAnchor(new Date('2026-12-01T15:00:00.001Z'))).toMatchObject({
+      anchorAt: '2027-01-01T15:00:00.000Z',
+      stubDays: 31,
+    });
+  });
+
   it('uses a full-month stub one second after 08:00 Phoenix on the 1st', () => {
     expect(contractAnchor(new Date('2026-12-01T15:00:01.000Z'))).toMatchObject({
       anchorAt: '2027-01-01T15:00:00.000Z',

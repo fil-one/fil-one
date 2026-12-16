@@ -62,6 +62,95 @@ export async function repairReleaseAudit(
   });
 }
 
+export async function rejectStoredMismatch(
+  record: ConversionRecord,
+  input: { actor: { id: string }; invoiceId?: string; reviewedAmountCents?: string },
+  deps: ContractConversionDeps,
+): Promise<{
+  ok: true;
+  action: 'reject';
+  invoiceId: string;
+  actorId?: string;
+  at?: string;
+  operationId?: string;
+}> {
+  const mismatch = record.invoiceMismatch;
+  if (!mismatch) {
+    refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
+  }
+  if (
+    input.invoiceId !== mismatch.invoiceId ||
+    input.reviewedAmountCents !== mismatch.amountCents
+  ) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
+  const live = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
+  if (live.id !== input.invoiceId || String(live.amount_due ?? '') !== input.reviewedAmountCents) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
+  const actorId = input.actor.id;
+  const at = deps.now.toISOString();
+  const rejected = { ...mismatch, review: 'rejected' as const };
+  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    mismatch: rejected,
+    version: record.version,
+    now: at,
+    actorId,
+  });
+  if (!noted) return lostReject(record, deps);
+  record.rejectedBy = actorId;
+  record.rejectedAt = at;
+  record.rejectOperationId = `reject-${mismatch.invoiceId}`;
+  record.invoiceMismatch = rejected;
+  record.version += 1;
+  await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
+  return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
+}
+
+async function lostReject(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<{
+  ok: true;
+  action: 'reject';
+  invoiceId: string;
+  actorId: string;
+  at: string;
+  operationId: string;
+}> {
+  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  const mismatch = fresh?.invoiceMismatch;
+  if (
+    fresh &&
+    mismatch?.review === 'rejected' &&
+    fresh.rejectedBy &&
+    fresh.rejectedAt &&
+    fresh.rejectOperationId
+  ) {
+    await writeRejectedAudit(fresh, fresh.rejectedBy, mismatch.invoiceId, deps);
+    return {
+      ok: true,
+      action: 'reject',
+      invoiceId: mismatch.invoiceId,
+      actorId: fresh.rejectedBy,
+      at: fresh.rejectedAt,
+      operationId: fresh.rejectOperationId,
+    };
+  }
+  refuseConversion('release_not_ready', 'The invoice review changed before it could be rejected.');
+}
+
 async function writeAudit(
   record: ConversionRecord,
   deps: ContractConversionDeps,

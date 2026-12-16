@@ -53,6 +53,21 @@ export async function resolveContractConversion(
   }
   let record = await requireRecord(input.orgId, input.backendConversionId, deps);
   record = await failIfClaimExpired(record, deps);
+  const wanted = input.disposition === 'abandon' ? 'abandoned' : 'superseded';
+  if (record.state === 'abandoned' || record.state === 'superseded') {
+    if (record.state !== wanted) {
+      refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
+    }
+    const live = await assertLiveState(record, input, deps);
+    return {
+      ok: true,
+      action: 'resolve',
+      state: record.state,
+      attempt: record.attempt,
+      stripeSubscriptionId: record.stripeSubscriptionId ?? live.subscription?.id ?? null,
+      residual: live.residual,
+    };
+  }
   if (record.state !== 'failed') {
     refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
   }

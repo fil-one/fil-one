@@ -65,7 +65,7 @@ export interface ContractCharges {
 export function contractAnchor(now: Date): ContractAnchor {
   const parts = phoenixParts(now);
   const monthDays = daysInMonth(parts.year, parts.month);
-  if (onAnchorBoundary(parts)) {
+  if (onAnchorBoundary(now, parts)) {
     return {
       anchorAt: phoenixInstant(parts.year, parts.month, 1, ANCHOR_HOUR_PHOENIX),
       signingDate: formatDay(parts),
@@ -538,11 +538,15 @@ function phoenixParts(now: Date): PhoenixParts {
   };
 }
 
-/** The 1st at 08:00:00 Phoenix, and any earlier time that same morning. */
-function onAnchorBoundary(parts: PhoenixParts): boolean {
+/**
+ * The 1st at the exact 08:00:00.000 Phoenix instant, and any earlier time that
+ * morning. A millisecond later is after the anchor. The stored instant is that
+ * boundary, not the clock's own timestamp.
+ */
+function onAnchorBoundary(now: Date, parts: PhoenixParts): boolean {
   if (parts.day !== 1) return false;
-  if (parts.hour < ANCHOR_HOUR_PHOENIX) return true;
-  return parts.hour === ANCHOR_HOUR_PHOENIX && parts.minute === 0 && parts.second === 0;
+  const boundary = Date.parse(phoenixInstant(parts.year, parts.month, 1, ANCHOR_HOUR_PHOENIX));
+  return now.getTime() <= boundary;
 }
 
 function daysInMonth(year: number, month: number): number {

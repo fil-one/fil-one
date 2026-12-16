@@ -31,7 +31,12 @@ export async function assertUsableDefaultCard(
   }
   const saved = record.cardPaymentMethodId;
   const live = defaultPaymentMethodId(customer);
-  refuseAddedDefault(record.material.snapshot.defaultPaymentMethodId, live);
+  refuseAddedDefault(
+    record.material.snapshot.defaultPaymentMethodId,
+    live,
+    saved,
+    cardDefaultProven(record, live),
+  );
   if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
   const methodId = saved ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
@@ -61,13 +66,27 @@ export async function assertUsableDefaultCard(
   }
 }
 
-function refuseAddedDefault(approved: string | null, live: string | null): void {
-  if (approved === null && live) {
-    refuseConversion(
-      'card_changed',
-      'A default card was added after a preview that had none. The preview must be approved again.',
-    );
-  }
+function cardDefaultProven(record: ConversionRecord, live: string | null): boolean {
+  const saved = record.cardPaymentMethodId;
+  if (!saved || !live || live !== saved) return false;
+  return (
+    record.completedSteps.includes('set_customer_card') ||
+    record.completedSteps.includes('close_out_old')
+  );
+}
+
+function refuseAddedDefault(
+  approved: string | null,
+  live: string | null,
+  saved: string | undefined,
+  proven: boolean,
+): void {
+  if (approved !== null || !live) return;
+  if (proven && saved && live === saved) return;
+  refuseConversion(
+    'card_changed',
+    'A default card was added after a preview that had none. The preview must be approved again.',
+  );
 }
 
 function savedDefaultChanged(

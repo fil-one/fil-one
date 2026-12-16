@@ -86,6 +86,8 @@ function createdLiveProblem(
   subscription: Stripe.Subscription,
   record: ConversionRecord,
 ): string | undefined {
+  if (subscription.cancel_at_period_end) return 'cancel_at_period_end';
+  if (subscription.status !== 'active') return 'status';
   if (subscription.billing_mode?.type !== 'flexible') return 'billing_mode';
   if (subscription.default_source) return 'default_source';
   if (subscription.pause_collection) return 'pause';

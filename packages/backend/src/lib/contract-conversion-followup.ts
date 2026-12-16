@@ -10,9 +10,9 @@ import type { ContractActorInput, ContractConversionDeps } from './contract-conv
 import { holdContractInvoice } from './contract-conversion-hold-invoice.ts';
 import {
   isClearFailure,
+  rejectStoredMismatch,
   repairRejected,
   repairReleaseAudit,
-  writeRejectedAudit,
 } from './contract-conversion-release-repair.ts';
 import { invoiceMatchesApproved, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import { collectInvoiceForRelease, type ReviewedInvoice } from './contract-conversion-release.ts';
@@ -167,7 +167,7 @@ async function pendingReview(
   mismatch: { invoiceId: string; amountCents: string },
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
-  if (input.review === 'reject') return rejectMismatch(record, input, deps);
+  if (input.review === 'reject') return rejectStoredMismatch(record, input, deps);
   if (input.review !== 'release') {
     if (await pendingResolved(record, deps)) return undefined;
     refuseConversion(
@@ -192,42 +192,6 @@ function assertReviewedInvoice(
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
-}
-
-async function rejectMismatch(
-  record: ConversionRecord,
-  input: { actor: { id: string }; invoiceId?: string; reviewedAmountCents?: string },
-  deps: ContractConversionDeps,
-): Promise<{ ok: true; action: 'reject'; invoiceId: string }> {
-  const mismatch = record.invoiceMismatch;
-  if (!mismatch) {
-    refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
-  }
-  assertReviewedInvoice(input, mismatch);
-  const actorId = input.actor.id;
-  const at = deps.now.toISOString();
-  const rejected = { ...mismatch, review: 'rejected' as const };
-  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    mismatch: rejected,
-    version: record.version,
-    now: at,
-    actorId,
-  });
-  if (!noted) {
-    refuseConversion(
-      'release_not_ready',
-      'The invoice review changed before it could be rejected.',
-    );
-  }
-  record.rejectedBy = actorId;
-  record.rejectedAt = at;
-  record.rejectOperationId = `reject-${mismatch.invoiceId}`;
-  record.invoiceMismatch = rejected;
-  record.version += 1;
-  await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
-  return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
 }
 
 function assertReleaseAllowed(deps: ContractConversionDeps): void {

@@ -17,7 +17,12 @@ import {
   loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
-import { ensureSendOperation, markInvoiceSent } from './contract-conversion-release-send.ts';
+import {
+  assertSendWindow,
+  ensureSendOperation,
+  markInvoiceSent,
+  markSendUncertain,
+} from './contract-conversion-release-send.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export interface ReviewedInvoice {
@@ -146,7 +151,11 @@ async function reconcilePaidInvoice(
   );
   const entries = invoicePayments(expanded);
   const paidEntries = entries.filter((entry) => entry.status === 'paid');
-  if (paidEntries.length !== 1) {
+  const expected = Number(
+    reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents,
+  );
+  const [paidEntry] = paidEntries;
+  if (paidEntries.length !== 1 || paidEntry?.amount_paid !== expected) {
     refuseConversion(
       'invoice_amount_mismatch',
       'The invoice was not paid by one succeeded payment for the approved amount.',
@@ -163,9 +172,6 @@ async function reconcilePaidInvoice(
       'The invoice was paid with a different card than the one this conversion approved.',
     );
   }
-  const expected = Number(
-    reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents,
-  );
   if (only.amount !== expected) {
     refuseConversion(
       'invoice_amount_mismatch',
@@ -257,6 +263,7 @@ function paidCharge(
 function invoicePayments(invoice: Stripe.Invoice): {
   id?: string;
   status?: string;
+  amount_paid?: number;
   payment?: { payment_intent?: unknown; charge?: unknown };
 }[] {
   const paid = invoice as Stripe.Invoice & {
@@ -302,7 +309,11 @@ async function sendEmailedInvoice(
   }
   current = await recheckAfterFinalize(record, current, deps, reviewed);
   const operationId = await ensureSendOperation(record, current.id, deps);
-  if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
+  if (record.emailSendState === 'confirmed' || record.firstInvoice?.sentAt) {
+    return { ok: true, id: current.id, status: current.status };
+  }
+  assertSendWindow(record, deps.now);
+  await markSendUncertain(record, deps);
   try {
     await assertOwnReleaseClaim(record, deps);
     current = await deps.stripe.invoices.sendInvoice(current.id, {

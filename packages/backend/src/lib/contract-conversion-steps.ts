@@ -29,6 +29,7 @@ import {
   manualRowAlreadyWritten,
 } from './contract-conversion-recover.ts';
 import { holdFirstInvoice } from './contract-conversion-invoice-draft.ts';
+import { assertInvoicesSafe } from './contract-conversion-invoice-preflight.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
@@ -259,6 +260,7 @@ async function listSubscriptionItems(
 }
 
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
+  await assertInvoicesSafe(record, deps);
   if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
   await assertApprovedShape(record, deps);
   const subscriptionId = requiredSubscription(record);
@@ -310,6 +312,7 @@ async function commitRow(record: ConversionRecord, deps: ContractConversionDeps)
 async function assertApprovedShape(
   record: ConversionRecord,
   deps: ContractConversionDeps,
+  automaticTax?: boolean | 'either',
 ): Promise<void> {
   if (record.material.mode !== 'adopt') return;
   const subscriptionId = record.material.terms.stripeSubscriptionId;
@@ -325,6 +328,7 @@ async function assertApprovedShape(
     material: record.material,
     meterId,
     now: deps.now,
+    ...(automaticTax !== undefined ? { automaticTax } : {}),
   });
   if (mismatch) {
     refuseConversion(
@@ -394,13 +398,20 @@ async function recheckLiveSubscription(
     await assertCreatedSubscription(record, deps);
     return;
   }
-  await assertApprovedShape(record, deps);
+  await assertApprovedShape(record, deps, liveAutomaticTax(record));
+}
+
+function liveAutomaticTax(record: ConversionRecord): boolean | 'either' | undefined {
+  if (!record.material.customerChanges.automaticTax) return undefined;
+  if (record.completedSteps.includes('customer_updates')) return false;
+  return 'either';
 }
 
 async function closeOutAfterRecheck(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  await assertInvoicesSafe(record, deps);
   await recheckLiveSubscription(record, deps);
   await closeOutOld(record, deps);
 }
@@ -409,6 +420,7 @@ async function tagSubscription(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  await assertInvoicesSafe(record, deps);
   await recheckLiveSubscription(record, deps);
   await deps.stripe.subscriptions.update(requiredSubscription(record), {
     metadata: {
@@ -421,6 +433,7 @@ async function tagSubscription(
 }
 
 async function tagCustomer(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
+  await recheckLiveSubscription(record, deps);
   await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
     metadata: { billing_mode: 'contract' },
   });
@@ -449,6 +462,7 @@ async function setCustomerCard(
   deps: ContractConversionDeps,
 ): Promise<void> {
   if (record.material.terms.collectionMethod !== 'charge_automatically') return;
+  await recheckLiveSubscription(record, deps);
   await assertUsableDefaultCard(record, deps);
   const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) return;

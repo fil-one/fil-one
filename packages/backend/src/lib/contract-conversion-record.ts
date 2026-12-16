@@ -26,6 +26,7 @@ import {
 import { claimRecord } from './contract-conversion-record-claim.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
+import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import type { PreviewMaterial } from './contract-conversion-material.ts';
 import { writeAudit, type ConversionAudit } from './contract-conversion-record-audit.ts';
 
@@ -39,6 +40,8 @@ export type ConversionState =
   | 'closed'
   | 'abandoned'
   | 'superseded';
+
+export type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 
 export interface StoredInvoice {
   id: string;
@@ -117,6 +120,12 @@ export interface ConversionRecord {
   terminalOperationId?: string;
   /** Stored before an emailed invoice is sent, so a retry uses the same Stripe key. */
   emailSendOperationId?: string;
+  /** prepared, then uncertain while Stripe is asked, then confirmed once sentAt is stored. */
+  emailSendState?: 'prepared' | 'uncertain' | 'confirmed';
+  /** When the send was prepared. An uncertain send outside 24 hours has to be reconciled. */
+  emailSendPreparedAt?: string;
+  /** The invoice read back after the hold, including paged lines. */
+  holdSnapshot?: HoldReadBack;
   rejectedBy?: string;
   rejectedAt?: string;
   rejectOperationId?: string;
@@ -206,6 +215,7 @@ export interface ConversionStore {
     orgId: string;
     conversionId: string;
     invoice: StoredInvoice;
+    holdSnapshot?: HoldReadBack;
     version: number;
   }): Promise<boolean>;
   /** One release at a time. `already` keeps the original actor. */

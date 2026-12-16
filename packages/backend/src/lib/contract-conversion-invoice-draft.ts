@@ -9,8 +9,11 @@ import type Stripe from 'stripe';
 
 import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { linesCoverPeriod } from './contract-conversion-invoice-guard.ts';
+import {
+  assertApprovedPeriodClear,
+  assertInvoicesSafe,
+} from './contract-conversion-invoice-preflight.ts';
 import {
   invoiceMatchesApproved,
   invoiceMismatch,
@@ -31,18 +34,22 @@ export async function holdFirstInvoice(
   deps: ContractConversionDeps,
 ): Promise<void> {
   const subscriptionId = requiredSubscription(record);
+  await assertInvoicesSafe(record, deps);
   if (record.material.charges.firstInvoiceKind === 'full_period') {
+    await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
     await acceptOwnedCycleInvoice(record, subscriptionId, deps);
     return;
   }
   const storedId = storedInvoiceId(record);
   if (storedId) {
+    await assertApprovedPeriodClear(record, subscriptionId, storedId, deps);
     record.firstInvoice = await finishStoredDraft(storedId, record, deps);
     return;
   }
   const tagged = await draftsFor(subscriptionId, record, deps, 'tagged');
   const existing = tagged[0];
   if (existing) {
+    await assertApprovedPeriodClear(record, subscriptionId, existing.id, deps);
     record.draftInvoiceId = existing.id;
     record.firstInvoice = await finishDraft(existing, record, deps);
     return;
@@ -51,6 +58,7 @@ export async function holdFirstInvoice(
     await holdAdoptedDraft(subscriptionId, record, deps);
     return;
   }
+  await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
   await createHeldInvoice(record, subscriptionId, deps);
 }
 
@@ -61,9 +69,6 @@ async function holdAdoptedDraft(
 ): Promise<void> {
   const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
   if (unmarked.length > 1) {
-    for (const draft of unmarked) {
-      await deps.stripe.invoices.update(draft.id, { auto_advance: false });
-    }
     refuseConversion(
       'adopted_invoice_ambiguous',
       'The adopted subscription has more than one unmarked draft.',
@@ -71,9 +76,11 @@ async function holdAdoptedDraft(
   }
   const draft = unmarked[0];
   if (!draft) {
+    await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
     await createHeldInvoice(record, subscriptionId, deps);
     return;
   }
+  await assertApprovedPeriodClear(record, subscriptionId, draft.id, deps);
   await checkpointDraft(record, draft.id, deps);
   const held = await holdDraftInvoice(draft, record, deps);
   record.firstInvoice = await finishDraft(held, record, deps);
@@ -86,19 +93,6 @@ export async function unmarkedDraftCount(
   deps: ContractConversionDeps,
 ): Promise<number> {
   const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
-  return unmarked.length;
-}
-
-/** Stops every unmarked draft from finalizing. Does not tag one as the first invoice. */
-export async function holdUnmarkedDrafts(
-  subscriptionId: string,
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<number> {
-  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
-  for (const draft of unmarked) {
-    await deps.stripe.invoices.update(draft.id, { auto_advance: false });
-  }
   return unmarked.length;
 }
 
@@ -191,7 +185,23 @@ async function rememberMismatch(
     mismatch: state,
     version: record.version,
   });
-  if (!noted) return;
+  if (!noted) {
+    const fresh = await store.get(record.orgId, record.conversionId);
+    const stored = fresh?.invoiceMismatch;
+    const same =
+      stored?.invoiceId === state.invoiceId &&
+      stored.amountCents === state.amountCents &&
+      stored.review === state.review &&
+      stored.reason === state.reason;
+    if (!same) {
+      refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
+    }
+    if (fresh) {
+      record.version = fresh.version;
+      record.invoiceMismatch = fresh.invoiceMismatch;
+    }
+    return;
+  }
   record.invoiceMismatch = state;
   record.version += 1;
 }
@@ -206,7 +216,7 @@ async function createHeldInvoice(
     await acceptOwnedCycleInvoice(record, subscriptionId, deps);
     return;
   }
-  await assertPeriodNotInvoiced(record, subscriptionId, deps);
+  await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
   const terms = record.material.terms;
   const created = await deps.stripe.invoices.create(
     {
@@ -319,7 +329,10 @@ async function rememberFeeItem(
     itemId,
     version: record.version,
   });
-  if (saved) record.version += 1;
+  if (!saved) {
+    refuseConversion('invoice_not_held', 'The fee invoice item could not be stored.');
+  }
+  record.version += 1;
 }
 
 function createdItemId(created: unknown): string {
@@ -461,35 +474,6 @@ async function invoicesOnSubscription(
     }
   }
   return invoices;
-}
-
-async function assertPeriodNotInvoiced(
-  record: ConversionRecord,
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const start = unix(record.material.charges.firstInvoice.periodStart);
-  const end = unix(record.material.charges.firstInvoice.periodEnd);
-  for (const status of ['open', 'paid'] as const) {
-    const listed = await collectStripePages((startingAfter) =>
-      deps.stripe.invoices.list({
-        subscription: subscriptionId,
-        status,
-        limit: 100,
-        ...(startingAfter ? { starting_after: startingAfter } : {}),
-      }),
-    );
-    for (const invoice of listed) {
-      const full = await deps.stripe.invoices.retrieve(invoice.id);
-      if (invoiceSubscriptionId(full) !== subscriptionId) continue;
-      if (await linesCoverPeriod(full, { start, end, emptyCovers: true }, deps)) {
-        refuseConversion(
-          'stripe_already_invoiced',
-          'Stripe already has an open or paid invoice for this period.',
-        );
-      }
-    }
-  }
 }
 
 function unix(iso: string): number {
