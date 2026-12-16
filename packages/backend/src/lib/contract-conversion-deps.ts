@@ -89,6 +89,15 @@ export interface ConversionStripe extends ContractStripeReader {
       starting_after?: string;
     }): Promise<{ data: ReusablePrice[]; has_more: boolean }>;
   };
+  charges: {
+    retrieve(id: string): Promise<{
+      id: string;
+      status?: string;
+      amount?: number;
+      amount_captured?: number;
+      payment_method?: string | { id?: string } | null;
+    }>;
+  };
   paymentIntents: {
     retrieve(id: string): Promise<{
       id: string;

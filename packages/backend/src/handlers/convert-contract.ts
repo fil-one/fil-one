@@ -3,8 +3,9 @@
 // once its role is allowed to. Apply, release, and holding an invoice are
 // switched off unless CONTRACT_CONVERSION_APPLY_ENABLED is exactly "true".
 //
-// Returns `{ ok: true, ... }` or `{ ok: false, code, message }`. A failed
-// apply also returns the step and the attempt.
+// Returns `{ ok: true, ... }` or `{ ok: false, code, message, reasons }`.
+// A failed apply also returns the step and the attempt. A close refusal
+// includes the attempt when the conversion was loaded.
 
 import { Resource } from 'sst';
 
@@ -27,7 +28,13 @@ export async function handler(event: unknown): Promise<ConversionOutcome> {
     return await dispatchContractConversion(event, dependencies());
   } catch (error) {
     if (error instanceof ContractConversionRefused) {
-      return { ok: false, code: error.code, message: error.message };
+      return {
+        ok: false,
+        code: error.code,
+        message: error.message,
+        reasons: error.reasons,
+        ...(error.attempt !== undefined ? { attempt: error.attempt } : {}),
+      };
     }
     throw error;
   }

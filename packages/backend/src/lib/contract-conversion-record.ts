@@ -68,6 +68,8 @@ export interface InvoiceMismatchState {
   dueDate?: string | null;
   lines?: { description: string; amountCents: string }[];
   lineFingerprint?: string;
+  /** Price, item, period, and amount for each line, plus currency and due date. */
+  snapshotDigest?: string;
 }
 
 export interface ConversionRecord {
@@ -107,6 +109,14 @@ export interface ConversionRecord {
   feeInvoiceItemId?: string;
   /** True only after a read-back shows the held draft has auto_advance false. */
   invoiceHeld?: boolean;
+  /** Create mode is waiting for Stripe's cycle invoice. The hold runs while apply is off. */
+  awaitingCycle?: boolean;
+  /** Set only when the conversion is closed, so status can finish a dashboard row. */
+  closeDisposition?: 'nothing_applied' | 'cleaned_up';
+  /** The operation id stored with the terminal state. A retry proves this one. */
+  terminalOperationId?: string;
+  /** Stored before an emailed invoice is sent, so a retry uses the same Stripe key. */
+  emailSendOperationId?: string;
   rejectedBy?: string;
   rejectedAt?: string;
   rejectOperationId?: string;
@@ -210,6 +220,7 @@ export interface ConversionStore {
       amountCents: string;
       currency: string;
       lineFingerprint: string;
+      snapshotDigest: string;
     };
   }): Promise<'claimed' | 'already' | 'unavailable'>;
   finishRelease(input: {

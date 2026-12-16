@@ -66,6 +66,9 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
         return { data: page.data.map(reusablePrice), has_more: page.has_more };
       },
     },
+    charges: {
+      retrieve: (id) => stripe.charges.retrieve(id),
+    },
     paymentIntents: {
       retrieve: (id) => stripe.paymentIntents.retrieve(id),
     },

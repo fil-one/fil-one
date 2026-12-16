@@ -30,6 +30,7 @@ describe('convert-contract handler', () => {
       ok: false,
       code: 'invalid_input',
       message: 'Unknown field: unexpected.',
+      reasons: [{ code: 'invalid_input', message: 'Unknown field: unexpected.' }],
     });
     expect(mockStripeClient.mock.calls).toStrictEqual([]);
   });

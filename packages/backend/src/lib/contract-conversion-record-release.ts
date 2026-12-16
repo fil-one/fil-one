@@ -221,12 +221,14 @@ export async function confirmStoredHold(
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression: 'version = :seen AND firstInvoice.id = :id',
-        UpdateExpression: 'SET firstInvoice = :invoice, invoiceHeld = :held, version = :next',
+        UpdateExpression:
+          'SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting, version = :next',
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':id': invoice.id,
           ':invoice': invoice,
           ':held': true,
+          ':waiting': false,
           ':next': input.version + 1,
         }),
       }),
@@ -252,6 +254,7 @@ export async function beginStoredRelease(
       amountCents: string;
       currency: string;
       lineFingerprint: string;
+      snapshotDigest: string;
     };
   },
 ): Promise<'claimed' | 'already' | 'unavailable'> {
@@ -263,7 +266,7 @@ export async function beginStoredRelease(
   const until = new Date(input.now.getTime() + 2 * 60 * 1000).toISOString();
   const operationId = releaseOperation(current);
   const reviewCondition = input.reviewed
-    ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount AND invoiceMismatch.currency = :reviewedCurrency AND invoiceMismatch.lineFingerprint = :reviewedFingerprint'
+    ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount AND invoiceMismatch.currency = :reviewedCurrency AND invoiceMismatch.lineFingerprint = :reviewedFingerprint AND invoiceMismatch.snapshotDigest = :reviewedDigest'
     : '';
   try {
     await client.send(
@@ -295,6 +298,7 @@ export async function beginStoredRelease(
                 ':reviewedAmount': input.reviewed.amountCents,
                 ':reviewedCurrency': input.reviewed.currency,
                 ':reviewedFingerprint': input.reviewed.lineFingerprint,
+                ':reviewedDigest': input.reviewed.snapshotDigest,
               }
             : {}),
         }),
@@ -434,6 +438,7 @@ function reviewedStillPending(
     amountCents: string;
     currency: string;
     lineFingerprint: string;
+    snapshotDigest: string;
   },
 ): boolean {
   const mismatch = record.invoiceMismatch;
@@ -442,7 +447,8 @@ function reviewedStillPending(
     mismatch.invoiceId === reviewed.invoiceId &&
     mismatch.amountCents === reviewed.amountCents &&
     mismatch.currency === reviewed.currency &&
-    mismatch.lineFingerprint === reviewed.lineFingerprint
+    mismatch.lineFingerprint === reviewed.lineFingerprint &&
+    mismatch.snapshotDigest === reviewed.snapshotDigest
   );
 }
 

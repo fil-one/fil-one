@@ -9,7 +9,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import type { ConversionRecord } from './contract-conversion-record.ts';
+import type { ConversionRecord, InvoiceMismatchState } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export function invoiceMatchesApproved(
@@ -48,7 +48,7 @@ export async function loadInvoiceLines(
       limit: 100,
       starting_after: startingAfter,
     });
-    if (page.data.length === 0) refuseLines();
+    if (!page || !Array.isArray(page.data) || page.data.length === 0) refuseLines();
     lines.push(...page.data);
     more = page.has_more;
     const next = requiredLineCursor(page.data.at(-1));
@@ -133,6 +133,42 @@ function extraLineMismatch(
   return undefined;
 }
 
+export function invoiceSnapshotDigest(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+): string {
+  const rows = lines.map((line) => {
+    const price = linePriceId(line) ?? '';
+    const item = lineItemId(line) ?? '';
+    return `${price}|${item}|${line.period?.start ?? ''}|${line.period?.end ?? ''}|${line.amount ?? 0}`;
+  });
+  rows.sort();
+  return `${invoice.currency ?? ''}|${invoice.due_date ?? ''}\n${rows.join('\n')}`;
+}
+
+export function pendingMismatchState(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[],
+  reason: string,
+): InvoiceMismatchState {
+  return {
+    invoiceId: invoice.id,
+    amountCents: String(invoice.amount_due ?? 0),
+    approvedAmountCents: record.material.charges.firstInvoice.amountCents,
+    currency: invoice.currency ?? record.material.terms.currency,
+    reason,
+    review: 'pending',
+    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
+    lines: lines.map((line) => ({
+      description: line.description ?? '',
+      amountCents: String(line.amount ?? 0),
+    })),
+    lineFingerprint: invoiceLineFingerprint(lines),
+    snapshotDigest: invoiceSnapshotDigest(invoice, lines),
+  };
+}
+
 export function invoiceLineFingerprint(lines: Stripe.InvoiceLineItem[]): string {
   return lines
     .map(
@@ -185,7 +221,9 @@ function lineItemId(line: Stripe.InvoiceLineItem): string | undefined {
 }
 
 function lineId(line: Stripe.InvoiceLineItem | undefined): string | undefined {
-  return line?.id || undefined;
+  const id = line?.id;
+  if (typeof id !== 'string' || id.trim() === '' || /\s/.test(id)) return undefined;
+  return id;
 }
 
 function unix(iso: string): number {

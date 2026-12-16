@@ -38,7 +38,11 @@ export async function contractRowAlreadyWritten(
     row.subscriptionStatus === SubscriptionStatus.Manual &&
     row.billingMode === BillingMode.Contract &&
     row.subscriptionId === subscriptionId &&
-    row.stripeCustomerId === record.material.snapshot.storedStripeCustomerId
+    row.stripeCustomerId === record.material.snapshot.storedStripeCustomerId &&
+    row.termEndAt === record.material.charges.termEndAt &&
+    row.renewalNoticeAt === record.material.charges.renewalNoticeAt &&
+    row.termYears === record.material.charges.termYears &&
+    row.autoRenew === record.material.terms.autoRenew
   );
 }
 
@@ -56,6 +60,10 @@ export async function readBilling(
       subscriptionStatus?: string;
       subscriptionId?: string;
       billingMode?: string;
+      termEndAt?: string;
+      renewalNoticeAt?: string;
+      termYears?: number;
+      autoRenew?: boolean;
     }
   | undefined
 > {
@@ -77,5 +85,9 @@ export async function readBilling(
       : {}),
     ...(item.subscriptionId?.S !== undefined ? { subscriptionId: item.subscriptionId.S } : {}),
     ...(item.billingMode?.S !== undefined ? { billingMode: item.billingMode.S } : {}),
+    ...(item.termEndAt?.S !== undefined ? { termEndAt: item.termEndAt.S } : {}),
+    ...(item.renewalNoticeAt?.S !== undefined ? { renewalNoticeAt: item.renewalNoticeAt.S } : {}),
+    ...(item.termYears?.N !== undefined ? { termYears: Number(item.termYears.N) } : {}),
+    ...(item.autoRenew?.BOOL !== undefined ? { autoRenew: item.autoRenew.BOOL } : {}),
   };
 }

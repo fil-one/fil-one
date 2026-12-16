@@ -60,7 +60,8 @@ export async function assertCreatedSubscription(
   if (!subscriptionId) {
     refuseConversion('subscription_missing', 'The conversion has no contract subscription yet.');
   }
-  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  const retrieved = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  const subscription = await subscriptionWithItems(retrieved, deps);
   const problem = createdShapeProblem(subscription, record);
   if (problem) {
     refuseConversion(
@@ -74,7 +75,56 @@ function createdShapeProblem(
   subscription: Stripe.Subscription,
   record: ConversionRecord,
 ): string | undefined {
-  return createdHeaderProblem(subscription, record) ?? createdItemProblem(subscription, record);
+  return (
+    createdHeaderProblem(subscription, record) ??
+    createdLiveProblem(subscription, record) ??
+    createdItemProblem(subscription, record)
+  );
+}
+
+function createdLiveProblem(
+  subscription: Stripe.Subscription,
+  record: ConversionRecord,
+): string | undefined {
+  if (subscription.billing_mode?.type !== 'flexible') return 'billing_mode';
+  if (subscription.default_source) return 'default_source';
+  if (subscription.pause_collection) return 'pause';
+  if (subscription.trial_end) return 'trial';
+  const terms = record.material.terms;
+  if (
+    terms.collectionMethod === 'send_invoice' &&
+    subscription.days_until_due !== terms.daysUntilDue
+  ) {
+    return 'days_until_due';
+  }
+  return undefined;
+}
+
+async function subscriptionWithItems(
+  subscription: Stripe.Subscription,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Subscription> {
+  if (!subscription.items?.has_more) return subscription;
+  const items: Stripe.SubscriptionItem[] = [];
+  let startingAfter: string | undefined;
+  let more = true;
+  while (more) {
+    const page = await deps.stripe.subscriptionItems.list({
+      subscription: subscription.id,
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    if (!Array.isArray(page.data) || page.data.length === 0) return subscription;
+    items.push(...page.data);
+    const next = page.data.at(-1)?.id;
+    if (!next || next === startingAfter) return subscription;
+    startingAfter = next;
+    more = page.has_more === true;
+  }
+  return {
+    ...subscription,
+    items: { ...subscription.items, data: items, has_more: false },
+  };
 }
 
 function createdHeaderProblem(
@@ -101,7 +151,7 @@ function createdItemProblem(
   record: ConversionRecord,
 ): string | undefined {
   const items = subscription.items?.data ?? [];
-  if (items.length !== 2) return 'items';
+  if (subscription.items?.has_more || items.length !== 2) return 'items';
   const fee = items.find((item) => item.price?.recurring?.usage_type === 'licensed');
   const meter = items.find((item) => item.price?.recurring?.usage_type === 'metered');
   return licensedProblem(fee, record) ?? meteredProblem(meter, record);

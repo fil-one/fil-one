@@ -10,12 +10,13 @@ import type Stripe from 'stripe';
 import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
+import { linesCoverPeriod } from './contract-conversion-invoice-guard.ts';
 import {
-  invoiceLineFingerprint,
   invoiceMatchesApproved,
   invoiceMismatch,
   liveInvoiceLines,
   loadInvoiceLines,
+  pendingMismatchState,
 } from './contract-conversion-invoice-match.ts';
 import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import {
@@ -372,20 +373,7 @@ function mismatchState(
   lines: Stripe.InvoiceLineItem[],
   reason: string,
 ) {
-  return {
-    invoiceId: invoice.id,
-    amountCents: String(invoice.amount_due ?? 0),
-    approvedAmountCents: record.material.charges.firstInvoice.amountCents,
-    currency: invoice.currency ?? record.material.terms.currency,
-    reason,
-    review: 'pending' as const,
-    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
-    lines: lines.map((line) => ({
-      description: line.description ?? '',
-      amountCents: String(line.amount ?? 0),
-    })),
-    lineFingerprint: invoiceLineFingerprint(lines),
-  };
+  return pendingMismatchState(invoice, record, lines, reason);
 }
 
 function storedInvoice(
@@ -427,7 +415,18 @@ async function assertClearToAddFee(
         refuseConversion('invoice_already_exists', 'An unrelated draft is already open.');
       }
     }
-    if (invoice.status !== 'draft' && coversApprovedPeriod(invoice, record)) {
+    if (
+      invoice.status !== 'draft' &&
+      (await linesCoverPeriod(
+        invoice,
+        {
+          start: unix(record.material.charges.firstInvoice.periodStart),
+          end: unix(record.material.charges.firstInvoice.periodEnd),
+          emptyCovers: false,
+        },
+        deps,
+      ))
+    ) {
       refuseConversion(
         'invoice_already_exists',
         'An invoice already covers the approved first period.',
@@ -464,15 +463,6 @@ async function invoicesOnSubscription(
   return invoices;
 }
 
-function coversApprovedPeriod(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
-  const start = unix(record.material.charges.firstInvoice.periodStart);
-  const end = unix(record.material.charges.firstInvoice.periodEnd);
-  return (invoice.lines?.data ?? []).some((line) => {
-    if (!line.period) return false;
-    return line.period.start < end && line.period.end > start;
-  });
-}
-
 async function assertPeriodNotInvoiced(
   record: ConversionRecord,
   subscriptionId: string,
@@ -492,7 +482,7 @@ async function assertPeriodNotInvoiced(
     for (const invoice of listed) {
       const full = await deps.stripe.invoices.retrieve(invoice.id);
       if (invoiceSubscriptionId(full) !== subscriptionId) continue;
-      if (coversPeriod(full, start, end)) {
+      if (await linesCoverPeriod(full, { start, end, emptyCovers: true }, deps)) {
         refuseConversion(
           'stripe_already_invoiced',
           'Stripe already has an open or paid invoice for this period.',
@@ -500,15 +490,6 @@ async function assertPeriodNotInvoiced(
       }
     }
   }
-}
-
-function coversPeriod(invoice: Stripe.Invoice, start: number, end: number): boolean {
-  const lines = invoice.lines?.data ?? [];
-  if (lines.length === 0) return true;
-  return lines.some((line) => {
-    if (!line.period) return true;
-    return line.period.start < end && line.period.end > start;
-  });
 }
 
 function unix(iso: string): number {

@@ -44,6 +44,7 @@ export async function resolveContractConversion(
   ok: true;
   action: 'resolve';
   state: 'abandoned' | 'superseded';
+  attempt: number;
   stripeSubscriptionId: string | null;
   residual: ResolveResidual;
 }> {
@@ -78,7 +79,7 @@ export async function resolveContractConversion(
       approverId: input.actor.id,
       attempt: record.attempt,
       outcome: state,
-      operationId: `resolve-${record.version}-${state}`,
+      operationId: `resolve-${record.conversionId}-${record.attempt}-${state}`,
     },
   });
   if (!finished) {
@@ -88,6 +89,7 @@ export async function resolveContractConversion(
     ok: true,
     action: 'resolve',
     state,
+    attempt: record.attempt,
     stripeSubscriptionId: record.stripeSubscriptionId ?? live.subscription?.id ?? null,
     residual: live.residual,
   };

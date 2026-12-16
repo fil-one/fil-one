@@ -114,7 +114,7 @@ export function contractCharges(
     renewalNoticeAt: term.renewalNoticeAt,
     termInvoices: term.termInvoices,
     comped: compedInterval(extras.firstPeriod, anchor, extras.signingDate),
-    firstInvoiceKind: stubFeeCents === '0' ? 'full_period' : 'stub',
+    firstInvoiceKind: invoiceKind(anchor.stubDays, terms.proration),
     ...invoicePlan({
       terms,
       anchor,
@@ -122,9 +122,20 @@ export function contractCharges(
       periodFeeCents,
       stubIncludedTb,
       now,
-      firstPeriod: extras.firstPeriod,
+      cancelAt: term.cancelAt,
+      kind: invoiceKind(anchor.stubDays, terms.proration),
     }),
   };
+}
+
+function invoiceKind(
+  stubDays: number,
+  proration: CanonicalContractTerms['proration'],
+): 'stub' | 'full_period' {
+  // A stub that rounds to zero cents is still a stub. Full period is only the
+  // anchor morning itself, or a comp, which has no proration.
+  if (stubDays === 0 || proration === 'none') return 'full_period';
+  return 'stub';
 }
 
 function invoicePlan(input: {
@@ -134,11 +145,12 @@ function invoicePlan(input: {
   periodFeeCents: string;
   stubIncludedTb: string;
   now: Date;
-  firstPeriod: ContractConversionExtras['firstPeriod'];
+  cancelAt: string | null;
+  kind: 'stub' | 'full_period';
 }): Pick<ContractCharges, 'firstInvoice' | 'nextAutomatic'> {
-  const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now, firstPeriod } = input;
-  const dueDate = dueDateFor(terms, anchor, now, firstPeriod);
-  const kind = stubFeeCents === '0' ? 'full_period' : 'stub';
+  const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now, cancelAt, kind } =
+    input;
+  const dueDate = dueDateFor(terms, anchor, now, kind);
   const period = servicePeriod(terms, anchor, kind);
   if (kind === 'full_period') {
     return {
@@ -156,12 +168,12 @@ function invoicePlan(input: {
           },
         ],
       },
-      // The first fee is Stripe's cycle invoice. The one after it is automatic.
-      nextAutomatic: {
-        at: period.end,
-        amountCents: periodFeeCents,
-        description: periodDescription(terms),
-      },
+      nextAutomatic: followingInvoice(
+        period.end,
+        periodFeeCents,
+        periodDescription(terms),
+        cancelAt,
+      ),
     };
   }
   return {
@@ -179,12 +191,23 @@ function invoicePlan(input: {
         },
       ],
     },
-    nextAutomatic: {
-      at: anchor.anchorAt,
-      amountCents: periodFeeCents,
-      description: periodDescription(terms),
-    },
+    nextAutomatic: followingInvoice(
+      anchor.anchorAt,
+      periodFeeCents,
+      periodDescription(terms),
+      cancelAt,
+    ),
   };
+}
+
+function followingInvoice(
+  at: string,
+  amountCents: string,
+  description: string,
+  cancelAt: string | null,
+): ContractCharges['nextAutomatic'] {
+  if (cancelAt !== null && at >= cancelAt) return null;
+  return { at, amountCents, description };
 }
 
 function stubDescription(
@@ -326,11 +349,11 @@ function dueDateFor(
   terms: CanonicalContractTerms,
   anchor: ContractAnchor,
   now: Date,
-  firstPeriod: ContractConversionExtras['firstPeriod'],
+  kind: 'stub' | 'full_period',
 ): string | null {
   if (terms.daysUntilDue === null) return null;
-  // A comp is waived up to the anchor, so the due date counts from that morning.
-  const base = firstPeriod === 'comp' ? Date.parse(anchor.anchorAt) : now.getTime();
+  // A full period is dated from the morning Stripe will invoice, including a comp.
+  const base = kind === 'full_period' ? Date.parse(anchor.anchorAt) : now.getTime();
   return new Date(base + terms.daysUntilDue * 24 * 60 * 60 * 1000).toISOString();
 }
 

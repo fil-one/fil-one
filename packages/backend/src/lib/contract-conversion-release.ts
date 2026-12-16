@@ -13,9 +13,11 @@ import {
   assertApprovedInvoice,
   invoiceLineFingerprint,
   invoiceMatchesApproved,
+  invoiceSnapshotDigest,
   loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
+import { ensureSendOperation, markInvoiceSent } from './contract-conversion-release-send.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export interface ReviewedInvoice {
@@ -23,6 +25,7 @@ export interface ReviewedInvoice {
   amountCents: string;
   currency: string;
   lineFingerprint: string;
+  snapshotDigest: string;
 }
 
 export type ReleaseCollection =
@@ -34,6 +37,12 @@ export async function collectInvoiceForRelease(
   deps: ContractConversionDeps,
   options?: { reviewed?: ReviewedInvoice },
 ): Promise<ReleaseCollection> {
+  if (record.invoiceMismatch?.review === 'rejected') {
+    refuseConversion(
+      'invoice_rejected',
+      'This invoice was rejected. Releasing it needs a new approval.',
+    );
+  }
   const invoiceId = record.firstInvoice?.id;
   if (!invoiceId) {
     refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
@@ -189,13 +198,16 @@ async function expandPaymentIntents(
   const payments = invoicePayments(invoice);
   const data = [];
   for (const entry of payments) {
-    const intent = entry.payment?.payment_intent;
-    if (typeof intent !== 'string') {
-      data.push(entry);
-      continue;
+    const payment = { ...entry.payment };
+    const intent = payment.payment_intent;
+    if (typeof intent === 'string') {
+      payment.payment_intent = await deps.stripe.paymentIntents.retrieve(intent);
     }
-    const retrieved = await deps.stripe.paymentIntents.retrieve(intent);
-    data.push({ ...entry, payment: { ...entry.payment, payment_intent: retrieved } });
+    const charge = payment.charge;
+    if (typeof charge === 'string') {
+      payment.charge = await deps.stripe.charges.retrieve(charge);
+    }
+    data.push({ ...entry, payment });
   }
   return { ...invoice, payments: { ...invoice.payments, data } } as Stripe.Invoice;
 }
@@ -237,7 +249,7 @@ function paidCharge(
 ): { method: string; amount: number } | undefined {
   if (!charge || charge.status !== 'succeeded') return undefined;
   const method = methodOn(charge);
-  const amount = numberField(charge, 'amount') ?? numberField(charge, 'amount_captured');
+  const amount = numberField(charge, 'amount_captured');
   if (!method || amount === undefined) return undefined;
   return { method, amount };
 }
@@ -289,12 +301,14 @@ async function sendEmailedInvoice(
     current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
   }
   current = await recheckAfterFinalize(record, current, deps, reviewed);
+  const operationId = await ensureSendOperation(record, current.id, deps);
   if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
   try {
     await assertOwnReleaseClaim(record, deps);
     current = await deps.stripe.invoices.sendInvoice(current.id, {
-      idempotencyKey: `contract-invoice-send-${record.conversionId}`,
+      idempotencyKey: operationId,
     });
+    await markInvoiceSent(record, current.id, deps);
   } catch (error) {
     const kind = paymentFailureKind(error);
     if (!kind) throw error;
@@ -328,7 +342,8 @@ async function assertReviewedSnapshot(
     amount !== reviewed.amountCents ||
     total !== reviewed.amountCents ||
     invoice.currency !== reviewed.currency ||
-    invoiceLineFingerprint(lines) !== reviewed.lineFingerprint
+    invoiceLineFingerprint(lines) !== reviewed.lineFingerprint ||
+    invoiceSnapshotDigest(invoice, lines) !== reviewed.snapshotDigest
   ) {
     refuseConversion(
       'invoice_changed',
@@ -345,6 +360,12 @@ async function assertOwnReleaseClaim(
     record.orgId,
     record.conversionId,
   );
+  if (fresh?.invoiceMismatch?.review === 'rejected') {
+    refuseConversion(
+      'invoice_rejected',
+      'This invoice was rejected. Releasing it needs a new approval.',
+    );
+  }
   const until = fresh?.releasingUntil;
   const open = typeof until === 'string' && until >= deps.now.toISOString();
   if (

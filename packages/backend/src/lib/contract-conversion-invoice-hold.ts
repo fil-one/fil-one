@@ -95,23 +95,6 @@ export function holdInvokeAlert(payload: Uint8Array | undefined): string | undef
   return undefined;
 }
 
-function incompleteHold(
-  functionError: string | undefined,
-  payload: Uint8Array | undefined,
-  requestedInvoiceId: string,
-): boolean {
-  if (functionError) return false;
-  if (!payload || payload.length === 0) return true;
-  let body: unknown;
-  try {
-    body = JSON.parse(Buffer.from(payload).toString('utf8'));
-  } catch {
-    return true;
-  }
-  if (typeof body === 'object' && body !== null && 'ok' in body && body.ok === false) return false;
-  return !completeHold(payload, requestedInvoiceId);
-}
-
 function completeHold(payload: Uint8Array | undefined, requestedInvoiceId: string): boolean {
   if (!payload || payload.length === 0) return false;
   let body: unknown;
@@ -150,18 +133,46 @@ export async function holdCreatedInvoice(
   },
 ): Promise<void> {
   const hold = conversionHoldInvoker(deps.functionName);
-  const held = await maybeHoldConversionInvoice(invoice, {
-    ...hold,
-    retrieveSubscription: deps.retrieveSubscription,
-  });
-  if (!held) return;
+  try {
+    const held = await maybeHoldConversionInvoice(invoice, {
+      ...hold,
+      retrieveSubscription: deps.retrieveSubscription,
+    });
+    if (!held) return;
+    await alertContractBillingIssue({
+      kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+      eventType: 'invoice.created',
+      orgId: held.orgId,
+      subscriptionId: held.subscriptionId,
+      invoiceId: held.invoiceId,
+      reason: held.alert,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('first_invoice_not_held')) {
+      await alertFailedHold(invoice, deps);
+    }
+    throw error;
+  }
+}
+
+async function alertFailedHold(
+  invoice: Stripe.Invoice,
+  deps: { retrieveSubscription: (id: string) => Promise<Stripe.Subscription> },
+): Promise<void> {
+  const subscriptionId = invoiceSubscriptionId(invoice);
+  let orgId: string | undefined;
+  if (subscriptionId) {
+    const subscription = await deps.retrieveSubscription(subscriptionId);
+    const stored = subscription.metadata?.orgId;
+    if (typeof stored === 'string') orgId = stored;
+  }
   await alertContractBillingIssue({
     kind: ContractBillingAlertKind.FirstInvoiceMismatch,
     eventType: 'invoice.created',
-    orgId: held.orgId,
-    subscriptionId: held.subscriptionId,
-    invoiceId: held.invoiceId,
-    reason: held.alert,
+    orgId,
+    subscriptionId,
+    invoiceId: invoice.id,
+    reason: 'first_invoice_not_held',
   });
 }
 
@@ -183,14 +194,16 @@ export function conversionHoldInvoker(functionName: string | undefined): {
           Payload: Buffer.from(JSON.stringify({ action: 'hold_invoice', ...payload })),
         }),
       );
-      const failure = holdInvokeFailure(response.FunctionError, response.Payload);
-      if (failure && !incompleteHold(response.FunctionError, response.Payload, payload.invoiceId)) {
-        throw new Error(`hold_invoice failed: ${failure}`);
+      const complete = completeHold(response.Payload, payload.invoiceId);
+      if (response.FunctionError) {
+        if (!complete) return { alert: 'hold_incomplete' };
+        throw new Error(`hold_invoice failed: ${response.FunctionError}`);
       }
-      if (failure) return { alert: 'hold_incomplete' };
+      const failure = holdInvokeFailure(response.FunctionError, response.Payload);
+      if (failure) throw new Error(`hold_invoice failed: ${failure}`);
+      if (!complete) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);
       if (alert) return { alert };
-      if (!completeHold(response.Payload, payload.invoiceId)) return { alert: 'hold_incomplete' };
       return {};
     },
   };

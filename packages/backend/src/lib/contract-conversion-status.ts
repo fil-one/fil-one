@@ -31,6 +31,8 @@ export interface StatusSuccess {
   termYears: 1 | 2 | 3;
   termEndAt: string;
   renewalNoticeAt: string;
+  /** Set only when state is closed. A failed row stays open until then. */
+  disposition: 'nothing_applied' | 'cleaned_up' | null;
 }
 
 export async function statusContractConversion(
@@ -65,7 +67,13 @@ export async function statusContractConversion(
     termYears: record.material.charges.termYears,
     termEndAt: record.material.charges.termEndAt,
     renewalNoticeAt: record.material.charges.renewalNoticeAt,
+    disposition: closedDisposition(record),
   };
+}
+
+function closedDisposition(record: ConversionRecord): 'nothing_applied' | 'cleaned_up' | null {
+  if (record.state !== 'closed') return null;
+  return record.closeDisposition ?? (record.anythingWritten ? 'cleaned_up' : 'nothing_applied');
 }
 
 function usableSecret(secret: string | undefined): string | undefined {

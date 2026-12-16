@@ -114,7 +114,7 @@ const STEP: Record<
   customer_updates: updateCustomer,
   tag_subscription: tagSubscription,
   tag_customer: tagCustomer,
-  close_out_old: closeOutOld,
+  close_out_old: closeOutAfterRecheck,
   set_customer_card: setCustomerCard,
   audit_intent: writeAuditIntent,
   reassert_tenants: activateTenants,
@@ -357,7 +357,7 @@ async function updateCustomer(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
+  await recheckLiveSubscription(record, deps);
   const customerId = record.material.snapshot.storedStripeCustomerId;
   const changes = record.material.customerChanges;
   if (changes.email) await deps.stripe.customers.update(customerId, { email: changes.email.to });
@@ -386,10 +386,30 @@ async function copyTaxId(
   await deps.stripe.customers.createTaxId(customerId, taxId);
 }
 
+async function recheckLiveSubscription(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.material.mode === 'create') {
+    await assertCreatedSubscription(record, deps);
+    return;
+  }
+  await assertApprovedShape(record, deps);
+}
+
+async function closeOutAfterRecheck(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  await recheckLiveSubscription(record, deps);
+  await closeOutOld(record, deps);
+}
+
 async function tagSubscription(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  await recheckLiveSubscription(record, deps);
   await deps.stripe.subscriptions.update(requiredSubscription(record), {
     metadata: {
       billing_mode: 'contract',

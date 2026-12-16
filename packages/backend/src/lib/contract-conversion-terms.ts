@@ -15,16 +15,20 @@ export const ANCHOR_HOUR_PHOENIX = 8;
 
 export class ContractConversionRefused extends Error {
   readonly code: string;
+  readonly attempt?: number;
+  readonly reasons: { code: string; message: string }[];
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, attempt?: number) {
     super(message);
     this.name = 'ContractConversionRefused';
     this.code = code;
+    this.attempt = attempt;
+    this.reasons = [{ code, message }];
   }
 }
 
-export function refuseConversion(code: string, message: string): never {
-  throw new ContractConversionRefused(code, message);
+export function refuseConversion(code: string, message: string, attempt?: number): never {
+  throw new ContractConversionRefused(code, message, attempt);
 }
 
 export interface ContractActor {
@@ -192,10 +196,7 @@ function parseExtras(
 
 function parseSigningDate(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'string' || !DAY.test(value)) {
-    refuseConversion('invalid_input', 'signingDate must be a YYYY-MM-DD day.');
-  }
-  return value;
+  return requireDay(value, 'signingDate');
 }
 
 function parseTermYears(value: unknown): 1 | 2 | 3 {
@@ -450,18 +451,14 @@ export function utcDay(now: Date): string {
 }
 
 function requireDay(value: unknown, field: string): string {
-  if (
-    typeof value !== 'string' ||
-    !DAY.test(value) ||
-    Number.isNaN(Date.parse(`${value}T00:00:00.000Z`))
-  ) {
+  if (typeof value !== 'string' || !DAY.test(value)) {
     refuseConversion('invalid_input', `${field} must be a UTC day (YYYY-MM-DD).`);
   }
   const [year, month, day] = value.split('-').map(Number);
   const check = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, day ?? 1));
-  const roundTrip = check.toISOString().slice(0, 10);
-  if (roundTrip !== value)
+  if (Number.isNaN(check.getTime()) || check.toISOString().slice(0, 10) !== value) {
     refuseConversion('invalid_input', `${field} is not a real calendar day.`);
+  }
   return value;
 }
 

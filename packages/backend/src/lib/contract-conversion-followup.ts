@@ -1,4 +1,4 @@
-// Release, close, hold, and handoff.
+// Release, hold, and handoff. Close lives in contract-conversion-close.ts.
 //
 // Release claims the record before it talks to Stripe, and a repeat keeps the
 // first actor and time. An adopted first invoice is held before its lines are
@@ -22,7 +22,6 @@ import {
   type ConversionRecord,
   type StoredInvoice,
 } from './contract-conversion-record.ts';
-import { finishStoredTerminal } from './contract-conversion-record-terminal.ts';
 import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
 export { holdContractInvoice };
@@ -96,7 +95,7 @@ function reviewedBinding(
     );
   }
   const mismatch = record.invoiceMismatch;
-  if (!mismatch?.currency || !mismatch.lineFingerprint) {
+  if (!mismatch?.currency || !mismatch.lineFingerprint || !mismatch.snapshotDigest) {
     refuseConversion(
       'invoice_changed',
       'The invoice changed after review. Review the current invoice before releasing it.',
@@ -107,6 +106,7 @@ function reviewedBinding(
     amountCents: input.reviewedAmountCents,
     currency: mismatch.currency,
     lineFingerprint: mismatch.lineFingerprint,
+    snapshotDigest: mismatch.snapshotDigest,
   };
 }
 
@@ -125,16 +125,49 @@ async function decideMismatchReview(
     await repairReleaseAudit(record, deps);
     return undefined;
   }
-  if (mismatch?.review === 'rejected' && input.review === 'reject') {
-    return repairRejected(record, input.actor.id, deps);
-  }
+  if (mismatch?.review === 'rejected') return rejectedReview(record, input, mismatch, deps);
   if (!mismatch || mismatch.review !== 'pending') {
     if (input.review) {
       refuseConversion('review_not_needed', 'This invoice is not waiting for a review.');
     }
     return undefined;
   }
-  if (input.review === 'reject') return rejectMismatch(record, input.actor.id, deps);
+  return pendingReview(record, input, mismatch, deps);
+}
+
+async function rejectedReview(
+  record: ConversionRecord,
+  input: {
+    actor: ContractActorInput;
+    review?: 'release' | 'reject';
+    invoiceId?: string;
+    reviewedAmountCents?: string;
+  },
+  mismatch: { invoiceId: string; amountCents: string },
+  deps: ContractConversionDeps,
+): Promise<{ ok: true; action: 'reject'; invoiceId: string }> {
+  if (input.review !== 'reject') {
+    refuseConversion(
+      'invoice_rejected',
+      'This invoice was rejected. Releasing it needs a new approval.',
+    );
+  }
+  assertReviewedInvoice(input, mismatch);
+  return repairRejected(record, input.actor.id, deps);
+}
+
+async function pendingReview(
+  record: ConversionRecord,
+  input: {
+    actor: ContractActorInput;
+    review?: 'release' | 'reject';
+    invoiceId?: string;
+    reviewedAmountCents?: string;
+  },
+  mismatch: { invoiceId: string; amountCents: string },
+  deps: ContractConversionDeps,
+): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
+  if (input.review === 'reject') return rejectMismatch(record, input, deps);
   if (input.review !== 'release') {
     if (await pendingResolved(record, deps)) return undefined;
     refuseConversion(
@@ -142,6 +175,14 @@ async function decideMismatchReview(
       'The held invoice does not match the approved first invoice. An approver has to release it after review or reject it.',
     );
   }
+  assertReviewedInvoice(input, mismatch);
+  return undefined;
+}
+
+function assertReviewedInvoice(
+  input: { invoiceId?: string; reviewedAmountCents?: string },
+  mismatch: { invoiceId: string; amountCents: string },
+): void {
   if (
     input.invoiceId !== mismatch.invoiceId ||
     input.reviewedAmountCents !== mismatch.amountCents
@@ -151,18 +192,19 @@ async function decideMismatchReview(
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
-  return undefined;
 }
 
 async function rejectMismatch(
   record: ConversionRecord,
-  actorId: string,
+  input: { actor: { id: string }; invoiceId?: string; reviewedAmountCents?: string },
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string }> {
   const mismatch = record.invoiceMismatch;
   if (!mismatch) {
     refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
   }
+  assertReviewedInvoice(input, mismatch);
+  const actorId = input.actor.id;
   const at = deps.now.toISOString();
   const rejected = { ...mismatch, review: 'rejected' as const };
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
@@ -332,56 +374,6 @@ async function releaseRecordedBySomeoneElse(
   );
   if (again?.releasedAt) return releasedView(again);
   refuseConversion('release_not_ready', 'The release was recorded by someone else.');
-}
-
-export async function closeContractConversion(
-  input: { orgId: string; backendConversionId: string; actor: ContractActorInput },
-  deps: ContractConversionDeps,
-): Promise<{ ok: true; action: 'close'; state: 'closed' }> {
-  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  if (record.state === 'closed') return { ok: true, action: 'close', state: 'closed' };
-  const allowed = input.actor.id === record.requesterId || deps.allowlist.includes(input.actor.id);
-  if (!allowed) {
-    refuseConversion('requester_not_allowed', 'The actor cannot close this conversion.');
-  }
-  if (
-    record.state === 'applying' ||
-    record.outcomeUncertain ||
-    record.anythingWritten ||
-    !record.safeToClose
-  ) {
-    refuseConversion(
-      'not_safe_to_close',
-      'Something was written, or apply is still running, so this conversion cannot be closed.',
-    );
-  }
-  const closedAt = deps.now.toISOString();
-  const finished = await finishStoredTerminal(deps.dynamo, deps.billingTableName, {
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    version: record.version,
-    from: record.state,
-    state: 'closed',
-    actorId: input.actor.id,
-    at: closedAt,
-    requireNothingWritten: true,
-    audit: {
-      orgId: record.orgId,
-      conversionId: record.conversionId,
-      previewHash: record.previewHash,
-      requesterId: record.requesterId,
-      kind: 'close',
-      actorId: input.actor.id,
-      at: closedAt,
-      outcome: 'closed',
-      attempt: record.attempt,
-      operationId: `close-${closedAt}`,
-    },
-  });
-  if (!finished) {
-    refuseConversion('not_safe_to_close', 'The conversion changed before it could be closed.');
-  }
-  return { ok: true, action: 'close', state: 'closed' };
 }
 
 export async function handoffContractConversion(

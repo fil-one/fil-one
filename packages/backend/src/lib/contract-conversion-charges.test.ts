@@ -407,4 +407,64 @@ describe('parseConversionRequest', () => {
       amountCents: '120000',
     });
   });
+
+  it('omits the next invoice when it falls on a non-renewing cancel date', () => {
+    const now = new Date('2026-12-01T14:00:00.000Z');
+    const anchor = contractAnchor(now);
+    const annual = contractCharges(
+      terms({
+        billingCadence: 'annual',
+        autoRenew: false,
+        stopDate: null,
+        contractStartDate: '2026-12-01',
+        contractEndDate: '2027-12-01',
+      }),
+      extras,
+      anchor,
+      now,
+    );
+    expect(annual.nextAutomatic).toBeNull();
+    expect(annual.cancelAt).toBe('2027-12-01T15:00:00.000Z');
+    const monthlyNow = new Date('2027-01-01T14:00:00.000Z');
+    const monthlyAnchor = contractAnchor(monthlyNow);
+    const monthly = contractCharges(
+      terms({
+        autoRenew: false,
+        stopDate: '2027-02-01',
+        contractStartDate: '2027-01-01',
+        contractEndDate: '2028-01-01',
+      }),
+      extras,
+      monthlyAnchor,
+      monthlyNow,
+    );
+    expect(monthly.nextAutomatic).toBeNull();
+    expect(monthly.cancelAt).toBe('2027-02-01T15:00:00.000Z');
+  });
+
+  it('keeps a zero-rounded stub as a stub and dates a full period from the anchor', () => {
+    const anchor = contractAnchor(NOW);
+    const stub = contractCharges(
+      terms({ amountCents: '1', billingCadence: 'annual' }),
+      extras,
+      anchor,
+      NOW,
+    );
+    expect(stub.firstInvoiceKind).toBe('stub');
+    expect(stub.stubFeeCents).toBe('0');
+    const morning = new Date('2027-01-01T14:00:00.000Z');
+    const morningAnchor = contractAnchor(morning);
+    const full = contractCharges(
+      terms({
+        contractStartDate: '2027-01-01',
+        collectionMethod: 'send_invoice',
+        daysUntilDue: 15,
+      }),
+      extras,
+      morningAnchor,
+      morning,
+    );
+    expect(full.firstInvoiceKind).toBe('full_period');
+    expect(full.firstInvoice.dueDate).toBe('2027-01-16T15:00:00.000Z');
+  });
 });

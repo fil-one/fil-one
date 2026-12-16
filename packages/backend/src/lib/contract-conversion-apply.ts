@@ -13,8 +13,8 @@
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import { ContractBillingWriteUnknown } from './contract-conversion-commit.ts';
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
+import { closeContractConversion } from './contract-conversion-close.ts';
 import {
-  closeContractConversion,
   handoffContractConversion,
   holdContractInvoice,
   releaseFirstInvoice,
@@ -82,6 +82,7 @@ export interface ConversionFailure {
   attempt?: number;
   anythingWritten?: boolean;
   safeToClose?: boolean;
+  reasons?: { code: string; message: string }[];
 }
 
 export async function applyContractConversion(

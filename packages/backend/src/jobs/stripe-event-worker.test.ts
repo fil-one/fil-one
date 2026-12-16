@@ -3706,7 +3706,15 @@ describe('stripe-event-worker handler', () => {
         }),
       );
       mockLambdaSend.mockResolvedValue({
-        Payload: Buffer.from(JSON.stringify({ ok: true, held: true, alert: 'amount' })),
+        Payload: Buffer.from(
+          JSON.stringify({
+            ok: true,
+            action: 'hold_invoice',
+            invoiceId: 'in_held',
+            held: true,
+            alert: 'amount',
+          }),
+        ),
       });
       const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
 

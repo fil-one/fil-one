@@ -30,10 +30,11 @@ export async function assertUsableDefaultCard(
     refuseConversion('card_required', CARD_REQUIRED);
   }
   const saved = record.cardPaymentMethodId;
+  const live = defaultPaymentMethodId(customer);
+  refuseAddedDefault(record.material.snapshot.defaultPaymentMethodId, live);
   if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
   const methodId = saved ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
-  const live = defaultPaymentMethodId(customer);
   if (savedDefaultChanged(saved, live, record.material.snapshot.defaultPaymentMethodId)) {
     refuseConversion(
       'card_changed',
@@ -56,6 +57,15 @@ export async function assertUsableDefaultCard(
     refuseConversion(
       'card_required',
       'The card is expired. It was not switched to an emailed invoice.',
+    );
+  }
+}
+
+function refuseAddedDefault(approved: string | null, live: string | null): void {
+  if (approved === null && live) {
+    refuseConversion(
+      'card_changed',
+      'A default card was added after a preview that had none. The preview must be approved again.',
     );
   }
 }

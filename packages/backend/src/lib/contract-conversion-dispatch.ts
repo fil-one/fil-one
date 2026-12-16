@@ -30,6 +30,7 @@ const PREVIEW_FIELDS = new Set([
   'feeTiming',
   'firstPeriod',
   'termYears',
+  'signingDate',
 ]);
 const APPLY_FIELDS = new Set([
   'action',
@@ -108,6 +109,7 @@ function previewInput(event: Record<string, unknown>) {
     feeTiming: event.feeTiming,
     ...(event.firstPeriod === undefined ? {} : { firstPeriod: event.firstPeriod }),
     ...(event.termYears === undefined ? {} : { termYears: event.termYears }),
+    ...(event.signingDate === undefined ? {} : { signingDate: event.signingDate }),
   };
 }
 
@@ -155,8 +157,8 @@ function releaseInput(event: Record<string, unknown>): {
     event.reviewedAmountCents === undefined
       ? undefined
       : requireString(event.reviewedAmountCents, 'reviewedAmountCents');
-  if (review === 'release' && (!invoiceId || !reviewedAmountCents)) {
-    refuse('review release needs the invoice id and the reviewed amount.');
+  if ((review === 'release' || review === 'reject') && (!invoiceId || !reviewedAmountCents)) {
+    refuse('A review needs the invoice id and the reviewed amount.');
   }
   if (reviewedAmountCents !== undefined && !/^(?:0|[1-9]\d*)$/.test(reviewedAmountCents)) {
     refuse('reviewedAmountCents must be an integer string.');

@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import { auditPut, storedAuditMatches, writeAudit } from './contract-conversion-record-audit.ts';
+import { auditPut, storedAuditState, writeAudit } from './contract-conversion-record-audit.ts';
 import type {
   ConversionAudit,
   ConversionRecord,
@@ -32,21 +32,37 @@ export async function finishStoredTerminal(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
-    /** Written in the same transaction as the state change. A retry writes it again. */
+    closeDisposition?: 'nothing_applied' | 'cleaned_up';
+    /** Written in the same transaction as the state change. A retry proves the stored one. */
     audit?: ConversionAudit;
   },
-): Promise<boolean> {
+): Promise<TerminalProof | false> {
   try {
     await client.send(
       new TransactWriteItemsCommand({
         TransactItems: terminalItems(tableName, input),
       }),
     );
-    return true;
+    return proofFrom(input);
   } catch (error) {
     if (!isCanceled(error)) throw error;
     return repairTerminal(client, tableName, input);
   }
+}
+
+export type TerminalProof = { actorId: string; at: string; operationId: string };
+
+function proofFrom(input: {
+  actorId: string;
+  at: string;
+  audit?: ConversionAudit;
+  state: string;
+}): TerminalProof {
+  return {
+    actorId: input.actorId,
+    at: input.at,
+    operationId: input.audit?.operationId ?? `${input.state}-${input.at}`,
+  };
 }
 
 function terminalItems(
@@ -60,6 +76,7 @@ function terminalItems(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
+    closeDisposition?: 'nothing_applied' | 'cleaned_up';
     audit?: ConversionAudit;
   },
 ): object[] {
@@ -79,9 +96,12 @@ function recordUpdate(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
+    closeDisposition?: 'nothing_applied' | 'cleaned_up';
+    audit?: ConversionAudit;
   },
 ) {
   const names: Record<string, string> = { '#version': 'version', '#state': 'state' };
+  const operationId = input.audit?.operationId ?? `${input.state}-${input.at}`;
   const values: Record<string, unknown> = {
     ':seen': input.version,
     ':from': input.from,
@@ -89,6 +109,7 @@ function recordUpdate(
     ':actor': input.actorId,
     ':at': input.at,
     ':next': input.version + 1,
+    ':operation': operationId,
   };
   let condition = '#version = :seen AND #state = :from';
   if (input.requireNothingWritten) {
@@ -98,12 +119,17 @@ function recordUpdate(
   }
   const actorField = input.state === 'closed' ? 'closedBy' : 'resolvedBy';
   const atField = input.state === 'closed' ? 'closedAt' : 'resolvedAt';
+  let expression = `SET #state = :state, ${actorField} = :actor, ${atField} = :at, terminalOperationId = :operation, #version = :next`;
+  if (input.closeDisposition) {
+    values[':disposition'] = input.closeDisposition;
+    expression += ', closeDisposition = :disposition';
+  }
   return {
     Update: {
       TableName: tableName,
       Key: marshall(recordKey(input.orgId, input.conversionId)),
       ConditionExpression: condition,
-      UpdateExpression: `SET #state = :state, ${actorField} = :actor, ${atField} = :at, #version = :next`,
+      UpdateExpression: expression,
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: marshall(values),
     },
@@ -134,19 +160,14 @@ async function repairTerminal(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
+    closeDisposition?: 'nothing_applied' | 'cleaned_up';
     audit?: ConversionAudit;
   },
-): Promise<boolean> {
+): Promise<TerminalProof | false> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return false;
-  if (current.version !== input.version) {
-    return proveAndClear(client, tableName, current, input);
-  }
-  if (current.state === input.state) {
-    await writeRepairAudit(client, tableName, input.audit);
-    return proveAndClear(client, tableName, current, input);
-  }
-  if (current.state !== input.from) return false;
+  if (current.state === input.state) return repairCommitted(client, tableName, current, input);
+  if (current.version !== input.version || current.state !== input.from) return false;
   if (input.requireNothingWritten && (current.anythingWritten || current.outcomeUncertain)) {
     return false;
   }
@@ -158,17 +179,16 @@ async function repairTerminal(
         TransactItems: terminalItems(tableName, { ...input, version: current.version }),
       }),
     );
-    return true;
+    return proofFrom(input);
   } catch (error) {
     if (!isCanceled(error)) throw error;
     const again = await readRecord(client, tableName, input.orgId, input.conversionId);
     if (!again || again.state !== input.state) return false;
-    await writeRepairAudit(client, tableName, input.audit);
-    return proveAndClear(client, tableName, again, input);
+    return repairCommitted(client, tableName, again, input);
   }
 }
 
-async function proveAndClear(
+async function repairCommitted(
   client: DynamoDBClient,
   tableName: string,
   current: ConversionRecord,
@@ -176,30 +196,30 @@ async function proveAndClear(
     orgId: string;
     conversionId: string;
     state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
-    actorId: string;
     audit?: ConversionAudit;
   },
-): Promise<boolean> {
-  if (!(await operationProven(client, tableName, current, input))) return false;
+): Promise<TerminalProof | false> {
+  const committed = committedProof(current, input.state);
+  if (!committed || !input.audit) return false;
+  const audit = { ...input.audit, ...committed, outcome: input.state, attempt: current.attempt };
+  const found = await storedAuditState(client, tableName, audit);
+  if (found === 'conflict') return false;
+  if (found === 'missing') {
+    await writeRepairAudit(client, tableName, audit);
+    if ((await storedAuditState(client, tableName, audit)) !== 'match') return false;
+  }
   await clearLease(client, tableName, input.orgId, input.conversionId);
-  return true;
+  return committed;
 }
 
-async function operationProven(
-  client: DynamoDBClient,
-  tableName: string,
+function committedProof(
   current: ConversionRecord,
-  input: {
-    state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
-    actorId: string;
-    audit?: ConversionAudit;
-  },
-): Promise<boolean> {
-  if (current.state !== input.state || !input.audit) return false;
-  const actor = input.state === 'closed' ? current.closedBy : current.resolvedBy;
-  if (actor !== input.actorId || current.attempt !== input.audit.attempt) return false;
-  if (input.audit.actorId !== input.actorId || input.audit.outcome !== input.state) return false;
-  return storedAuditMatches(client, tableName, input.audit);
+  state: 'closed' | 'abandoned' | 'superseded' | 'succeeded',
+): TerminalProof | undefined {
+  const actorId = state === 'closed' ? current.closedBy : current.resolvedBy;
+  const at = state === 'closed' ? current.closedAt : current.resolvedAt;
+  if (!actorId || !at || !current.terminalOperationId) return undefined;
+  return { actorId, at, operationId: current.terminalOperationId };
 }
 
 async function writeRepairAudit(

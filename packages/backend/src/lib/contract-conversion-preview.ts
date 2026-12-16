@@ -231,7 +231,10 @@ function buildMaterial(input: {
     terms: parsed.terms,
     extras: parsed.extras,
     anchorAt: anchor.anchorAt,
-    signingDate: anchor.signingDate,
+    signingDate:
+      parsed.extras.firstPeriod === 'comp' && parsed.extras.signingDate
+        ? parsed.extras.signingDate
+        : anchor.signingDate,
     stubDays: anchor.stubDays,
     daysInMonth: anchor.daysInMonth,
     charges,
