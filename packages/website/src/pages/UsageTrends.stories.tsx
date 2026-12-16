@@ -264,5 +264,5 @@ export const Loading: Story = {
  * a layout that cannot ship, presented as if it were the mobile one.
  */
 export const Mobile: Story = {
-  parameters: { viewport: { defaultViewport: 'mobile1' } },
+  globals: { viewport: { value: 'mobile1' } },
 };
