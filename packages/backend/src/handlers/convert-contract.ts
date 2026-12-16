@@ -28,8 +28,7 @@ import {
 // AWS passes the Lambda context as the second argument. It is not the
 // dependencies. dependencies() runs inside the try so a missing secret is the
 // structured conversion_unconfigured refusal.
-export async function handler(event: unknown, context?: unknown): Promise<ConversionOutcome> {
-  void context;
+export async function handler(event: unknown, _context?: unknown): Promise<ConversionOutcome> {
   try {
     return await dispatchContractConversion(event, dependencies());
   } catch (error) {
