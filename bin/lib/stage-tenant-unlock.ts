@@ -7,6 +7,7 @@ import { LambdaClient } from '@aws-sdk/client-lambda';
 import { applyShellOverrides, readLambdaEnv, readStageSecret } from './forge-network.ts';
 import { awsRegionForStage, exportStageState, findResourceName } from './stage.ts';
 import {
+  DELETING_ORG_TENANT_MESSAGE,
   ORCHESTRATOR_ENV_NAMES,
   orchestratorProcessEnv,
   orchestratorSecrets,
@@ -82,9 +83,7 @@ export async function setOrgTenantsActive(stage: string, orgId: string): Promise
     await import('@filone/backend/src/lib/region-helpers.ts');
   const { isOrgDeletedOrDeleting } = await import('@filone/backend/src/lib/org-profile.ts');
   if (await isOrgDeletedOrDeleting(orgId)) {
-    throw new ContractTenantUnlockError(
-      'The org is being deleted, or has no profile. Tenants were not changed.',
-    );
+    throw new ContractTenantUnlockError(`${DELETING_ORG_TENANT_MESSAGE} Tenants were not changed.`);
   }
 
   const { lines, failed } = summarizeOutcomes(

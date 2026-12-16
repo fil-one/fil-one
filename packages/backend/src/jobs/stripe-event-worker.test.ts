@@ -38,18 +38,38 @@ vi.mock('../lib/region-helpers.ts', async (importOriginal) => ({
 }));
 
 const mockCustomersRetrieve = vi.fn();
+const mockCustomersUpdate = vi.fn();
 const mockPaymentMethodsRetrieve = vi.fn();
+const mockSetupIntentsRetrieve = vi.fn();
 const mockSubscriptionsRetrieve = vi.fn();
 const mockSubscriptionsList = vi.fn();
 
 vi.mock('../lib/stripe-client.ts', () => ({
   getStripeClient: () => ({
-    customers: { retrieve: mockCustomersRetrieve },
+    customers: { retrieve: mockCustomersRetrieve, update: mockCustomersUpdate },
     paymentMethods: { retrieve: mockPaymentMethodsRetrieve },
+    setupIntents: { retrieve: mockSetupIntentsRetrieve },
     subscriptions: { retrieve: mockSubscriptionsRetrieve, list: mockSubscriptionsList },
+    checkout: { sessions: { create: vi.fn() } },
   }),
   isStripeResourceMissing: (err: unknown) =>
     (err as { code?: string } | null)?.code === 'resource_missing',
+}));
+
+const { mockLambdaSend } = vi.hoisted(() => ({ mockLambdaSend: vi.fn() }));
+
+vi.mock('@aws-sdk/client-lambda', () => ({
+  LambdaClient: class {
+    send(command: unknown) {
+      return mockLambdaSend(command);
+    }
+  },
+  InvokeCommand: class {
+    input: unknown;
+    constructor(input: unknown) {
+      this.input = input;
+    }
+  },
 }));
 
 const mockStartDeletion = vi.fn(async (_params: unknown) => undefined);
@@ -256,6 +276,9 @@ describe('stripe-event-worker handler', () => {
       deleted: false,
       metadata: { userId: MOCK_USER_ID, orgId: MOCK_ORG_ID },
     });
+    mockCustomersUpdate.mockReset();
+    mockCustomersUpdate.mockResolvedValue({});
+    mockSetupIntentsRetrieve.mockReset();
     mockPaymentMethodsRetrieve.mockReset();
     // Stripe holds the subscription as the event describes it, unless a test
     // says the event is stale.
@@ -268,6 +291,8 @@ describe('stripe-event-worker handler', () => {
     mockSyncTenantStatusInProvisionedNetworks.mockReset();
     mockSyncTenantStatusInProvisionedNetworks.mockResolvedValue([]);
     mockStartDeletion.mockReset();
+    mockLambdaSend.mockReset();
+    delete process.env.CONTRACT_CONVERSION_FUNCTION_NAME;
     reportMetricMock.mockReset();
   });
 
@@ -1258,6 +1283,114 @@ describe('stripe-event-worker handler', () => {
         warn.mockRestore();
       },
     );
+
+    it('does not alert when cancel_at is the approved stop', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancelAt = 1_800_000_000;
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'active',
+          cancel_at: cancelAt,
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            billing_mode: 'contract',
+            filone_approved_stop: String(cancelAt),
+          },
+        }),
+      );
+
+      await deliver();
+
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'cancel_scheduled' }),
+      );
+      warn.mockRestore();
+    });
+
+    it('does not alert or tear down when a deleted contract has the approved stop', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancelAt = 1_800_000_000;
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          status: 'canceled',
+          cancel_at: cancelAt,
+          ended_at: cancelAt + 60,
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            billing_mode: 'contract',
+            filone_approved_stop: String(cancelAt),
+          },
+        }),
+      );
+
+      await deliver();
+
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+      expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled' }),
+      );
+      warn.mockRestore();
+    });
+
+    it('alerts a deletion whose actual end is not the approved stop', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancelAt = 1_800_000_000;
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          status: 'canceled',
+          cancel_at: cancelAt,
+          ended_at: cancelAt + 3600,
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            billing_mode: 'contract',
+            filone_approved_stop: String(cancelAt),
+          },
+        }),
+      );
+
+      await deliver();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled', orgId: MOCK_ORG_ID }),
+      );
+      warn.mockRestore();
+    });
+
+    it('alerts a scheduled cancel when the stop marker does not match cancel_at', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      setupStripeEvent(
+        'customer.subscription.updated',
+        mockSubscription({
+          status: 'active',
+          cancel_at: 1_800_000_000,
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            billing_mode: 'contract',
+            filone_approved_stop: '1',
+          },
+        }),
+      );
+
+      await deliver();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'cancel_scheduled', orgId: MOCK_ORG_ID }),
+      );
+      warn.mockRestore();
+    });
 
     it('alerts a scheduled cancel when a customer tag identifies a subscription that is not active', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -3486,6 +3619,182 @@ describe('stripe-event-worker handler', () => {
       setupCustomerRetrieveWithoutOrg();
 
       await expectRefusedAndRetryable(deliver());
+    });
+  });
+
+  describe('checkout.session.completed', () => {
+    it('records the card from this session and does not make it the customer default', async () => {
+      process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+      mockSetupIntentsRetrieve.mockResolvedValue({
+        id: 'seti_one',
+        status: 'succeeded',
+        customer: MOCK_CUSTOMER_ID,
+        payment_method: 'pm_saved',
+      });
+      mockPaymentMethodsRetrieve.mockResolvedValue({
+        id: 'pm_saved',
+        type: 'card',
+        customer: MOCK_CUSTOMER_ID,
+        card: { exp_month: 12, exp_year: 2030 },
+      });
+      ddbMock.on(GetItemCommand).resolves({
+        Item: marshall({
+          orgId: MOCK_ORG_ID,
+          conversionId: 'cc_any',
+          state: 'previewed',
+          cardSetupSessionId: 'cs_current',
+          cardSetupSessionIds: ['cs_current'],
+          material: {
+            snapshot: { storedStripeCustomerId: MOCK_CUSTOMER_ID },
+            terms: { collectionMethod: 'charge_automatically' },
+          },
+        }),
+      });
+      setupStripeEvent('checkout.session.completed', {
+        id: 'cs_current',
+        mode: 'setup',
+        customer: MOCK_CUSTOMER_ID,
+        setup_intent: 'seti_one',
+        metadata: {
+          purpose: 'save_card',
+          orgId: MOCK_ORG_ID,
+          filone_conversion_id: 'cc_any',
+        },
+      });
+
+      await deliver();
+
+      expect(mockCustomersUpdate).not.toHaveBeenCalledWith(MOCK_CUSTOMER_ID, {
+        invoice_settings: { default_payment_method: 'pm_saved' },
+      });
+      expect(mockSetupIntentsRetrieve).toHaveBeenCalledWith('seti_one');
+      expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+      expect(mockSubscriptionsList).not.toHaveBeenCalled();
+      expect(mockStartDeletion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('invoice.created', () => {
+    it('reads the subscription once and does not invoke for an ordinary invoice', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(mockSubscription());
+
+      await deliver();
+
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(mockLambdaSend).not.toHaveBeenCalled();
+    });
+
+    it('alerts when the hold reports a first-invoice mismatch', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        id: 'in_held',
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(
+        mockSubscription({
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            filone_conversion_id: 'cc_any',
+          },
+        }),
+      );
+      mockLambdaSend.mockResolvedValue({
+        Payload: Buffer.from(
+          JSON.stringify({
+            ok: true,
+            action: 'hold_invoice',
+            invoiceId: 'in_held',
+            held: true,
+            alert: 'amount',
+          }),
+        ),
+      });
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await deliver();
+
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(mockLambdaSend).toHaveBeenCalledTimes(1);
+      expect(warned).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'first_invoice_mismatch',
+          eventType: 'invoice.created',
+          orgId: MOCK_ORG_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          invoiceId: 'in_held',
+          reason: 'amount',
+        }),
+      );
+      warned.mockRestore();
+    });
+
+    it('rethrows a self-serve subscription read failure and does not alert', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockRejectedValue(new Error('stripe down'));
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(deliver()).rejects.toThrow('stripe down');
+
+      expect(mockLambdaSend).not.toHaveBeenCalled();
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(warned).not.toHaveBeenCalled();
+      warned.mockRestore();
+    });
+
+    it('fails the delivery when the hold throws and holds on the next delivery', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        id: 'in_held',
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(
+        mockSubscription({
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            filone_conversion_id: 'cc_any',
+          },
+        }),
+      );
+      mockLambdaSend.mockRejectedValueOnce(new Error('hold down')).mockResolvedValueOnce({
+        Payload: Buffer.from(
+          JSON.stringify({
+            ok: true,
+            action: 'hold_invoice',
+            invoiceId: 'in_held',
+            held: true,
+          }),
+        ),
+      });
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(deliver()).rejects.toThrow('hold down');
+      expect(warned).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'hold_invoke_failed',
+          reason: 'hold_invoke_failed',
+          invoiceId: 'in_held',
+        }),
+      );
+
+      await deliver();
+
+      expect(mockLambdaSend).toHaveBeenCalledTimes(2);
+      warned.mockRestore();
     });
   });
 });

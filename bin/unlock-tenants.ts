@@ -47,6 +47,7 @@ import {
   resolveStageTables,
 } from './lib/stage.ts';
 import {
+  DELETING_ORG_TENANT_MESSAGE,
   ORCHESTRATOR_ENV_NAMES,
   orchestratorProcessEnv,
   orchestratorSecrets,
@@ -116,8 +117,10 @@ console.log(`${cli.execute ? 'EXECUTE' : 'DRY-RUN'} — set tenants active`);
 console.log(`  stage: ${cli.stage} (${awsRegion})`);
 console.log(`  org:   ${orgId}`);
 
+// Same deletion guard as setOrgTenantsActive: a deleting or missing profile
+// stops the script before any tenant is probed or changed.
 if (await isOrgDeletedOrDeleting(orgId)) {
-  console.error('Refused: the org is being deleted, or has no profile. Nothing was changed.');
+  console.error(`Refused: ${DELETING_ORG_TENANT_MESSAGE} Nothing was changed.`);
   process.exit(1);
 }
 

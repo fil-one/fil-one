@@ -3,6 +3,7 @@
 
 import { ConditionalCheckFailedException, type AttributeValue } from '@aws-sdk/client-dynamodb';
 import {
+  ContractBillingWriteUnknown,
   buildContractBillingRowUpdate,
   commitContractBillingRow,
 } from '@filone/backend/src/lib/contract-conversion-commit.ts';
@@ -26,6 +27,8 @@ import {
   findContractReplacementRefusal,
   fingerprintContractConversion,
 } from './contract-operator.ts';
+import { describeOpenInvoices, formatInvoiceAmount } from './invoice-amount.ts';
+import { DELETING_ORG_TENANT_MESSAGE } from './tenant-unlock.ts';
 
 export {
   CONTRACT_FINGERPRINT_MISMATCH,
@@ -193,7 +196,15 @@ export type ContractConversionResult =
       /** The fingerprint of this check. `--execute` has to pass it back. */
       fingerprint: string;
     }
-  | { ok: false; written: false; refusal: string }
+  | {
+      ok: false;
+      written: false;
+      refusal: string;
+      /** Exact stored subscription id, `(none)` when the row had none, or `(unavailable)`. */
+      storedSubscription: string;
+      /** The subscription the operator named, or `(unavailable)`. */
+      targetSubscription: string;
+    }
   | { ok: false; written: true; failure: unknown }
   | { ok: false; written: 'unknown'; failure: unknown };
 
@@ -216,9 +227,10 @@ export type ContractConversionResult =
  * does not tag Stripe. Invoices are returned for the preview and are not
  * voided, deleted, or marked uncollectible.
  *
- * A throw from the transaction, after it was sent, is `written: 'unknown'`:
- * the call cannot tell whether DynamoDB applied it. An unlock throw is
- * `written: true`. A throw before the transaction leaves this function.
+ * A throw from the `TransactWriteItems` send is `written: 'unknown'`. A throw
+ * from the re-check, before that send, is `written: false`. A cancelled
+ * transaction is a refusal and was not written. An unlock or formatting throw
+ * after the commit returns is `written: true`.
  */
 export async function runContractConversion(input: {
   execute: boolean;
@@ -235,20 +247,66 @@ export async function runContractConversion(input: {
   unlockTenants: () => Promise<void>;
 }): Promise<ContractConversionResult> {
   const ready = requireContractConversionInput(input.subscriptionId, input.meterEventName);
-  if (!ready.ok) return { ok: false, written: false, refusal: ready.refusal };
+  if (!ready.ok) {
+    return {
+      ok: false,
+      written: false,
+      refusal: ready.refusal,
+      ...idsBeforeVerification(input.subscriptionId),
+    };
+  }
 
   const preview = await checkedSubscription(input.orgId, ready, input.deps);
-  if (!preview.ok) return { ok: false, written: false, refusal: preview.refusal };
+  if (!preview.ok) {
+    return {
+      ok: false,
+      written: false,
+      refusal: preview.refusal,
+      storedSubscription: '(unavailable)',
+      targetSubscription: ready.subscriptionId,
+    };
+  }
   const blocked = blockedContractWrite(preview.verified, input);
-  if (blocked) return { ok: false, written: false, refusal: blocked };
+  if (blocked) {
+    return { ok: false, written: false, refusal: blocked, ...idsFromVerified(preview.verified) };
+  }
   const shown = shownSubscription(preview.verified, input.stage, input.now, false);
   if (!input.execute) return shown;
 
   try {
     return await commitConfirmedContract(preview.verified, ready, input);
   } catch (failure) {
-    return { ok: false, written: 'unknown', failure };
+    if (failure instanceof ContractBillingWriteUnknown) {
+      return { ok: false, written: 'unknown', failure: failure.cause ?? failure };
+    }
+    return {
+      ok: false,
+      written: false,
+      refusal: `${sanitizeOperatorError(failure)} The check failed before the write.`,
+      ...idsFromVerified(preview.verified),
+    };
   }
+}
+
+function idsFromVerified(verified: VerifiedContractSubscription): {
+  storedSubscription: string;
+  targetSubscription: string;
+} {
+  return {
+    storedSubscription: verified.seenSubscriptionId ?? '(none)',
+    targetSubscription: verified.subscriptionId,
+  };
+}
+
+function idsBeforeVerification(subscriptionId: string | undefined): {
+  storedSubscription: string;
+  targetSubscription: string;
+} {
+  const target = subscriptionId?.trim() ?? '';
+  return {
+    storedSubscription: '(unavailable)',
+    targetSubscription: target || '(unavailable)',
+  };
 }
 
 function blockedContractWrite(
@@ -294,6 +352,7 @@ async function commitConfirmedContract(
       ok: false,
       written: false,
       refusal: contractCommitRefusalMessage(written.reason),
+      ...idsFromVerified(verified),
     };
   }
   try {
@@ -301,10 +360,14 @@ async function commitConfirmedContract(
   } catch (failure) {
     return { ok: false, written: true, failure };
   }
-  return {
-    ...shownSubscription(verified, input.stage, input.now, true),
-    openInvoices: written.openInvoices,
-  };
+  try {
+    return {
+      ...shownSubscription(verified, input.stage, input.now, true),
+      openInvoices: written.openInvoices,
+    };
+  } catch (failure) {
+    return { ok: false, written: true, failure };
+  }
 }
 
 function shownSubscription(
@@ -364,9 +427,11 @@ export function manualBillingExecuteFailure(
   input: { stage: string; orgId: string; rowWritten: boolean; mode: ManualBillingMode },
 ): string[] | undefined {
   if (input.rowWritten) {
-    const detail =
-      err instanceof Error && err.message !== '' ? err.message : 'Tenant unlock failed.';
-    return [detail, billingRowWrittenMessage(input.stage, input.orgId)];
+    const detail = sanitizeOperatorError(err);
+    const followUp = isDeletingOrgUnlockFailure(err)
+      ? billingRowWrittenWhileDeletingMessage()
+      : billingRowWrittenMessage(input.stage, input.orgId);
+    return [detail, followUp];
   }
   if (!(err instanceof ConditionalCheckFailedException)) return undefined;
   return [
@@ -384,12 +449,29 @@ function billingRowWrittenMessage(stage: string, orgId: string): string {
 }
 
 /**
+ * The row was written and the unlock then stopped because the org is deleting.
+ *
+ * `unlock-tenants.ts` uses the same deletion guard, so telling the operator to
+ * re-run it would fail the same way.
+ */
+function billingRowWrittenWhileDeletingMessage(): string {
+  return (
+    'The billing row was updated. Tenants were not changed because the org is being deleted, or has no profile. ' +
+    'unlock-tenants.ts uses that same deletion guard, so re-running it will not set tenants active.'
+  );
+}
+
+export function isDeletingOrgUnlockFailure(err: unknown): boolean {
+  return err instanceof Error && err.message.includes(DELETING_ORG_TENANT_MESSAGE);
+}
+
+/**
  * What the contract path prints for a result that did not finish.
  *
- * `written: false` is a refusal before the transaction. `written: 'unknown'`
- * is a transaction that was sent and did not come back as a refusal, so the
- * row might or might not have changed. `written: true` is a row that was
- * written and an unlock that then failed.
+ * `written: false` is a refusal or a re-check failure before the transaction.
+ * `written: 'unknown'` is only a `TransactWriteItems` send that did not come
+ * back as a refusal. `written: true` is a row that was written, including when
+ * the unlock or the output formatting then failed.
  */
 export function formatContractRunFailure(
   result: Exclude<ContractConversionResult, { ok: true }>,
@@ -397,7 +479,7 @@ export function formatContractRunFailure(
 ): string {
   if (result.written === 'unknown') {
     return (
-      `${errorText(result.failure, 'The write failed.')} ` +
+      `${sanitizeOperatorError(result.failure)} ` +
       'The write outcome is unknown. Check the billing row before running this again.'
     );
   }
@@ -408,18 +490,53 @@ export function formatContractRunFailure(
       rowWritten: true,
       mode: 'set',
     });
-    return lines?.join('\n') ?? formatContractThrown(result.failure);
+    return lines?.join('\n') ?? formatContractExecuteError(result.failure, true);
   }
-  return `Refused: ${result.refusal} Nothing was written.`;
+  return `Refused: ${result.refusal} Nothing was written.${subscriptionIdLines(result)}`;
+}
+
+function subscriptionIdLines(result: {
+  storedSubscription: string;
+  targetSubscription: string;
+}): string {
+  return (
+    `\n  stored subscription: ${result.storedSubscription}` +
+    `\n  target subscription: ${result.targetSubscription}`
+  );
+}
+
+/**
+ * A throw from the script's contract path.
+ *
+ * `rowCommitted` is set only after `commitContractBillingRow` has returned ok,
+ * so a formatting error after that still says the row was written.
+ */
+export function formatContractExecuteError(err: unknown, rowCommitted: boolean): string {
+  if (rowCommitted) {
+    return `${sanitizeOperatorError(err)} The billing row was updated. The output failed after the write.`;
+  }
+  return formatContractThrown(err);
+}
+
+/** A stage lookup, before any billing or tenant write. */
+export function formatStageLookupFailure(err: unknown): string {
+  return `Could not read the stage before any write. ${sanitizeOperatorError(err)} Nothing was written.`;
 }
 
 /** A throw from before the transaction. The billing row was not written. */
 export function formatContractThrown(err: unknown): string {
-  return `${errorText(err, 'The script failed.')} Nothing was written.`;
+  return `${sanitizeOperatorError(err)} Nothing was written.`;
 }
 
-function errorText(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message !== '' ? err.message : fallback;
+/** A short message. Stripe keys and request dumps are not operator output. */
+export function sanitizeOperatorError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : '';
+  const cleaned = raw
+    .replace(/[sr]k_(?:live|test)_[A-Za-z0-9]+/g, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300);
+  return cleaned || 'The service returned an unexpected error.';
 }
 
 export async function runManualBillingUpdate({
@@ -513,55 +630,4 @@ function expectedStatus(from: string | undefined): {
     : { condition: `${fence} AND attribute_not_exists(subscriptionStatus)`, values: {} };
 }
 
-/**
- * Stripe's minor-unit exponent. Most currencies use 2. The zero-decimal and
- * three-decimal sets are the ones Stripe bills that way. Anything else uses 2.
- *
- * ISK and UGX are left on the two-decimal path. Stripe's API still sends them
- * as two-decimal amounts (500 is 5.00), even though cash has no minor unit.
- */
-const ZERO_DECIMAL_CURRENCIES = new Set([
-  'BIF',
-  'CLP',
-  'DJF',
-  'GNF',
-  'JPY',
-  'KMF',
-  'KRW',
-  'MGA',
-  'PYG',
-  'RWF',
-  'VND',
-  'VUV',
-  'XAF',
-  'XOF',
-  'XPF',
-]);
-const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
-const CURRENCY_SYMBOLS: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', JPY: '¥' };
-
-/** `2500` USD is `$25.00 USD`. The amount argument is minor units. */
-export function formatInvoiceAmount(amountMinor: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const digits = THREE_DECIMAL_CURRENCIES.has(code) ? 3 : ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2;
-  const negative = amountMinor < 0;
-  const abs = Math.abs(Math.trunc(amountMinor));
-  const scale = 10 ** digits;
-  const whole = Math.trunc(abs / scale);
-  const fraction = digits === 0 ? '' : `.${String(abs % scale).padStart(digits, '0')}`;
-  const symbol = CURRENCY_SYMBOLS[code] ?? '';
-  return `${negative ? '-' : ''}${symbol}${whole}${fraction} ${code}`;
-}
-
-/** Lines the operator sees. Amounts are major units. Nothing here changes an invoice. */
-export function describeOpenInvoices(invoices: ContractOpenInvoice[]): string[] {
-  if (invoices.length === 0) return ['  invoices on this subscription: none'];
-  return [
-    '  invoices on this subscription (left as they are):',
-    ...invoices.map((invoice) => {
-      const due = invoice.dueDate ? `, due ${invoice.dueDate}` : '';
-      const kind = invoice.status === 'draft' ? ', draft' : '';
-      return `    ${invoice.id}: ${formatInvoiceAmount(invoice.amount, invoice.currency)}${due}${kind}`;
-    }),
-  ];
-}
+export { describeOpenInvoices, formatInvoiceAmount };

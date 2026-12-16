@@ -12,6 +12,9 @@ import type Stripe from 'stripe';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractSubscriptionDeps } from '@filone/backend/src/lib/contract-conversion.ts';
 import { BillingMode, SubscriptionStatus } from '@filone/shared';
+import { readFileSync } from 'node:fs';
+
+import { DELETING_ORG_TENANT_MESSAGE } from './tenant-unlock.ts';
 
 import {
   CONTRACT_FINGERPRINT_MISMATCH,
@@ -20,9 +23,12 @@ import {
   describeOpenInvoices,
   findContractReplacementRefusal,
   fingerprintContractConversion,
+  formatContractExecuteError,
   formatContractRunFailure,
   formatContractThrown,
   formatInvoiceAmount,
+  formatStageLookupFailure,
+  isDeletingOrgUnlockFailure,
   manualBillingExecuteFailure,
   planManualBilling,
   resolveStageMeterEventName,
@@ -520,6 +526,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The org is deleted or being deleted.',
+      storedSubscription: '(unavailable)',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(retrieveSubscription).not.toHaveBeenCalled();
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
@@ -583,6 +591,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The subscription or the billing row changed between the check and the write.',
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(retrieveSubscription).toHaveBeenCalledTimes(2);
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
@@ -607,6 +617,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The subscription or the billing row changed between the check and the write.',
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
@@ -728,6 +740,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The subscription belongs to a different Stripe customer.',
+      storedSubscription: '(unavailable)',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
@@ -755,6 +769,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The org is deleted or being deleted.',
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(unlockTenants).not.toHaveBeenCalled();
     expect(contractDdb.commandCalls(UpdateItemCommand)).toHaveLength(0);
@@ -782,6 +798,8 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: 'The billing row changed during the write.',
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(unlockTenants).not.toHaveBeenCalled();
   });
@@ -832,13 +850,19 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: CONTRACT_FINGERPRINT_REQUIRED,
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(
       formatContractRunFailure(asContractFailure(result), {
         stage: CONTRACT_STAGE,
         orgId: CONTRACT_ORG,
       }),
-    ).toBe(`Refused: ${CONTRACT_FINGERPRINT_REQUIRED} Nothing was written.`);
+    ).toBe(
+      `Refused: ${CONTRACT_FINGERPRINT_REQUIRED} Nothing was written.\n` +
+        '  stored subscription: sub_trial\n' +
+        `  target subscription: ${CONTRACT_SUBSCRIPTION}`,
+    );
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
@@ -892,13 +916,19 @@ describe('runContractConversion', () => {
       ok: false,
       written: false,
       refusal: CONTRACT_FINGERPRINT_MISMATCH,
+      storedSubscription: 'sub_other',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(
       formatContractRunFailure(asContractFailure(again), {
         stage: CONTRACT_STAGE,
         orgId: CONTRACT_ORG,
       }),
-    ).toBe(`Refused: ${CONTRACT_FINGERPRINT_MISMATCH} Nothing was written.`);
+    ).toBe(
+      `Refused: ${CONTRACT_FINGERPRINT_MISMATCH} Nothing was written.\n` +
+        '  stored subscription: sub_other\n' +
+        `  target subscription: ${CONTRACT_SUBSCRIPTION}`,
+    );
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
     expect(unlockTenants).not.toHaveBeenCalled();
   });
@@ -921,6 +951,8 @@ describe('runContractConversion', () => {
       written: false,
       refusal:
         'The row is already a contract on sub_other. Pass --replace-subscription sub_other, then run the dry run again.',
+      storedSubscription: 'sub_other',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
@@ -974,6 +1006,8 @@ describe('runContractConversion', () => {
       written: false,
       refusal:
         "--replace-subscription is sub_typo, and the billing row's subscription is sub_other. Run the dry run again.",
+      storedSubscription: 'sub_other',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
     });
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
@@ -1020,6 +1054,117 @@ describe('runContractConversion', () => {
     ).rejects.toThrow('stripe down');
     expect(formatContractThrown(new Error('stripe down'))).toBe('stripe down Nothing was written.');
     expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('reports a throw from the re-check as not written', async () => {
+    const { deps, retrieveSubscription } = contractDeps();
+    retrieveSubscription
+      .mockResolvedValueOnce(contractSubscription())
+      .mockRejectedValueOnce(new Error('stripe down'));
+
+    const result = await runContractConversion({
+      ...base,
+      execute: true,
+      deps,
+      unlockTenants: async () => undefined,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      written: false,
+      storedSubscription: 'sub_trial',
+      targetSubscription: CONTRACT_SUBSCRIPTION,
+    });
+    if (result.ok || result.written !== false) throw new Error('expected a refusal');
+    expect(result.refusal).toBe('stripe down The check failed before the write.');
+    expect(contractDdb.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
+  });
+
+  it('keeps a formatting error after a commit as a written row', () => {
+    expect(formatContractExecuteError(new Error('bad output'), true)).toBe(
+      'bad output The billing row was updated. The output failed after the write.',
+    );
+  });
+
+  it('gives a stage lookup failure a message from before any write', () => {
+    expect(formatStageLookupFailure(new Error('stage missing'))).toBe(
+      'Could not read the stage before any write. stage missing Nothing was written.',
+    );
+  });
+
+  it('does not tell the operator to re-run the unlock when the org is deleting', () => {
+    const failure = new Error(`${DELETING_ORG_TENANT_MESSAGE} Tenants were not changed.`);
+    expect(isDeletingOrgUnlockFailure(failure)).toBe(true);
+    expect(
+      manualBillingExecuteFailure(failure, {
+        stage: CONTRACT_STAGE,
+        orgId: CONTRACT_ORG,
+        rowWritten: true,
+        mode: 'set',
+      }),
+    ).toStrictEqual([
+      `${DELETING_ORG_TENANT_MESSAGE} Tenants were not changed.`,
+      'The billing row was updated. Tenants were not changed because the org is being deleted, or has no profile. ' +
+        'unlock-tenants.ts uses that same deletion guard, so re-running it will not set tenants active.',
+    ]);
+  });
+});
+
+describe('findContractReplacementRefusal stored ids that cannot be named', () => {
+  it('tells the operator to repair a contract row with no subscription id', () => {
+    expect(
+      findContractReplacementRefusal(
+        { billingMode: BillingMode.Contract, subscriptionId: CONTRACT_SUBSCRIPTION },
+        CONTRACT_SUBSCRIPTION,
+      ),
+    ).toBe(
+      'The row is already a contract and has no subscription id. Repair the billing row by hand. ' +
+        'No --replace-subscription value can name a missing id.',
+    );
+  });
+
+  it('tells the operator to repair a padded stored subscription id and leaves it unchanged', () => {
+    expect(
+      findContractReplacementRefusal(
+        {
+          billingMode: BillingMode.Contract,
+          seenSubscriptionId: ' sub_B ',
+          subscriptionId: CONTRACT_SUBSCRIPTION,
+        },
+        'sub_B',
+      ),
+    ).toBe(
+      'The row is already a contract and its stored subscription id is " sub_B ", ' +
+        'which is not a subscription id --replace-subscription can pass. Repair the billing row by hand. ' +
+        'The stored value is left unchanged.',
+    );
+    const padded = fingerprintContractConversion({
+      stage: CONTRACT_STAGE,
+      orgId: CONTRACT_ORG,
+      subscriptionId: CONTRACT_SUBSCRIPTION,
+      stripeStatus: 'active',
+      storedStripeCustomerId: 'cus_any',
+      seenSubscriptionId: ' sub_B ',
+      billingMode: BillingMode.Contract,
+    });
+    const trimmed = fingerprintContractConversion({
+      stage: CONTRACT_STAGE,
+      orgId: CONTRACT_ORG,
+      subscriptionId: CONTRACT_SUBSCRIPTION,
+      stripeStatus: 'active',
+      storedStripeCustomerId: 'cus_any',
+      seenSubscriptionId: 'sub_B',
+      billingMode: BillingMode.Contract,
+    });
+    expect(padded).not.toBe(trimmed);
+  });
+});
+
+describe('unlock-tenants deletion guard', () => {
+  it('stops before probing tenants when the org is deleting', () => {
+    const source = readFileSync(new URL('../unlock-tenants.ts', import.meta.url), 'utf8');
+    expect(source).toContain('isOrgDeletedOrDeleting');
+    expect(source).toContain('DELETING_ORG_TENANT_MESSAGE');
   });
 });
 
