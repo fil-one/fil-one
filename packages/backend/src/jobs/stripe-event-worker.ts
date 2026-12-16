@@ -72,10 +72,9 @@ export async function handler(
 ): Promise<void> {
   // One message per invocation (batch size 1), so an error escaping this
   // handler returns exactly the failed event to the queue.
-  const remainingMs = context?.getRemainingTimeInMillis?.();
   for (const record of event.Records) {
     const stripeEvent = JSON.parse(record.body) as Stripe.Event;
-    await processStripeEvent(stripeEvent, remainingMs);
+    await processStripeEvent(stripeEvent, context);
     await recordEventHandled(stripeEvent);
   }
 }
@@ -103,7 +102,10 @@ async function recordEventHandled(stripeEvent: Stripe.Event): Promise<void> {
   }
 }
 
-async function processStripeEvent(stripeEvent: Stripe.Event, remainingMs?: number): Promise<void> {
+async function processStripeEvent(
+  stripeEvent: Stripe.Event,
+  context?: { getRemainingTimeInMillis?: () => number },
+): Promise<void> {
   switch (stripeEvent.type) {
     case 'customer.subscription.created':
     case 'customer.subscription.updated': {
@@ -156,7 +158,7 @@ async function processStripeEvent(stripeEvent: Stripe.Event, remainingMs?: numbe
       await holdCreatedInvoice(stripeEvent.data.object as Stripe.Invoice, {
         functionName: process.env.CONTRACT_CONVERSION_FUNCTION_NAME,
         retrieveSubscription: (id) => getStripeClient().subscriptions.retrieve(id),
-        remainingMs,
+        remainingMs: () => context?.getRemainingTimeInMillis?.(),
       });
       return;
     case 'invoice.payment_succeeded': {

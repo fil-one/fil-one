@@ -9,11 +9,7 @@ import type Stripe from 'stripe';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { priorFeeCovers } from './contract-conversion-invoice-guard.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import {
-  isIdentifiedFeeLine,
-  isMeteredUsageLine,
-  loadInvoiceLines,
-} from './contract-conversion-invoice-match.ts';
+import { loadInvoiceLines, priorLineCovers } from './contract-conversion-invoice-match.ts';
 import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
@@ -155,79 +151,145 @@ async function assertDraftsSafe(input: {
   refuseDangerousDrafts(notes, input.record, input.otherFees);
 }
 
+export interface DraftSelection {
+  selectedInvoiceId?: string;
+  excludedInvoiceIds: string[];
+  freezeInvoiceIds: string[];
+  refusal?: { code: 'invoice_already_exists' | 'adopted_invoice_ambiguous'; message: string };
+}
+
+/** The draft apply, the worker, and the cycle plan all classify with this. */
+export async function selectDrafts(
+  record: ConversionRecord,
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<DraftSelection> {
+  const notes = await draftNotes(record, subscriptionId, undefined, deps);
+  const refusal = draftRefusal(notes, record, 'duplicate');
+  const open = adoptableDrafts(notes);
+  const tagged = notes.some((note) => note.kind === 'tagged');
+  const ambiguous = open.length > 1 || (tagged && open.length > 0);
+  return {
+    ...(open.length === 1 && !refusal ? { selectedInvoiceId: open[0]?.id } : {}),
+    excludedInvoiceIds: notes.filter((note) => isExcludedDraft(note)).map((note) => note.id),
+    freezeInvoiceIds: ambiguous
+      ? notes.filter((note) => isAmbiguousFreezeTarget(note)).map((note) => note.id)
+      : [],
+    ...(refusal ? { refusal } : {}),
+  };
+}
+
+function adoptableDrafts(notes: DraftNote[]): DraftNote[] {
+  return notes.filter(
+    (note) => note.kind !== 'predecessor' && note.kind !== 'tagged' && note.kind !== 'foreign',
+  );
+}
+
+function isExcludedDraft(note: DraftNote): boolean {
+  if (note.kind === 'predecessor') return true;
+  return note.kind === 'unrelated' && note.lineCount > 0;
+}
+
+function isAmbiguousFreezeTarget(note: DraftNote): boolean {
+  if (note.kind === 'predecessor' || note.kind === 'foreign' || note.kind === 'tagged')
+    return false;
+  if (note.kind === 'unrelated' && note.lineCount > 0) return false;
+  return true;
+}
+
 async function draftNotes(
   record: ConversionRecord,
   subscriptionId: string,
   excludedInvoiceId: string | undefined,
   deps: ContractConversionDeps,
-): Promise<{ kind: DraftKind }[]> {
+): Promise<DraftNote[]> {
   const listed = await listInvoices(subscriptionId, 'draft', deps);
-  const notes: { kind: DraftKind }[] = [];
+  const notes: DraftNote[] = [];
   for (const invoice of listed) {
     if (invoice.id === excludedInvoiceId) continue;
     const full = await deps.stripe.invoices.retrieve(invoice.id);
     if (full.id === excludedInvoiceId) continue;
     if (invoiceSubscriptionId(full) !== subscriptionId) continue;
-    notes.push({ kind: await draftKind(full, record, deps) });
+    const lines = await loadInvoiceLines(full, deps);
+    notes.push({
+      id: full.id,
+      kind: classifyLoadedDraft(full, lines, record),
+      lineCount: lines.length,
+    });
   }
   return notes;
 }
 
 type DraftKind = 'foreign' | 'predecessor' | 'candidate' | 'manual_fee' | 'tagged' | 'unrelated';
 
+interface DraftNote {
+  id: string;
+  kind: DraftKind;
+  lineCount: number;
+}
+
 function refuseDangerousDrafts(
-  notes: { kind: DraftKind }[],
+  notes: DraftNote[],
   record: ConversionRecord,
   otherFees: 'duplicate' | 'any',
 ): void {
+  const refusal = draftRefusal(notes, record, otherFees);
+  if (refusal) refuseConversion(refusal.code, refusal.message);
+}
+
+function draftRefusal(
+  notes: DraftNote[],
+  record: ConversionRecord,
+  otherFees: 'duplicate' | 'any',
+): DraftSelection['refusal'] {
   if (notes.some((note) => note.kind === 'foreign')) {
-    refuseConversion('invoice_already_exists', 'A draft belongs to another conversion.');
+    return { code: 'invoice_already_exists', message: 'A draft belongs to another conversion.' };
   }
   const fees = notes.filter((note) => note.kind === 'candidate' || note.kind === 'manual_fee');
   const feeLimit = otherFees === 'any' ? 0 : 1;
   if (fees.length > feeLimit) {
-    refuseConversion(
-      'invoice_already_exists',
-      'More than one invoice covers the approved first period.',
-    );
+    return {
+      code: 'invoice_already_exists',
+      message: 'More than one invoice covers the approved first period.',
+    };
   }
   if (
     record.material.charges.firstInvoiceKind === 'full_period' &&
     notes.some((note) => note.kind === 'manual_fee')
   ) {
-    refuseConversion(
-      'invoice_already_exists',
-      'A manual invoice already covers the approved first period.',
-    );
+    return {
+      code: 'invoice_already_exists',
+      message: 'A manual invoice already covers the approved first period.',
+    };
   }
   const tagged = notes.some((note) => note.kind === 'tagged');
   const unmarked = notes.some(
     (note) => note.kind === 'unrelated' || note.kind === 'candidate' || note.kind === 'manual_fee',
   );
   if (tagged && unmarked) {
-    refuseConversion(
-      'adopted_invoice_ambiguous',
-      'The subscription has a tagged draft and an unmarked draft.',
-    );
+    return {
+      code: 'adopted_invoice_ambiguous',
+      message: 'The subscription has a tagged draft and an unmarked draft.',
+    };
   }
-  if (record.material.charges.firstInvoiceKind === 'full_period') return;
+  if (record.material.charges.firstInvoiceKind === 'full_period') return undefined;
   const open = notes.filter((note) => note.kind !== 'predecessor' && note.kind !== 'tagged');
   if (open.length > 1) {
-    refuseConversion(
-      'adopted_invoice_ambiguous',
-      'The adopted subscription has more than one unmarked draft.',
-    );
+    return {
+      code: 'adopted_invoice_ambiguous',
+      message: 'The adopted subscription has more than one unmarked draft.',
+    };
   }
+  return undefined;
 }
 
-async function draftKind(
+export function classifyLoadedDraft(
   invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
   record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<DraftKind> {
+): DraftKind {
   const owner = invoice.metadata?.filone_conversion_id;
   if (owner && owner !== record.conversionId) return 'foreign';
-  const lines = await loadInvoiceLines(invoice, deps);
   if (isZeroPredecessor(invoice, lines, record)) return 'predecessor';
   if (isCycleCandidate(invoice, lines, record)) return 'candidate';
   if (manualFeeCovers(lines, record)) return 'manual_fee';
@@ -258,24 +320,7 @@ function approvedFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord)
 function manualFeeCovers(lines: Stripe.InvoiceLineItem[], record: ConversionRecord): boolean {
   const start = unix(record.material.charges.firstInvoice.periodStart);
   const end = unix(record.material.charges.firstInvoice.periodEnd);
-  return lines.some((line) => draftFeeOrUnverified(line, record, start, end));
-}
-
-function draftFeeOrUnverified(
-  line: Stripe.InvoiceLineItem,
-  record: ConversionRecord,
-  start: number,
-  end: number,
-): boolean {
-  if (isMeteredUsageLine(line, record)) return false;
-  const amount = line.amount ?? 0;
-  if (amount === 0) return false;
-  if (isIdentifiedFeeLine(line, record)) {
-    if (!line.period) return true;
-    return line.period.start < end && line.period.end > start;
-  }
-  // A nonzero line that is not the fee and not the meter fails closed.
-  return true;
+  return lines.some((line) => priorLineCovers(line, record, start, end));
 }
 
 function isZeroPredecessor(

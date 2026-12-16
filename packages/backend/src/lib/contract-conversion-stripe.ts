@@ -77,11 +77,17 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
     },
     events: {
       list: async (params) => {
-        const page = await stripe.events.list({ type: params.type, limit: params.limit });
+        const page = await stripe.events.list({
+          type: params.type,
+          limit: params.limit,
+          ...(params.created ? { created: params.created } : {}),
+          ...(params.starting_after ? { starting_after: params.starting_after } : {}),
+        });
         return {
           data: page.data.map((event) => ({
             id: event.id,
             type: event.type,
+            created: event.created,
             data: {
               object: {
                 id:

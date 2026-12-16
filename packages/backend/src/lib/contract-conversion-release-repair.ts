@@ -94,8 +94,9 @@ export async function rejectStoredMismatch(
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
-  const liveAmount = String(live.amount_due ?? '');
-  if (liveAmount !== mismatch.amountCents) {
+  if (mismatch.review === 'pending') {
+    await refreshPendingReview(record, mismatch, live, deps);
+  } else if (String(live.amount_due ?? '') !== mismatch.amountCents) {
     await refreshPendingReview(record, mismatch, live, deps);
   }
   if (input.reviewedAmountCents !== mismatch.amountCents) {
@@ -130,9 +131,10 @@ async function refreshPendingReview(
   mismatch: NonNullable<ConversionRecord['invoiceMismatch']>,
   live: Stripe.Invoice,
   deps: ContractConversionDeps,
-): Promise<never> {
+): Promise<void> {
   const lines = await loadInvoiceLines(live, deps);
   const pending = pendingMismatchState(live, record, lines, mismatch.reason);
+  if (sameReviewEvidence(mismatch, pending)) return;
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -162,7 +164,21 @@ async function refreshPendingReview(
   }
   refuseConversion(
     'review_refreshed',
-    'The invoice amount changed. Review the current invoice before releasing it.',
+    'The invoice changed. Review the current invoice before releasing it.',
+  );
+}
+
+function sameReviewEvidence(
+  stored: NonNullable<ConversionRecord['invoiceMismatch']>,
+  pending: NonNullable<ConversionRecord['invoiceMismatch']>,
+): boolean {
+  return (
+    stored.amountCents === pending.amountCents &&
+    stored.currency === pending.currency &&
+    (stored.dueDate ?? null) === (pending.dueDate ?? null) &&
+    stored.lineFingerprint === pending.lineFingerprint &&
+    stored.snapshotDigest === pending.snapshotDigest &&
+    JSON.stringify(stored.lines ?? []) === JSON.stringify(pending.lines ?? [])
   );
 }
 

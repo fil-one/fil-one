@@ -11,11 +11,14 @@ import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   assertApprovedPeriodClear,
+  assertClearExcept,
   assertInvoicesSafe,
+  selectDrafts,
 } from './contract-conversion-invoice-preflight.ts';
 import {
   invoiceMatchesApproved,
   invoiceMismatch,
+  isIdentifiedFeeLine,
   liveInvoiceLines,
   loadInvoiceLines,
   pendingMismatchState,
@@ -71,33 +74,19 @@ async function holdAdoptedDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
-  if (unmarked.length > 1) {
-    refuseConversion(
-      'adopted_invoice_ambiguous',
-      'The adopted subscription has more than one unmarked draft.',
-    );
-  }
-  const draft = unmarked[0];
-  if (!draft) {
+  const selection = await selectDrafts(record, subscriptionId, deps);
+  if (selection.refusal) refuseConversion(selection.refusal.code, selection.refusal.message);
+  const draftId = selection.selectedInvoiceId;
+  if (!draftId) {
     await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
     await createHeldInvoice(record, subscriptionId, deps);
     return;
   }
+  const draft = await deps.stripe.invoices.retrieve(draftId);
   await assertApprovedPeriodClear(record, subscriptionId, draft.id, deps);
   await checkpointDraft(record, draft.id, deps);
   const held = await holdDraftInvoice(draft, record, deps);
   record.firstInvoice = await finishDraft(held, record, deps);
-}
-
-/** How many unmarked drafts the adopted subscription has. Webhook holds use this. */
-export async function unmarkedDraftCount(
-  subscriptionId: string,
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<number> {
-  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
-  return unmarked.length;
 }
 
 async function holdDraftInvoice(
@@ -281,6 +270,7 @@ async function addFeeLine(
     refuseConversion('invoice_mismatch', 'The approved first invoice has no fee line.');
   }
   await assertInvoicesSafe(record, deps);
+  await assertFeeDraftStillEmpty(invoiceId, record, deps);
   // Amount and a recurring price cannot go together. The stub is an amount.
   const created = await deps.stripe.invoiceItems.create(
     {
@@ -313,12 +303,26 @@ function createdItemId(created: unknown): string {
   refuseConversion('invoice_not_held', 'Stripe did not return the fee invoice item.');
 }
 
-export async function unmarkedDrafts(
-  subscriptionId: string,
+async function assertFeeDraftStillEmpty(
+  invoiceId: string,
   record: ConversionRecord,
   deps: ContractConversionDeps,
-): Promise<Stripe.Invoice[]> {
-  return draftsFor(subscriptionId, record, deps, 'unmarked');
+): Promise<void> {
+  const subscriptionId = requiredSubscription(record);
+  const invoice = await deps.stripe.invoices.retrieve(invoiceId);
+  if (invoice.status !== 'draft') {
+    refuseConversion('invoice_not_draft', 'The fee draft is no longer a draft.');
+  }
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (lines.some((line) => lineBlocksTheFee(line, record))) {
+    refuseConversion('invoice_already_exists', 'The draft already has a fee or a credit.');
+  }
+  await assertClearExcept(record, subscriptionId, invoiceId, deps);
+}
+
+function lineBlocksTheFee(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
+  if ((line.amount ?? 0) !== 0) return true;
+  return isIdentifiedFeeLine(line, record);
 }
 
 async function draftsFor(

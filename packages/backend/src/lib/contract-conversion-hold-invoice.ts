@@ -7,6 +7,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { assertRecoverableHold } from './contract-conversion-hold-recover.ts';
 import {
   freezeUnmarkedDrafts,
   fullPeriodHold,
@@ -180,6 +181,10 @@ async function finishHold(
   invoiceId: string;
   alert?: string;
 }> {
+  const recoverable = await assertRecoverableHold(record, invoice, deps);
+  if (recoverable === 'not_draft') {
+    return { ...heldResult(invoice.id, false), alert: 'invoice_not_draft' };
+  }
   try {
     await holdDraft(invoice, record, deps);
     const read = await deps.stripe.invoices.retrieve(invoice.id);

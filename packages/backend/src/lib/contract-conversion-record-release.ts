@@ -251,7 +251,13 @@ export async function confirmStoredHold(
   } catch (error) {
     if (!isConditional(error)) throw error;
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
-    return current?.invoiceHeld === true && current.firstInvoice?.id === invoice.id;
+    return (
+      current?.invoiceHeld === true &&
+      current.firstInvoice?.id === invoice.id &&
+      current.firstInvoice.amountCents === invoice.amountCents &&
+      current.holdSnapshot?.invoiceId === invoice.id &&
+      current.holdSnapshot.amountCents === invoice.amountCents
+    );
   }
 }
 

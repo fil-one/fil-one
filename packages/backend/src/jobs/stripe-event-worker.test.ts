@@ -3784,7 +3784,7 @@ describe('stripe-event-worker handler', () => {
       await expect(deliver()).rejects.toThrow('hold down');
       expect(warned).toHaveBeenCalledWith(
         '[contract-billing] alert',
-        expect.objectContaining({ reason: 'first_invoice_not_held', invoiceId: 'in_held' }),
+        expect.objectContaining({ reason: 'hold_invoke_failed', invoiceId: 'in_held' }),
       );
 
       await deliver();

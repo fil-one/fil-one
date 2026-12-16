@@ -8,7 +8,7 @@
 import type Stripe from 'stripe';
 
 import { decideContractMeter } from './contract-billing.ts';
-import { assertUsableDefaultCard } from './contract-card-guard.ts';
+import { assertUsableDefaultCard, CARD_CHANGED_NEXT } from './contract-card-guard.ts';
 import { rememberCardIntent } from './contract-conversion-card-intent.ts';
 import { defaultPaymentMethodId } from './contract-conversion-load.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
@@ -467,6 +467,7 @@ async function setCustomerCard(
   await recheckLiveSubscription(record, deps);
   const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) return;
+  await assertUsableDefaultCard(record, deps);
   const customer = await deps.stripe.customers.retrieve(
     record.material.snapshot.storedStripeCustomerId,
   );
@@ -475,7 +476,6 @@ async function setCustomerCard(
     record.provenCardPaymentMethodId = methodId;
     return;
   }
-  await assertUsableDefaultCard(record, deps);
   const intent = await rememberCardIntent(deps.dynamo, deps.billingTableName, {
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -485,15 +485,27 @@ async function setCustomerCard(
   if (intent === 'conflict') {
     refuseConversion(
       'card_changed',
-      'The customer default card changed after it was set. The preview must be approved again.',
+      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
     );
   }
   if (intent === 'stored') record.version += 1;
+  if (intent === 'present') await copyStoredVersion(record, deps);
   record.cardSetIntentId = methodId;
   await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
     invoice_settings: { default_payment_method: methodId },
   });
   record.provenCardPaymentMethodId = methodId;
+}
+
+async function copyStoredVersion(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  if (fresh) record.version = fresh.version;
 }
 
 function requiredSubscription(record: ConversionRecord): string {

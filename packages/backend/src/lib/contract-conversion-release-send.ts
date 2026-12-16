@@ -241,6 +241,9 @@ export async function reconcileEmailSend(
   if (!deps.approverAllowlist.includes(input.actor.id)) {
     refuseConversion('approver_not_allowed', 'The actor is not on the approver list.');
   }
+  if (!deps.applyEnabled) {
+    refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
+  }
   if (input.evidence.trim() === '') {
     refuseConversion(
       'invoice_send_unreconciled',
@@ -259,7 +262,7 @@ export async function reconcileEmailSend(
   if (record.releasingUntil && record.releasingUntil >= deps.now.toISOString()) {
     refuseConversion('invoice_send_unreconciled', 'A release is still in progress.');
   }
-  const evidence = await invoiceSendEvidence(invoiceId, deps);
+  const evidence = await invoiceSendEvidence(invoiceId, record.emailSendPreparedAt, deps);
   if (evidence === 'unknown') {
     refuseConversion('invoice_send_unreconciled', 'Stripe send evidence could not be read.');
   }
@@ -286,24 +289,88 @@ export async function reconcileEmailSend(
   return { ok: true, action: 'reconcile_send', emailSendState: state };
 }
 
+const EVENT_RETENTION_MS = 29 * 24 * 60 * 60 * 1000;
+const EVENT_MARGIN_MS = 5 * 60 * 1000;
+const EVENT_PAGE_LIMIT = 10;
+
 async function invoiceSendEvidence(
   invoiceId: string,
+  preparedAt: string | undefined,
   deps: ContractConversionDeps,
 ): Promise<'sent' | 'unsent' | 'unknown'> {
+  const gte = sendEvidenceSince(preparedAt, deps.now);
+  if (gte === undefined) return 'unknown';
   try {
-    const page = await deps.stripe.events.list({ type: 'invoice.sent', limit: 100 });
-    if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean' || page.has_more) {
-      return 'unknown';
-    }
-    const sent = page.data.some((event) => {
-      if (event.type !== 'invoice.sent') return false;
-      const object = event.data?.object;
-      return object?.id === invoiceId;
-    });
-    return sent ? 'sent' : 'unsent';
+    return await readSendEvents(invoiceId, gte, deps);
   } catch {
     return 'unknown';
   }
+}
+
+function sendEvidenceSince(preparedAt: string | undefined, now: Date): number | undefined {
+  if (!preparedAt) return undefined;
+  const preparedMs = Date.parse(preparedAt);
+  if (!Number.isFinite(preparedMs)) return undefined;
+  if (preparedMs < now.getTime() - EVENT_RETENTION_MS) return undefined;
+  return Math.floor((preparedMs - EVENT_MARGIN_MS) / 1000);
+}
+
+async function readSendEvents(
+  invoiceId: string,
+  gte: number,
+  deps: ContractConversionDeps,
+): Promise<'sent' | 'unsent' | 'unknown'> {
+  let startingAfter: string | undefined;
+  let saw = false;
+  for (let pageNumber = 0; pageNumber < EVENT_PAGE_LIMIT; pageNumber += 1) {
+    const page = await deps.stripe.events.list({
+      type: 'invoice.sent',
+      limit: 100,
+      created: { gte },
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    const read = readSendPage(page, invoiceId, gte);
+    if (read === 'unknown') return 'unknown';
+    if (read === 'sent') saw = true;
+    if (!page.has_more) return saw ? 'sent' : 'unsent';
+    const cursor = page.data.at(-1)?.id;
+    if (!cursor || cursor === startingAfter) return 'unknown';
+    startingAfter = cursor;
+  }
+  return 'unknown';
+}
+
+function readSendPage(
+  page: { data: unknown; has_more: unknown },
+  invoiceId: string,
+  gte: number,
+): 'sent' | 'unsent' | 'unknown' {
+  if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean') return 'unknown';
+  let saw = false;
+  for (const event of page.data) {
+    const id = sentInvoiceId(event, gte);
+    if (id === undefined) return 'unknown';
+    if (id === invoiceId) saw = true;
+  }
+  return saw ? 'sent' : 'unsent';
+}
+
+function sentInvoiceId(event: unknown, gte: number): string | null | undefined {
+  const record = asRecord(event);
+  if (!record) return undefined;
+  if (record.type !== 'invoice.sent') return null;
+  if (typeof record.created !== 'number') return undefined;
+  if (record.created < gte) return null;
+  const data = asRecord(record.data);
+  const object = asRecord(data?.object);
+  const id = object?.id;
+  if (typeof id !== 'string' || id === '') return undefined;
+  return id;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  return value as Record<string, unknown>;
 }
 
 async function commitReconciledSend(

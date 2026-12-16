@@ -114,7 +114,7 @@ async function adoptExistingInvoice(
     invoiceId: read.id,
     version: record.version,
   });
-  if (claimed === 'other') return winnerInvoice(record, deps);
+  if (claimed === 'other') return winnerInvoice(record, stored, deps);
   if (claimed === 'claimed') record.version += 1;
   if (claimed === 'same') await copyVersion(record, deps);
   record.firstInvoice = stored;
@@ -123,6 +123,7 @@ async function adoptExistingInvoice(
 
 async function winnerInvoice(
   record: ConversionRecord,
+  confirming: StoredInvoice,
   deps: ContractConversionDeps,
 ): Promise<StoredInvoice> {
   const winner = await conversionStore(deps.dynamo, deps.billingTableName).get(
@@ -135,7 +136,7 @@ async function winnerInvoice(
       'A different invoice is already stored for this conversion.',
     );
   }
-  if (record.firstInvoice && record.firstInvoice.id !== winner.firstInvoice.id) {
+  if (winner.firstInvoice.id !== confirming.id) {
     refuseConversion(
       'invoice_not_held',
       'A different invoice is already stored for this conversion.',

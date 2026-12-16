@@ -116,8 +116,18 @@ export interface ConversionStripe extends ContractStripeReader {
     }>;
   };
   events: {
-    list(params: { type: string; limit: number }): Promise<{
-      data: { id?: string; type?: string; data?: { object?: { id?: string } } }[];
+    list(params: {
+      type: string;
+      limit: number;
+      created?: { gte: number };
+      starting_after?: string;
+    }): Promise<{
+      data: {
+        id?: string;
+        type?: string;
+        created?: number;
+        data?: { object?: { id?: string } };
+      }[];
       has_more: boolean;
     }>;
   };
@@ -133,7 +143,7 @@ export interface ConversionStripe extends ContractStripeReader {
 
 export interface ContractConversionDeps {
   now: Date;
-  /** A fresh clock read immediately before subscriptions.create. Tests advance it. */
+  /** A fresh clock read before the anchor check and subscriptions.create. Tests advance it. */
   clock?: () => Date;
   dynamo: DynamoDBClient;
   billingTableName: string;

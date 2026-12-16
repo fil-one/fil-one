@@ -119,25 +119,9 @@ function completeHold(payload: Uint8Array | undefined, requestedInvoiceId: strin
   );
 }
 
-function invokeError(detail: string, payload: Uint8Array | undefined, requestedId: string): Error {
-  if (laterInvoicePayload(payload, requestedId)) return new Error('hold_invoke_failed');
+function invokeError(detail: string): Error {
   if (detail === 'timeout') return new Error('hold_invoice failed: timeout');
   return new Error(`hold_invoice failed: ${detail}`);
-}
-
-function laterInvoicePayload(payload: Uint8Array | undefined, requestedId: string): boolean {
-  if (!payload || payload.length === 0) return false;
-  let body: unknown;
-  try {
-    body = JSON.parse(Buffer.from(payload).toString('utf8'));
-  } catch {
-    return false;
-  }
-  if (typeof body !== 'object' || body === null) return false;
-  if ('laterInvoice' in body && body.laterInvoice === true) return true;
-  return (
-    'invoiceId' in body && typeof body.invoiceId === 'string' && body.invoiceId !== requestedId
-  );
 }
 
 function isTimeoutPayload(payload: Uint8Array | undefined): boolean {
@@ -182,16 +166,17 @@ export async function holdCreatedInvoice(
   deps: {
     functionName: string | undefined;
     retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
-    remainingMs?: number;
+    remainingMs?: number | (() => number | undefined);
   },
 ): Promise<void> {
   const subscriptionId = invoiceSubscriptionId(invoice);
   if (!subscriptionId || !invoice.id) return;
   const subscription = await deps.retrieveSubscription(subscriptionId);
+  const remaining = readRemaining(deps.remainingMs);
   const conversionId = subscription.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
   const orgId = subscription.metadata?.orgId;
   if (!conversionId || !orgId) return;
-  const hold = conversionHoldInvoker(deps.functionName, deps.remainingMs);
+  const hold = conversionHoldInvoker(deps.functionName, remaining);
   let outcome: { alert?: string } | void;
   try {
     outcome = await hold.invoke({
@@ -219,9 +204,22 @@ export async function holdCreatedInvoice(
   });
 }
 
+function readRemaining(remainingMs?: number | (() => number | undefined)): number | undefined {
+  return typeof remainingMs === 'function' ? remainingMs() : remainingMs;
+}
+
+const KNOWN_REFUSAL = /^hold_invoice failed: ([a-z][a-z0-9_]*)$/;
+
 function failedHoldReason(error: unknown): string {
-  if (error instanceof Error && error.message === 'hold_invoke_failed') return 'hold_invoke_failed';
-  return 'first_invoice_not_held';
+  if (!(error instanceof Error)) return 'hold_invoke_failed';
+  if (error.message === 'first_invoice_not_held') return 'first_invoice_not_held';
+  const match = KNOWN_REFUSAL.exec(error.message);
+  if (!match) return 'hold_invoke_failed';
+  const code = match[1] ?? 'hold_invoke_failed';
+  if (code === 'timeout' || code === 'unconfigured' || code === 'unhandled') {
+    return 'hold_invoke_failed';
+  }
+  return code;
 }
 
 async function alertFailedHold(held: {
@@ -268,14 +266,14 @@ export function conversionHoldInvoker(
         { abortSignal: AbortSignal.timeout(budget) },
       );
       if (response.FunctionError) {
-        throw invokeError(response.FunctionError, response.Payload, payload.invoiceId);
+        throw invokeError(response.FunctionError);
       }
       if (isTimeoutPayload(response.Payload)) {
-        throw invokeError('timeout', response.Payload, payload.invoiceId);
+        throw invokeError('timeout');
       }
       const complete = completeHold(response.Payload, payload.invoiceId);
       const failure = holdInvokeFailure(undefined, response.Payload);
-      if (failure) throw invokeError(failure, response.Payload, payload.invoiceId);
+      if (failure) throw invokeError(failure);
       if (!complete) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);
       if (alert) return { alert };

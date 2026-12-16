@@ -228,8 +228,9 @@ export function isMeteredUsageLine(
 }
 
 /**
- * Prior billing is an overlapping fee line. A metered line is not. A nonzero
- * line that is neither the fee nor the meter fails closed.
+ * Prior billing is an overlapping fee line. A metered line is not. An
+ * unidentified nonzero line covers only when its period overlaps. A line with
+ * no period fails closed.
  */
 export function priorLineCovers(
   line: Stripe.InvoiceLineItem,
@@ -239,12 +240,13 @@ export function priorLineCovers(
 ): boolean {
   if (isMeteredUsageLine(line, record)) return false;
   const amount = line.amount ?? 0;
+  if (amount === 0) return false;
   if (isIdentifiedFeeLine(line, record)) {
-    if (amount === 0) return false;
     if (!line.period) return true;
     return line.period.start < end && line.period.end > start;
   }
-  return amount !== 0;
+  if (!line.period) return true;
+  return line.period.start < end && line.period.end > start;
 }
 
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {

@@ -7,9 +7,8 @@ import type Stripe from 'stripe';
 
 import { planCycleHold, type CyclePlan } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { unmarkedDrafts } from './contract-conversion-invoice-draft.ts';
 import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
-import { hasPriorFee } from './contract-conversion-invoice-preflight.ts';
+import { hasPriorFee, selectDrafts } from './contract-conversion-invoice-preflight.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { retryNotedMismatch } from './contract-conversion-stub-hold.ts';
 import { CONTRACT_CONVERSION_METADATA_KEY, refuseConversion } from './contract-conversion-terms.ts';
@@ -73,8 +72,11 @@ export async function freezeUnmarkedDrafts(
   deps: ContractConversionDeps,
 ): Promise<void> {
   if (!record.stripeSubscriptionId) return;
-  const drafts = await unmarkedDrafts(record.stripeSubscriptionId, record, deps);
-  for (const draft of drafts) await freezeOwnedDraft(draft, record, deps);
+  const selection = await selectDrafts(record, record.stripeSubscriptionId, deps);
+  for (const invoiceId of selection.freezeInvoiceIds) {
+    const draft = await deps.stripe.invoices.retrieve(invoiceId);
+    await freezeOwnedDraft(draft, record, deps);
+  }
 }
 
 export async function fullPeriodHold(

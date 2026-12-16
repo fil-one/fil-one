@@ -162,7 +162,8 @@ describe('holdCreatedInvoice', () => {
       FunctionError: 'Unhandled',
       Payload: Buffer.from(JSON.stringify({ errorMessage: 'secret-payload' })),
     });
-    expect(reasons).toContain('first_invoice_not_held');
+    expect(reasons).toContain('hold_invoke_failed');
+    expect(reasons).not.toContain('first_invoice_not_held');
     expect(JSON.stringify(reasons)).not.toContain('secret-payload');
   });
 
@@ -175,15 +176,17 @@ describe('holdCreatedInvoice', () => {
         }),
       ),
     });
-    expect(reasons).toContain('first_invoice_not_held');
+    expect(reasons).toContain('hold_invoke_failed');
+    expect(reasons).not.toContain('first_invoice_not_held');
     expect(JSON.stringify(reasons)).not.toContain('Task timed out');
   });
 
-  it('throws when the invoke returns ok false', async () => {
+  it('surfaces the refusal code when the invoke returns ok false', async () => {
     const reasons = await failedHold({
-      Payload: Buffer.from(JSON.stringify({ ok: false, code: 'invoice_not_draft' })),
+      Payload: Buffer.from(JSON.stringify({ ok: false, code: 'invoice_not_held' })),
     });
-    expect(reasons).toContain('first_invoice_not_held');
+    expect(reasons).toContain('invoice_not_held');
+    expect(reasons).not.toContain('first_invoice_not_held');
   });
 
   it('alerts a clean incomplete body and does not throw', async () => {
@@ -215,7 +218,7 @@ describe('holdCreatedInvoice', () => {
     const reasons = warn.mock.calls
       .filter((call) => call[0] === '[contract-billing] alert')
       .map((call) => (call[1] as { reason?: string }).reason);
-    expect(reasons).toStrictEqual(['first_invoice_not_held']);
+    expect(reasons).toStrictEqual(['hold_invoke_failed']);
     warn.mockRestore();
   });
 
@@ -247,10 +250,16 @@ describe('holdCreatedInvoice', () => {
     warn.mockRestore();
   });
 
-  it('uses neutral text when the invoke fails for a later invoice', async () => {
+  it('uses neutral text when a later invoice invoke fails without a first-invoice id', async () => {
     mockLambdaSend.mockResolvedValue({
       FunctionError: 'Unhandled',
-      Payload: Buffer.from(JSON.stringify({ laterInvoice: true, invoiceId: 'in_later' })),
+      Payload: Buffer.from(
+        JSON.stringify({
+          errorType: 'Error',
+          errorMessage: 'The later invoice was not held',
+          trace: ['Error: The later invoice was not held', '    at Runtime.handler'],
+        }),
+      ),
     });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await expect(
@@ -258,12 +267,42 @@ describe('holdCreatedInvoice', () => {
         functionName: 'ContractConversion',
         retrieveSubscription,
       }),
-    ).rejects.toThrow('hold_invoke_failed');
+    ).rejects.toThrow('hold_invoice failed: Unhandled');
     const reasons = warn.mock.calls
       .filter((call) => call[0] === '[contract-billing] alert')
       .map((call) => (call[1] as { reason?: string }).reason);
     expect(reasons).toStrictEqual(['hold_invoke_failed']);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('later invoice');
     warn.mockRestore();
+  });
+
+  it('reads the remaining time after the subscription lookup', async () => {
+    mockLambdaSend.mockResolvedValue({
+      Payload: Buffer.from(
+        JSON.stringify({
+          ok: true,
+          action: 'hold_invoice',
+          held: true,
+          invoiceId: 'in_any',
+        }),
+      ),
+    });
+    let lookedUp = false;
+    const remaining = vi.fn(() => {
+      expect(lookedUp).toBe(true);
+      return 60_000;
+    });
+    await holdCreatedInvoice(invoice('sub_new'), {
+      functionName: 'ContractConversion',
+      retrieveSubscription: async () => {
+        lookedUp = true;
+        return {
+          metadata: { filone_conversion_id: 'cc_any', orgId: 'any-org' },
+        } as unknown as Stripe.Subscription;
+      },
+      remainingMs: remaining,
+    });
+    expect(remaining).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the alert when the held invoice is not the event invoice', async () => {

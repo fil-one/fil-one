@@ -218,7 +218,8 @@ function assertAnchorStillAhead(record: ConversionRecord, deps: ContractConversi
     record.completedSteps.includes('adopt_verify') ||
     Boolean(record.stripeSubscriptionId);
   if (subscriptionReady) return;
-  if (record.material.anchorAt < deps.now.toISOString()) {
+  const now = deps.clock?.() ?? deps.now;
+  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
     refuseConversion(
       'anchor_passed',
       'The stored billing anchor has passed. Preview again before applying.',

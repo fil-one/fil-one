@@ -10,6 +10,7 @@
 import { Resource } from 'sst';
 
 import { readFreshClock } from '../lib/contract-conversion-clock.ts';
+import type { ContractConversionDeps } from '../lib/contract-conversion-deps.ts';
 import { adaptStripe } from '../lib/contract-conversion-stripe.ts';
 import {
   dispatchContractConversion,
@@ -24,9 +25,12 @@ import {
   isStripeResourceMissing,
 } from '../lib/stripe-client.ts';
 
-export async function handler(event: unknown): Promise<ConversionOutcome> {
+export async function handler(
+  event: unknown,
+  deps: ContractConversionDeps = dependencies(),
+): Promise<ConversionOutcome> {
   try {
-    return await dispatchContractConversion(event, dependencies());
+    return await dispatchContractConversion(event, deps);
   } catch (error) {
     if (error instanceof ContractConversionRefused) {
       return {

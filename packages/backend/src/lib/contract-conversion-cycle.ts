@@ -10,7 +10,10 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { assertApprovedPeriodClear } from './contract-conversion-invoice-preflight.ts';
+import {
+  assertApprovedPeriodClear,
+  classifyLoadedDraft,
+} from './contract-conversion-invoice-preflight.ts';
 import {
   holdReadBack,
   invoiceMatchesApproved,
@@ -195,46 +198,13 @@ function classifyCycle(
   lines: Stripe.InvoiceLineItem[],
   record: ConversionRecord,
 ): CycleKind {
-  const owner = invoice.metadata?.filone_conversion_id;
-  if (owner && owner !== record.conversionId) return 'foreign';
-  if (isZeroPredecessor(invoice, lines, record)) return 'predecessor';
+  const kind = classifyLoadedDraft(invoice, lines, record);
+  if (kind === 'foreign') return 'foreign';
+  if (kind === 'predecessor') return 'predecessor';
   if (lines.length === 0) return 'empty';
-  if (!isApprovedCycle(invoice, lines, record)) {
-    return invoice.status === 'draft' ? 'other' : 'ignore';
-  }
-  return invoice.status === 'draft' ? 'candidate' : 'finalized';
-}
-
-function isApprovedCycle(
-  invoice: Stripe.Invoice,
-  lines: Stripe.InvoiceLineItem[],
-  record: ConversionRecord,
-): boolean {
-  if (invoice.billing_reason !== 'subscription_cycle') return false;
-  return lines.some((line) => feeLineCovers(line, record));
-}
-
-function feeLineCovers(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
-  const price = line.pricing?.price_details?.price;
-  const item = line.parent?.subscription_item_details?.subscription_item;
-  const priceMatches = typeof price === 'string' && price === record.feePriceId;
-  const itemMatches = typeof item === 'string' && item === record.feeSubscriptionItemId;
-  if (!priceMatches && !itemMatches) return false;
-  const start = unix(record.material.charges.firstInvoice.periodStart);
-  const end = unix(record.material.charges.firstInvoice.periodEnd);
-  return line.period?.start === start && line.period?.end === end;
-}
-
-function isZeroPredecessor(
-  invoice: Stripe.Invoice,
-  lines: Stripe.InvoiceLineItem[],
-  record: ConversionRecord,
-): boolean {
-  if (invoice.status !== 'draft') return false;
-  if (lines.length === 0) return false;
-  if ((invoice.amount_due ?? 0) !== 0 || (invoice.total ?? 0) !== 0) return false;
-  const anchor = unix(record.material.anchorAt);
-  return lines.every((line) => (line.period?.end ?? anchor) <= anchor);
+  if (kind === 'candidate') return invoice.status === 'draft' ? 'candidate' : 'finalized';
+  if (invoice.status !== 'draft') return 'ignore';
+  return 'other';
 }
 
 async function recordCycleMismatch(
@@ -332,8 +302,4 @@ function invoiceSubscription(invoice: Stripe.Invoice): string | undefined {
   const legacy = (invoice as { subscription?: string | { id?: string } | null }).subscription;
   if (typeof legacy === 'string') return legacy;
   return legacy?.id;
-}
-
-function unix(iso: string): number {
-  return Math.floor(Date.parse(iso) / 1000);
 }

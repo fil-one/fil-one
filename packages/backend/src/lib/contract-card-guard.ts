@@ -6,12 +6,17 @@
 // subscription charge it. Apply checks that the saved card, or the card the
 // preview already showed, is an unexpired card owned by this customer.
 
+import type Stripe from 'stripe';
+
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { defaultPaymentMethodId } from './contract-conversion-load.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 const CARD_REQUIRED = 'A card contract needs a card. It was not switched to an emailed invoice.';
+
+export const CARD_CHANGED_NEXT =
+  'Preview again and approve that preview before applying. Applying this preview again will not change the card.';
 
 export async function assertUsableDefaultCard(
   record: ConversionRecord,
@@ -29,30 +34,71 @@ export async function assertUsableDefaultCard(
   if ('deleted' in customer && customer.deleted) {
     refuseConversion('card_required', CARD_REQUIRED);
   }
+  refuseLegacySource(customer);
   const saved = record.cardPaymentMethodId;
   const live = defaultPaymentMethodId(customer);
-  if (recordedIntentMatches(record, live)) return;
-  refuseProvenCard(record, live);
-  refuseAddedDefault(
-    record.material.snapshot.defaultPaymentMethodId,
-    live,
-    saved,
-    cardDefaultProven(record, live),
-  );
-  if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
   const methodId = saved ?? record.material.snapshot.defaultPaymentMethodId;
+  if (!recordedIntentMatches(record, live)) {
+    refuseUnprovenCard(record, live, saved, methodId);
+  }
   if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
-  if (savedDefaultChanged(saved, live, record.material.snapshot.defaultPaymentMethodId)) {
+  await assertAttachedCard(methodId, customerId, deps);
+}
+
+/** A fresh charge uses the card this conversion set, and no method pinned on the subscription. */
+export async function assertReleaseCard(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
+  const customer = await deps.stripe.customers.retrieve(
+    record.material.snapshot.storedStripeCustomerId,
+  );
+  if ('deleted' in customer && customer.deleted) {
     refuseConversion(
       'card_changed',
-      'The customer default card changed after a card was saved. The preview must be approved again.',
-    );
-  } else if (!saved && live !== methodId) {
-    refuseConversion(
-      'card_required',
-      'The default card changed after the preview. It was not switched to an emailed invoice.',
+      `The customer default card changed before release. ${CARD_CHANGED_NEXT}`,
     );
   }
+  refuseLegacySource(customer);
+  const live = defaultPaymentMethodId(customer);
+  if (!record.provenCardPaymentMethodId || live !== record.provenCardPaymentMethodId) {
+    refuseConversion(
+      'card_changed',
+      `The customer default card changed before release. ${CARD_CHANGED_NEXT}`,
+    );
+  }
+  await assertAttachedCard(
+    record.provenCardPaymentMethodId,
+    record.material.snapshot.storedStripeCustomerId,
+    deps,
+  );
+  if (!record.stripeSubscriptionId) return;
+  const subscription = await deps.stripe.subscriptions.retrieve(record.stripeSubscriptionId);
+  const pinned = subscription.default_payment_method;
+  const pinnedId = typeof pinned === 'string' ? pinned : pinned?.id;
+  if (pinnedId) {
+    refuseConversion(
+      'card_changed',
+      'The subscription has a payment method pinned. Release will not charge the customer default.',
+    );
+  }
+}
+
+function refuseLegacySource(customer: Stripe.Customer | Stripe.DeletedCustomer): void {
+  if ('deleted' in customer && customer.deleted) return;
+  if (!customer.default_source) return;
+  refuseConversion(
+    'card_changed',
+    `The customer has a legacy default source. ${CARD_CHANGED_NEXT}`,
+  );
+}
+
+async function assertAttachedCard(
+  methodId: string,
+  customerId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
   const method = await deps.stripe.paymentMethods.retrieve(methodId);
   if (method.type !== 'card' || idOf(method.customer) !== customerId) {
     refuseConversion(
@@ -68,33 +114,30 @@ export async function assertUsableDefaultCard(
   }
 }
 
-/** A fresh charge uses the card this conversion set, and no method pinned on the subscription. */
-export async function assertReleaseCard(
+function refuseUnprovenCard(
   record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
-  const customer = await deps.stripe.customers.retrieve(
-    record.material.snapshot.storedStripeCustomerId,
+  live: string | null,
+  saved: string | undefined,
+  methodId: string | null,
+): void {
+  refuseProvenCard(record, live);
+  refuseAddedDefault(
+    record.material.snapshot.defaultPaymentMethodId,
+    live,
+    saved,
+    cardDefaultProven(record, live),
   );
-  if ('deleted' in customer && customer.deleted) {
-    refuseConversion('card_changed', 'The customer default card changed before release.');
-  }
-  const live = defaultPaymentMethodId(customer);
-  if (!record.provenCardPaymentMethodId || live !== record.provenCardPaymentMethodId) {
+  if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
+  if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
+  if (savedDefaultChanged(saved, live, record.material.snapshot.defaultPaymentMethodId)) {
     refuseConversion(
       'card_changed',
-      'The customer default card changed before release. The preview must be approved again.',
+      `The customer default card changed after a card was saved. ${CARD_CHANGED_NEXT}`,
     );
-  }
-  if (!record.stripeSubscriptionId) return;
-  const subscription = await deps.stripe.subscriptions.retrieve(record.stripeSubscriptionId);
-  const pinned = subscription.default_payment_method;
-  const pinnedId = typeof pinned === 'string' ? pinned : pinned?.id;
-  if (pinnedId) {
+  } else if (!saved && live !== methodId) {
     refuseConversion(
-      'card_changed',
-      'The subscription has a payment method pinned. Release will not charge the customer default.',
+      'card_required',
+      'The default card changed after the preview. It was not switched to an emailed invoice.',
     );
   }
 }
@@ -109,7 +152,7 @@ function refuseProvenCard(record: ConversionRecord, live: string | null): void {
   if (!record.provenCardPaymentMethodId || live !== record.provenCardPaymentMethodId) {
     refuseConversion(
       'card_changed',
-      'The customer default card changed after it was set. The preview must be approved again.',
+      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
     );
   }
 }
@@ -130,7 +173,7 @@ function refuseAddedDefault(
   if (proven && saved && live === saved) return;
   refuseConversion(
     'card_changed',
-    'A default card was added after a preview that had none. The preview must be approved again.',
+    `A default card was added after a preview that had none. ${CARD_CHANGED_NEXT}`,
   );
 }
 
