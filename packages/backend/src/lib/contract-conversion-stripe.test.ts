@@ -84,9 +84,15 @@ describe('adaptStripe', () => {
               data: { object: { id: '' } },
             },
             {
-              id: 'evt_text',
+              id: 'evt_space',
               type: 'invoice.sent',
               created: 3,
+              data: { object: { id: '   ' } },
+            },
+            {
+              id: 'evt_text',
+              type: 'invoice.sent',
+              created: 4,
               data: { object: { id: 'in_any' } },
             },
           ],
@@ -97,6 +103,7 @@ describe('adaptStripe', () => {
     const adapted = adaptStripe(stripe as never);
     const page = await adapted.events.list({ type: 'invoice.sent', limit: 100 });
     expect(page.data.map((event) => event.data?.object?.id)).toStrictEqual([
+      undefined,
       undefined,
       undefined,
       'in_any',

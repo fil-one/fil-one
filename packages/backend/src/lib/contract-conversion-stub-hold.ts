@@ -7,7 +7,11 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { holdReadBack, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import {
+  holdReadBack,
+  loadInvoiceLines,
+  stripeReadAt,
+} from './contract-conversion-invoice-match.ts';
 import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import {
   conversionStore,
@@ -24,6 +28,7 @@ export async function confirmStubHold(
   buildStored: (invoice: Stripe.Invoice, lines: Stripe.InvoiceLineItem[]) => StoredInvoice,
 ): Promise<StoredInvoice> {
   const read = await deps.stripe.invoices.retrieve(invoice.id);
+  const readAt = stripeReadAt(deps);
   if (read.status !== 'draft' || read.auto_advance !== false) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
@@ -35,7 +40,7 @@ export async function confirmStubHold(
     record,
     read,
     stored,
-    snapshot: { ...holdReadBack(read, lines), readAt: deps.now.toISOString() },
+    snapshot: { ...holdReadBack(read, lines), readAt },
     deps,
   });
 }

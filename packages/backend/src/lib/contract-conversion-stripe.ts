@@ -114,7 +114,8 @@ function idempotency(key: string | undefined): { idempotencyKey: string } | unde
 function eventObjectId(object: unknown): string | undefined {
   if (!object || typeof object !== 'object' || !('id' in object)) return undefined;
   const id = object.id;
-  return typeof id === 'string' && id !== '' ? id : undefined;
+  if (typeof id !== 'string' || id.trim() === '') return undefined;
+  return id;
 }
 
 function reusablePrice(price: Stripe.Price) {

@@ -162,6 +162,10 @@ export function holdReadBack(
   };
 }
 
+export function stripeReadAt(deps: { now: Date; clock?: () => Date }): string {
+  return (deps.clock?.() ?? deps.now).toISOString();
+}
+
 export function invoiceSnapshotDigest(
   invoice: Stripe.Invoice,
   lines: Stripe.InvoiceLineItem[],
@@ -169,10 +173,41 @@ export function invoiceSnapshotDigest(
   const rows = lines.map((line) => {
     const price = linePriceId(line) ?? '';
     const item = lineItemId(line) ?? '';
-    return `${price}|${item}|${line.period?.start ?? ''}|${line.period?.end ?? ''}|${line.amount ?? 0}`;
+    const description = line.description ?? '';
+    const quantity = line.quantity ?? '';
+    return `${price}|${item}|${line.period?.start ?? ''}|${line.period?.end ?? ''}|${line.amount ?? 0}|${description}|${quantity}`;
   });
   rows.sort();
-  return `${invoice.currency ?? ''}|${invoice.due_date ?? ''}\n${rows.join('\n')}`;
+  const header = [
+    invoice.id,
+    invoice.currency ?? '',
+    invoice.due_date ?? '',
+    invoice.amount_due ?? '',
+    invoice.total ?? '',
+    discountDigest(invoice),
+    taxDigest(invoice),
+  ].join('|');
+  return `${header}\n${rows.join('\n')}`;
+}
+
+function discountDigest(invoice: Stripe.Invoice): string {
+  const ids = (invoice.discounts ?? []).map((discount) => referenceId(discount));
+  const amounts = (invoice.total_discount_amounts ?? []).map(
+    (entry) => `${referenceId(entry.discount)}:${entry.amount}`,
+  );
+  return [...ids, ...amounts].sort().join(',');
+}
+
+function taxDigest(invoice: Stripe.Invoice): string {
+  return (invoice.total_taxes ?? [])
+    .map((entry) => `${entry.tax_rate_details?.tax_rate ?? ''}:${entry.amount}`)
+    .sort()
+    .join(',');
+}
+
+function referenceId(value: string | { id?: string } | null | undefined): string {
+  if (typeof value === 'string') return value;
+  return value?.id ?? '';
 }
 
 export function pendingMismatchState(

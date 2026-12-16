@@ -120,7 +120,7 @@ export async function adoptedStubChoice(
   subscriptionId?: string,
 ): Promise<DraftSelection> {
   const id = subscriptionId ?? record.stripeSubscriptionId;
-  if (!id) return { excludedInvoiceIds: [], freezeInvoiceIds: [] };
+  if (!id) return { excludedInvoiceIds: [], freezeInvoiceIds: [], relatedInvoiceIds: [] };
   return selectDrafts(record, id, deps);
 }
 
@@ -142,6 +142,8 @@ export interface DraftSelection {
   selectedInvoiceId?: string;
   excludedInvoiceIds: string[];
   freezeInvoiceIds: string[];
+  /** Cycle drafts and same-period manual fees. Empty stubs are not included. */
+  relatedInvoiceIds: string[];
   refusal?: { code: 'invoice_already_exists' | 'adopted_invoice_ambiguous'; message: string };
 }
 
@@ -163,6 +165,7 @@ export async function selectDrafts(
     freezeInvoiceIds: ambiguous
       ? notes.filter((note) => isAmbiguousFreezeTarget(note)).map((note) => note.id)
       : [],
+    relatedInvoiceIds: notes.filter((note) => isRelatedCandidate(note)).map((note) => note.id),
     ...(refusal ? { refusal } : {}),
   };
 }
@@ -187,6 +190,10 @@ function isAmbiguousFreezeTarget(note: DraftNote): boolean {
     return false;
   if (note.kind === 'unrelated' && note.lineCount > 0) return false;
   return true;
+}
+
+function isRelatedCandidate(note: DraftNote): boolean {
+  return note.kind === 'candidate' || note.kind === 'manual_fee';
 }
 
 async function draftNotes(
@@ -286,9 +293,11 @@ export function classifyLoadedDraft(
 ): DraftKind {
   const owner = invoice.metadata?.filone_conversion_id;
   if (owner && owner !== record.conversionId) return 'foreign';
+  // A subscription_cycle fee for the approved period is a candidate before any
+  // credit or zero-total check. A finalized one stays finalized.
+  if (isCycleCandidate(invoice, lines, record)) return 'candidate';
   if (feeHiddenOnDraft(invoice, lines, record)) return 'offset_fee';
   if (isZeroPredecessor(invoice, lines, record)) return 'predecessor';
-  if (isCycleCandidate(invoice, lines, record)) return 'candidate';
   if (manualFeeCovers(lines, record)) return 'manual_fee';
   if (owner === record.conversionId) return 'tagged';
   return 'unrelated';
@@ -325,9 +334,27 @@ function feeHiddenOnDraft(
   lines: Stripe.InvoiceLineItem[],
   record: ConversionRecord,
 ): boolean {
-  if (!lines.some((line) => isIdentifiedFeeLine(line, record))) return false;
+  const anchor = unix(record.material.anchorAt);
+  const hidden = lines.some(
+    (line) =>
+      isIdentifiedFeeLine(line, record) &&
+      feePeriodOverlapsApproved(line, record) &&
+      !isCompedFeeLine(line, anchor),
+  );
+  if (!hidden) return false;
   if (lines.some((line) => (line.amount ?? 0) < 0)) return true;
   return (invoice.amount_due ?? 0) === 0 && (invoice.total ?? 0) === 0;
+}
+
+function feePeriodOverlapsApproved(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): boolean {
+  // A fee with no period fails closed: it can still hide the approved fee.
+  if (!line.period) return true;
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  return line.period.start < end && line.period.end > start;
 }
 
 function isZeroPredecessor(
@@ -337,11 +364,23 @@ function isZeroPredecessor(
 ): boolean {
   if (invoice.status !== 'draft') return false;
   if (lines.length === 0) return false;
-  if (lines.some((line) => isIdentifiedFeeLine(line, record))) return false;
   if (lines.some((line) => (line.amount ?? 0) < 0)) return false;
   if ((invoice.amount_due ?? 0) !== 0 || (invoice.total ?? 0) !== 0) return false;
   const anchor = unix(record.material.anchorAt);
+  if (lines.some((line) => feeLineBlocksPredecessor(line, record, anchor))) return false;
   return lines.every((line) => (line.period?.end ?? anchor) <= anchor);
+}
+
+function feeLineBlocksPredecessor(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+  anchor: number,
+): boolean {
+  return isIdentifiedFeeLine(line, record) && !isCompedFeeLine(line, anchor);
+}
+
+function isCompedFeeLine(line: Stripe.InvoiceLineItem, anchor: number): boolean {
+  return (line.amount ?? 0) === 0 && (line.period?.end ?? anchor + 1) <= anchor;
 }
 
 function unix(iso: string): number {

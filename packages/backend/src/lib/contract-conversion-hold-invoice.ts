@@ -22,6 +22,7 @@ import {
   invoiceMismatch,
   loadInvoiceLines,
   pendingMismatchState,
+  stripeReadAt,
 } from './contract-conversion-invoice-match.ts';
 import { adoptedStubChoice } from './contract-conversion-invoice-preflight.ts';
 import {
@@ -184,6 +185,7 @@ async function finishHold(
     }
     await holdDraft(ready, record, deps);
     const read = await deps.stripe.invoices.retrieve(ready.id);
+    const readAt = stripeReadAt(deps);
     if (read.auto_advance !== false || read.status !== 'draft') {
       throw new Error('first_invoice_not_held');
     }
@@ -191,7 +193,7 @@ async function finishHold(
     record.awaitingCycle = false;
     const lines = await loadInvoiceLines(read, deps);
     const stored = { ...storedFirst(read, record, lines), waitingForRelease: true };
-    const holdSnapshot = { ...holdReadBack(read, lines), readAt: deps.now.toISOString() };
+    const holdSnapshot = { ...holdReadBack(read, lines), readAt };
     record.firstInvoice = stored;
     record.holdSnapshot = holdSnapshot;
     const confirmed = await conversionStore(deps.dynamo, deps.billingTableName).confirmHold({
@@ -297,12 +299,15 @@ function isFinishedConversion(record: ConversionRecord): boolean {
 function invoiceAwaitingHold(record: ConversionRecord, invoiceId: string): boolean {
   if (record.releasedAt || record.firstInvoice?.releasedAt) return false;
   const ours = record.firstInvoice?.id === invoiceId;
-  if (ours && record.invoiceHeld !== true) return true;
+  const unfinished =
+    record.invoiceHeld !== true &&
+    record.firstInvoice !== undefined &&
+    (ours || record.otherInvoiceId === invoiceId);
+  if (unfinished) return true;
   if (record.state !== 'succeeded') return false;
   if (ours) return true;
   if (record.awaitingCycle === true && !record.firstInvoice) return true;
-  if (record.material.mode === 'adopt' && !record.firstInvoice) return true;
-  return false;
+  return record.material.mode === 'adopt' && !record.firstInvoice;
 }
 
 function holdWhileApplyIsOff(
