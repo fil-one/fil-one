@@ -66,12 +66,16 @@ import {
   emitInvoicePaid,
 } from '../lib/stripe-webhook-metrics.ts';
 
-export async function handler(event: SQSEvent): Promise<void> {
+export async function handler(
+  event: SQSEvent,
+  context?: { getRemainingTimeInMillis?: () => number },
+): Promise<void> {
   // One message per invocation (batch size 1), so an error escaping this
   // handler returns exactly the failed event to the queue.
+  const remainingMs = context?.getRemainingTimeInMillis?.();
   for (const record of event.Records) {
     const stripeEvent = JSON.parse(record.body) as Stripe.Event;
-    await processStripeEvent(stripeEvent);
+    await processStripeEvent(stripeEvent, remainingMs);
     await recordEventHandled(stripeEvent);
   }
 }
@@ -99,7 +103,7 @@ async function recordEventHandled(stripeEvent: Stripe.Event): Promise<void> {
   }
 }
 
-async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
+async function processStripeEvent(stripeEvent: Stripe.Event, remainingMs?: number): Promise<void> {
   switch (stripeEvent.type) {
     case 'customer.subscription.created':
     case 'customer.subscription.updated': {
@@ -152,6 +156,7 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
       await holdCreatedInvoice(stripeEvent.data.object as Stripe.Invoice, {
         functionName: process.env.CONTRACT_CONVERSION_FUNCTION_NAME,
         retrieveSubscription: (id) => getStripeClient().subscriptions.retrieve(id),
+        remainingMs,
       });
       return;
     case 'invoice.payment_succeeded': {

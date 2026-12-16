@@ -9,6 +9,8 @@ import type Stripe from 'stripe';
 
 import { decideContractMeter } from './contract-billing.ts';
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
+import { rememberCardIntent } from './contract-conversion-card-intent.ts';
+import { defaultPaymentMethodId } from './contract-conversion-load.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
 import {
   approvedStopMetadata,
@@ -463,9 +465,31 @@ async function setCustomerCard(
 ): Promise<void> {
   if (record.material.terms.collectionMethod !== 'charge_automatically') return;
   await recheckLiveSubscription(record, deps);
-  await assertUsableDefaultCard(record, deps);
   const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) return;
+  const customer = await deps.stripe.customers.retrieve(
+    record.material.snapshot.storedStripeCustomerId,
+  );
+  const live = 'deleted' in customer && customer.deleted ? null : defaultPaymentMethodId(customer);
+  if (record.cardSetIntentId === methodId && live === methodId) {
+    record.provenCardPaymentMethodId = methodId;
+    return;
+  }
+  await assertUsableDefaultCard(record, deps);
+  const intent = await rememberCardIntent(deps.dynamo, deps.billingTableName, {
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    methodId,
+    version: record.version,
+  });
+  if (intent === 'conflict') {
+    refuseConversion(
+      'card_changed',
+      'The customer default card changed after it was set. The preview must be approved again.',
+    );
+  }
+  if (intent === 'stored') record.version += 1;
+  record.cardSetIntentId = methodId;
   await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
     invoice_settings: { default_payment_method: methodId },
   });

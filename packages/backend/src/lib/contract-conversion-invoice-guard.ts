@@ -6,7 +6,8 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import { loadInvoiceLines, priorLineCovers } from './contract-conversion-invoice-match.ts';
+import type { ConversionRecord } from './contract-conversion-record.ts';
 
 /**
  * A nonzero open or paid invoice whose lines cannot be read covers the period.
@@ -15,6 +16,7 @@ import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 export async function priorFeeCovers(
   invoice: Stripe.Invoice,
   period: { start: number; end: number },
+  record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<boolean> {
   const nonzero = (invoice.amount_due ?? 0) !== 0 || (invoice.total ?? 0) !== 0;
@@ -27,13 +29,7 @@ export async function priorFeeCovers(
     return nonzero;
   }
   if (lines.length === 0) return nonzero;
-  return lines.some((line) => feeLineCoversPeriod(line, period.start, period.end));
-}
-
-function feeLineCoversPeriod(line: Stripe.InvoiceLineItem, start: number, end: number): boolean {
-  if ((line.amount ?? 0) === 0) return false;
-  if (!line.period) return true;
-  return line.period.start < end && line.period.end > start;
+  return lines.some((line) => priorLineCovers(line, record, period.start, period.end));
 }
 
 export async function linesCoverPeriod(

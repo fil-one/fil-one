@@ -31,6 +31,7 @@ export async function assertUsableDefaultCard(
   }
   const saved = record.cardPaymentMethodId;
   const live = defaultPaymentMethodId(customer);
+  if (recordedIntentMatches(record, live)) return;
   refuseProvenCard(record, live);
   refuseAddedDefault(
     record.material.snapshot.defaultPaymentMethodId,
@@ -65,6 +66,42 @@ export async function assertUsableDefaultCard(
       'The card is expired. It was not switched to an emailed invoice.',
     );
   }
+}
+
+/** A fresh charge uses the card this conversion set, and no method pinned on the subscription. */
+export async function assertReleaseCard(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
+  const customer = await deps.stripe.customers.retrieve(
+    record.material.snapshot.storedStripeCustomerId,
+  );
+  if ('deleted' in customer && customer.deleted) {
+    refuseConversion('card_changed', 'The customer default card changed before release.');
+  }
+  const live = defaultPaymentMethodId(customer);
+  if (!record.provenCardPaymentMethodId || live !== record.provenCardPaymentMethodId) {
+    refuseConversion(
+      'card_changed',
+      'The customer default card changed before release. The preview must be approved again.',
+    );
+  }
+  if (!record.stripeSubscriptionId) return;
+  const subscription = await deps.stripe.subscriptions.retrieve(record.stripeSubscriptionId);
+  const pinned = subscription.default_payment_method;
+  const pinnedId = typeof pinned === 'string' ? pinned : pinned?.id;
+  if (pinnedId) {
+    refuseConversion(
+      'card_changed',
+      'The subscription has a payment method pinned. Release will not charge the customer default.',
+    );
+  }
+}
+
+function recordedIntentMatches(record: ConversionRecord, live: string | null): boolean {
+  const intended = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
+  return Boolean(intended) && record.cardSetIntentId === intended && live === intended;
 }
 
 function refuseProvenCard(record: ConversionRecord, live: string | null): void {

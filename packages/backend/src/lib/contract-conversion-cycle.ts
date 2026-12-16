@@ -231,6 +231,7 @@ function isZeroPredecessor(
   record: ConversionRecord,
 ): boolean {
   if (invoice.status !== 'draft') return false;
+  if (lines.length === 0) return false;
   if ((invoice.amount_due ?? 0) !== 0 || (invoice.total ?? 0) !== 0) return false;
   const anchor = unix(record.material.anchorAt);
   return lines.every((line) => (line.period?.end ?? anchor) <= anchor);

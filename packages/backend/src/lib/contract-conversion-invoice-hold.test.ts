@@ -20,6 +20,7 @@ vi.mock('@aws-sdk/client-lambda', () => ({
 import {
   conversionHoldInvoker,
   holdCreatedInvoice,
+  holdInvokeBudgetMs,
   holdInvokeFailure,
   maybeHoldConversionInvoice,
 } from './contract-conversion-invoice-hold.ts';
@@ -202,6 +203,101 @@ describe('holdCreatedInvoice', () => {
     expect(reasons).not.toContain('first_invoice_not_held');
   });
 
+  it('throws when the conversion function name is unset', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(
+      holdCreatedInvoice(invoice('sub_new'), {
+        functionName: undefined,
+        retrieveSubscription,
+      }),
+    ).rejects.toThrow('hold_invoice failed: unconfigured');
+    expect(mockLambdaSend).not.toHaveBeenCalled();
+    const reasons = warn.mock.calls
+      .filter((call) => call[0] === '[contract-billing] alert')
+      .map((call) => (call[1] as { reason?: string }).reason);
+    expect(reasons).toStrictEqual(['first_invoice_not_held']);
+    warn.mockRestore();
+  });
+
+  it('does not raise first_invoice_not_held when the mismatch alert throws', async () => {
+    mockLambdaSend.mockResolvedValue({
+      Payload: Buffer.from(
+        JSON.stringify({
+          ok: true,
+          action: 'hold_invoice',
+          held: false,
+          invoiceId: 'in_any',
+          alert: 'stripe_already_invoiced',
+        }),
+      ),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
+      throw new Error('alert down');
+    });
+    await expect(
+      holdCreatedInvoice(invoice('sub_new'), {
+        functionName: 'ContractConversion',
+        retrieveSubscription,
+      }),
+    ).rejects.toThrow('alert down');
+    const reasons = warn.mock.calls
+      .filter((call) => call[0] === '[contract-billing] alert')
+      .map((call) => (call[1] as { reason?: string }).reason);
+    expect(reasons).toStrictEqual(['stripe_already_invoiced']);
+    warn.mockRestore();
+  });
+
+  it('uses neutral text when the invoke fails for a later invoice', async () => {
+    mockLambdaSend.mockResolvedValue({
+      FunctionError: 'Unhandled',
+      Payload: Buffer.from(JSON.stringify({ laterInvoice: true, invoiceId: 'in_later' })),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(
+      holdCreatedInvoice(invoice('sub_new'), {
+        functionName: 'ContractConversion',
+        retrieveSubscription,
+      }),
+    ).rejects.toThrow('hold_invoke_failed');
+    const reasons = warn.mock.calls
+      .filter((call) => call[0] === '[contract-billing] alert')
+      .map((call) => (call[1] as { reason?: string }).reason);
+    expect(reasons).toStrictEqual(['hold_invoke_failed']);
+    warn.mockRestore();
+  });
+
+  it('keeps the alert when the held invoice is not the event invoice', async () => {
+    mockLambdaSend.mockResolvedValue({
+      Payload: Buffer.from(
+        JSON.stringify({
+          ok: true,
+          action: 'hold_invoice',
+          held: false,
+          invoiceId: 'in_selected',
+          eventInvoiceId: 'in_any',
+          alert: 'stripe_already_invoiced',
+        }),
+      ),
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await holdCreatedInvoice(invoice('sub_new'), {
+      functionName: 'ContractConversion',
+      retrieveSubscription,
+    });
+    const reasons = warn.mock.calls
+      .filter((call) => call[0] === '[contract-billing] alert')
+      .map((call) => (call[1] as { reason?: string }).reason);
+    expect(reasons).toStrictEqual(['stripe_already_invoiced']);
+    warn.mockRestore();
+  });
+
+  it('budgets the invoke from the worker remaining time', () => {
+    expect(holdInvokeBudgetMs(undefined)).toBe(45_000);
+    expect(holdInvokeBudgetMs(60_000)).toBe(45_000);
+    expect(holdInvokeBudgetMs(20_000)).toBe(5_000);
+    expect(() => holdInvokeBudgetMs(1_500)).toThrow('hold_invoice failed: timeout');
+  });
+
   it('rethrows a self-serve subscription read failure and does not alert', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await expect(
@@ -240,6 +336,16 @@ describe('loadInvoiceLines', () => {
           },
         } as never,
       ),
+    ).rejects.toMatchObject({ code: 'invoice_mismatch' });
+  });
+
+  it('refuses a first page that is missing lines or has_more', async () => {
+    const deps = { stripe: { invoices: { listLineItems: async () => ({}) } } } as never;
+    await expect(loadInvoiceLines({ id: 'in_any' } as Stripe.Invoice, deps)).rejects.toMatchObject({
+      code: 'invoice_mismatch',
+    });
+    await expect(
+      loadInvoiceLines({ id: 'in_any', lines: { data: [] } } as unknown as Stripe.Invoice, deps),
     ).rejects.toMatchObject({ code: 'invoice_mismatch' });
   });
 });

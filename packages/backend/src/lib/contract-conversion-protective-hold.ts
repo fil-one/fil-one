@@ -11,7 +11,8 @@ import { unmarkedDrafts } from './contract-conversion-invoice-draft.ts';
 import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
 import { hasPriorFee } from './contract-conversion-invoice-preflight.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
-import { refuseConversion } from './contract-conversion-terms.ts';
+import { retryNotedMismatch } from './contract-conversion-stub-hold.ts';
+import { CONTRACT_CONVERSION_METADATA_KEY, refuseConversion } from './contract-conversion-terms.ts';
 
 type HoldResult = {
   ok: true;
@@ -53,7 +54,7 @@ export async function protectiveOverlap(
   if (!record.stripeSubscriptionId) return undefined;
   const prior = await hasPriorFee(record, record.stripeSubscriptionId, invoice.id, deps);
   if (!prior) return undefined;
-  await freezeGenuine(record, invoice, deps, hooks);
+  await freezeGenuine(record, deps);
   await rememberBlockedReview(record, invoice, 'stripe_already_invoiced', deps);
   return hooks.heldAlert(invoice.id, 'stripe_already_invoiced');
 }
@@ -70,11 +71,10 @@ export async function noteBlockedReview(
 export async function freezeUnmarkedDrafts(
   record: ConversionRecord,
   deps: ContractConversionDeps,
-  hooks: CycleHoldHooks,
 ): Promise<void> {
   if (!record.stripeSubscriptionId) return;
   const drafts = await unmarkedDrafts(record.stripeSubscriptionId, record, deps);
-  for (const draft of drafts) await hooks.holdDraft(draft, record, deps);
+  for (const draft of drafts) await freezeOwnedDraft(draft, record, deps);
 }
 
 export async function fullPeriodHold(
@@ -99,35 +99,54 @@ export async function fullPeriodHold(
 
 async function freezeGenuine(
   record: ConversionRecord,
-  invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
-  hooks: CycleHoldHooks,
 ): Promise<void> {
+  // Only a proven cycle draft or an ambiguous set is frozen. The event invoice
+  // is not a fallback: a later month's draft is left alone.
   if (record.material.charges.firstInvoiceKind !== 'full_period' || !record.stripeSubscriptionId) {
-    if (invoice.status === 'draft') await hooks.holdDraft(invoice, record, deps);
     return;
   }
   const plan = await planCycleHold(record, record.stripeSubscriptionId, deps);
-  if (plan.action === 'hold' && plan.invoice.status === 'draft') {
-    await hooks.holdDraft(plan.invoice, record, deps);
+  if (plan.action === 'hold') {
+    await freezeOwnedDraft(plan.invoice, record, deps);
     return;
   }
-  if (plan.action === 'many') {
-    await freezeDrafts(plan.invoices, record, deps, hooks);
-    return;
-  }
-  if (invoice.status === 'draft') await hooks.holdDraft(invoice, record, deps);
+  if (plan.action === 'many') await freezeDrafts(plan.invoices, record, deps);
 }
 
 async function freezeDrafts(
   invoices: Stripe.Invoice[],
   record: ConversionRecord,
   deps: ContractConversionDeps,
-  hooks: CycleHoldHooks,
 ): Promise<void> {
-  for (const draft of invoices) {
-    if (draft.status === 'draft') await hooks.holdDraft(draft, record, deps);
-  }
+  for (const draft of invoices) await freezeOwnedDraft(draft, record, deps);
+}
+
+async function freezeOwnedDraft(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (invoice.status !== 'draft' || !ownedByConversion(invoice, record)) return;
+  // Freeze only. The role metadata is for the invoice this conversion adopts.
+  await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
+}
+
+function ownedByConversion(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
+  const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+  if (customer !== record.material.snapshot.storedStripeCustomerId) return false;
+  const subscription = subscriptionOnInvoice(invoice);
+  if (record.stripeSubscriptionId && subscription !== record.stripeSubscriptionId) return false;
+  const owner = invoice.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
+  return owner === undefined || owner === record.conversionId;
+}
+
+function subscriptionOnInvoice(invoice: Stripe.Invoice): string | undefined {
+  const parent = invoice.parent?.subscription_details?.subscription;
+  if (typeof parent === 'string') return parent;
+  const legacy = (invoice as { subscription?: string | { id?: string } | null }).subscription;
+  if (typeof legacy === 'string') return legacy;
+  return legacy?.id;
 }
 
 async function rememberBlockedReview(
@@ -136,19 +155,20 @@ async function rememberBlockedReview(
   reason: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  try {
-    const lines = await loadInvoiceLines(invoice, deps);
-    const state = pendingMismatchState(invoice, record, lines, reason);
-    const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
-      orgId: record.orgId,
-      conversionId: record.conversionId,
-      mismatch: state,
-      version: record.version,
-    });
-    if (noted) record.version += 1;
-  } catch {
-    // The freeze already happened. The alert is what the worker returns.
+  const lines = await loadInvoiceLines(invoice, deps);
+  const state = pendingMismatchState(invoice, record, lines, reason);
+  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    mismatch: state,
+    version: record.version,
+  });
+  if (noted) {
+    record.version += 1;
+    record.invoiceMismatch = state;
+    return;
   }
+  await retryNotedMismatch(record, state, deps);
 }
 
 async function stoppedPlan(
@@ -165,7 +185,7 @@ async function stoppedPlan(
     refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
   }
   if (plan.action === 'many') {
-    await freezeDrafts(plan.invoices, record, deps, hooks);
+    await freezeDrafts(plan.invoices, record, deps);
     await rememberBlockedReview(record, invoice, 'adopted_invoice_ambiguous', deps);
     return { kind: 'stop', result: hooks.heldAlert(invoice.id, 'adopted_invoice_ambiguous') };
   }
@@ -212,12 +232,19 @@ async function chosenCycle(
     return { kind: 'go', otherInvoiceId: plan.otherInvoiceId ?? record.otherInvoiceId };
   }
   if (record.firstInvoice?.id === plan.invoice.id) {
+    if (record.invoiceHeld === true) {
+      return {
+        kind: 'stop',
+        result: hooks.mentioned(
+          hooks.heldResult(plan.invoice.id, true),
+          plan.otherInvoiceId ?? invoice.id,
+        ),
+      };
+    }
+    const held = await hooks.finishHold(record, plan.invoice, deps);
     return {
       kind: 'stop',
-      result: hooks.mentioned(
-        hooks.heldResult(plan.invoice.id, true),
-        plan.otherInvoiceId ?? invoice.id,
-      ),
+      result: hooks.mentioned(held, plan.otherInvoiceId ?? record.otherInvoiceId ?? invoice.id),
     };
   }
   record.otherInvoiceId = plan.otherInvoiceId ?? invoice.id;

@@ -7,14 +7,13 @@
 
 import type Stripe from 'stripe';
 
+import { assertReleaseCard } from './contract-card-guard.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { assertClearExcept } from './contract-conversion-invoice-preflight.ts';
 import {
   assertApprovedInvoice,
-  invoiceLineFingerprint,
   invoiceMatchesApproved,
-  invoiceSnapshotDigest,
   loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
@@ -24,15 +23,14 @@ import {
   markInvoiceSent,
   markSendUncertain,
 } from './contract-conversion-release-send.ts';
+import {
+  assertReviewedSnapshot,
+  stillReviewed,
+  type ReviewedInvoice,
+} from './contract-conversion-release-review.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
-export interface ReviewedInvoice {
-  invoiceId: string;
-  amountCents: string;
-  currency: string;
-  lineFingerprint: string;
-  snapshotDigest: string;
-}
+export type { ReviewedInvoice };
 
 export type ReleaseCollection =
   | { ok: true; id: string; status: string | null }
@@ -92,7 +90,11 @@ async function collectCardInvoice(
   if (invoice.status === 'paid') return reconcilePaidInvoice(record, invoice, deps, reviewed);
   let current = invoice;
   try {
-    current = await finalizeHeldDraft(await stillReviewed(current, deps, reviewed), deps);
+    current = await stillReviewed(current, deps, reviewed);
+    if (current.status === 'draft' && record.stripeSubscriptionId) {
+      await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
+    }
+    current = await finalizeHeldDraft(current, deps);
     current = await recheckAfterFinalize(record, current, deps, reviewed);
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
     if (current.status === 'open') {
@@ -100,6 +102,7 @@ async function collectCardInvoice(
       if (record.stripeSubscriptionId) {
         await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
       }
+      await assertReleaseCard(record, deps);
       current = await payWithApprovedMethod(record, current, deps);
     }
   } catch (error) {
@@ -307,6 +310,9 @@ async function sendEmailedInvoice(
   reviewed: ReviewedInvoice | undefined,
 ): Promise<ReleaseCollection> {
   let current = await stillReviewed(invoice, deps, reviewed);
+  if (current.status === 'draft' && record.stripeSubscriptionId) {
+    await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
+  }
   if (current.status === 'draft') {
     await deps.stripe.invoices.update(current.id, { auto_advance: false });
     current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
@@ -339,41 +345,6 @@ async function sendEmailedInvoice(
     return { ok: false, kind, invoiceId: invoice.id };
   }
   return { ok: true, id: current.id, status: current.status };
-}
-
-async function stillReviewed(
-  invoice: Stripe.Invoice,
-  deps: ContractConversionDeps,
-  reviewed: ReviewedInvoice | undefined,
-): Promise<Stripe.Invoice> {
-  if (!reviewed) return invoice;
-  const live = await deps.stripe.invoices.retrieve(invoice.id);
-  await assertReviewedSnapshot(live, reviewed, deps);
-  return live;
-}
-
-async function assertReviewedSnapshot(
-  invoice: Stripe.Invoice,
-  reviewed: ReviewedInvoice,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const lines = await loadInvoiceLines(invoice, deps);
-  const amount = String(invoice.amount_due ?? '');
-  const total =
-    invoice.total === undefined || invoice.total === null ? amount : String(invoice.total);
-  if (
-    invoice.id !== reviewed.invoiceId ||
-    amount !== reviewed.amountCents ||
-    total !== reviewed.amountCents ||
-    invoice.currency !== reviewed.currency ||
-    invoiceLineFingerprint(lines) !== reviewed.lineFingerprint ||
-    invoiceSnapshotDigest(invoice, lines) !== reviewed.snapshotDigest
-  ) {
-    refuseConversion(
-      'invoice_changed',
-      'The invoice changed after review. Review the current invoice before releasing it.',
-    );
-  }
 }
 
 async function assertOwnReleaseClaim(

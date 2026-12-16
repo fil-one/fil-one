@@ -14,7 +14,7 @@ import {
   protectiveOverlap,
   type CycleHoldHooks,
 } from './contract-conversion-protective-hold.ts';
-import { storedInvoiceId, unmarkedDraftCount } from './contract-conversion-invoice-draft.ts';
+import { storedInvoiceId } from './contract-conversion-invoice-draft.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
   holdReadBack,
@@ -22,6 +22,7 @@ import {
   loadInvoiceLines,
   pendingMismatchState,
 } from './contract-conversion-invoice-match.ts';
+import { adoptedStubChoice } from './contract-conversion-invoice-preflight.ts';
 import {
   conversionStore,
   type ConversionAudit,
@@ -38,11 +39,29 @@ export async function holdContractInvoice(
   action: 'hold_invoice';
   held: boolean;
   invoiceId: string;
+  eventInvoiceId?: string;
+  alert?: string;
+}> {
+  const result = await holdRequestedInvoice(input, deps);
+  if (result.invoiceId === input.invoiceId) return result;
+  return { ...result, eventInvoiceId: input.invoiceId };
+}
+
+async function holdRequestedInvoice(
+  input: { orgId: string; backendConversionId: string; invoiceId: string },
+  deps: ContractConversionDeps,
+): Promise<{
+  ok: true;
+  action: 'hold_invoice';
+  held: boolean;
+  invoiceId: string;
   alert?: string;
 }> {
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
   const skipped = skipHold(record, input.invoiceId, deps);
   if (skipped) return skipped;
+  const unfinished = await finishUnfrozenClaim(record, input.invoiceId, deps);
+  if (unfinished) return unfinished;
   const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
   const hooks = holdHooks();
   if (record.stripeSubscriptionId && !releasedRedelivery(record, invoice)) {
@@ -53,7 +72,7 @@ export async function holdContractInvoice(
   if (gated?.kind === 'stop') return gated.result;
   const otherInvoiceId = gated?.kind === 'go' ? gated.otherInvoiceId : undefined;
   if (otherInvoiceId) record.otherInvoiceId = otherInvoiceId;
-  return holdSelectedDraft(record, invoice, deps, hooks);
+  return holdSelectedDraft(record, invoice, deps);
 }
 
 function skipHold(
@@ -62,12 +81,32 @@ function skipHold(
   deps: ContractConversionDeps,
 ): ReturnType<typeof heldResult> | ReturnType<typeof holdWhileApplyIsOff> | undefined {
   if (isFinishedConversion(record)) return heldResult(invoiceId, false);
-  if (record.firstInvoice && record.firstInvoice.id !== invoiceId)
+  if (record.firstInvoice && record.invoiceHeld === true && record.firstInvoice.id !== invoiceId) {
     return heldResult(invoiceId, false);
+  }
+  if (
+    record.firstInvoice &&
+    record.invoiceHeld !== true &&
+    record.firstInvoice.id !== invoiceId &&
+    record.otherInvoiceId !== invoiceId
+  ) {
+    return heldResult(invoiceId, false);
+  }
   if (!deps.applyEnabled && !invoiceAwaitingHold(record, invoiceId)) {
     return holdWhileApplyIsOff(record, invoiceId);
   }
   return undefined;
+}
+
+async function finishUnfrozenClaim(
+  record: ConversionRecord,
+  invoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<ReturnType<typeof finishHold> | undefined> {
+  if (!record.firstInvoice || record.invoiceHeld === true) return undefined;
+  if (record.firstInvoice.id !== invoiceId && record.otherInvoiceId !== invoiceId) return undefined;
+  const selected = await deps.stripe.invoices.retrieve(record.firstInvoice.id);
+  return mentioned(await finishHold(record, selected, deps), record.otherInvoiceId);
 }
 
 function holdHooks(): CycleHoldHooks {
@@ -87,7 +126,6 @@ async function holdSelectedDraft(
   record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
-  hooks: CycleHoldHooks,
 ): Promise<{
   ok: true;
   action: 'hold_invoice';
@@ -100,7 +138,7 @@ async function holdSelectedDraft(
   assertDraftHold(invoice);
   const candidate = await onlyAdoptedCandidate(record, invoice, deps);
   if (candidate === 'ambiguous') {
-    await freezeUnmarkedDrafts(record, deps, hooks);
+    await freezeUnmarkedDrafts(record, deps);
     await noteBlockedReview(record, invoice, 'adopted_invoice_ambiguous', deps);
     return heldAlert(invoice.id, 'adopted_invoice_ambiguous');
   }
@@ -183,6 +221,7 @@ async function claimCandidate(
     conversionId: record.conversionId,
     invoice: storedFirst(invoice, record),
     invoiceId: invoice.id,
+    otherInvoiceId: record.otherInvoiceId,
     version: record.version,
   });
   if (claimed === 'claimed' || claimed === 'same') {
@@ -304,9 +343,9 @@ async function onlyAdoptedCandidate(
   if (record.material.mode !== 'adopt' || isTaggedFirst(invoice, record)) return true;
   if (record.material.charges.firstInvoiceKind === 'full_period') return true;
   if (!record.stripeSubscriptionId) return false;
-  const count = await unmarkedDraftCount(record.stripeSubscriptionId, record, deps);
-  if (count > 1) return 'ambiguous';
-  return count === 1;
+  const choice = await adoptedStubChoice(record, deps);
+  if (choice === 'ambiguous') return 'ambiguous';
+  return choice === 'one';
 }
 
 async function alertHeldMismatch(

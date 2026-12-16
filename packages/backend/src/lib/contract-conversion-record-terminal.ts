@@ -34,6 +34,7 @@ export async function finishStoredTerminal(
     requireNothingWritten: boolean;
     closeDisposition?: 'nothing_applied' | 'cleaned_up';
     resolveResidual?: ConversionRecord['resolveResidual'];
+    resolveResult?: ConversionRecord['resolveResult'];
     /** Written in the same transaction as the state change. A retry proves the stored one. */
     audit?: ConversionAudit;
   },
@@ -79,6 +80,7 @@ function terminalItems(
     requireNothingWritten: boolean;
     closeDisposition?: 'nothing_applied' | 'cleaned_up';
     resolveResidual?: ConversionRecord['resolveResidual'];
+    resolveResult?: ConversionRecord['resolveResult'];
     audit?: ConversionAudit;
   },
 ): object[] {
@@ -100,6 +102,7 @@ function recordUpdate(
     requireNothingWritten: boolean;
     closeDisposition?: 'nothing_applied' | 'cleaned_up';
     resolveResidual?: ConversionRecord['resolveResidual'];
+    resolveResult?: ConversionRecord['resolveResult'];
     audit?: ConversionAudit;
   },
 ) {
@@ -130,6 +133,10 @@ function recordUpdate(
   if (input.resolveResidual) {
     values[':residual'] = input.resolveResidual;
     expression += ', resolveResidual = :residual';
+  }
+  if (input.resolveResult) {
+    values[':result'] = input.resolveResult;
+    expression += ', resolveResult = :result';
   }
   return {
     Update: {

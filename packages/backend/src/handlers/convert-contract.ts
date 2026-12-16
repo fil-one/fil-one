@@ -9,6 +9,7 @@
 
 import { Resource } from 'sst';
 
+import { readFreshClock } from '../lib/contract-conversion-clock.ts';
 import { adaptStripe } from '../lib/contract-conversion-stripe.ts';
 import {
   dispatchContractConversion,
@@ -40,6 +41,10 @@ export async function handler(event: unknown): Promise<ConversionOutcome> {
   }
 }
 
+export function handlerDependencies() {
+  return dependencies();
+}
+
 function dependencies() {
   const conversionKey = usableSecret(Resource.ContractConversionStripeKey.value);
   const cardSecret = usableSecret(Resource.ContractCardSetupTokenKey.value);
@@ -53,6 +58,7 @@ function dependencies() {
   let stripe: ReturnType<typeof adaptStripe> | undefined;
   return {
     now: new Date(),
+    clock: readFreshClock,
     dynamo: getDynamoClient(),
     billingTableName: requiredEnv('BILLING_TABLE_NAME'),
     userInfoTableName: requiredEnv('USER_INFO_TABLE_NAME'),

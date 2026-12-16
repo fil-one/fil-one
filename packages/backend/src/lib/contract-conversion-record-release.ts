@@ -175,9 +175,11 @@ export async function claimStoredFirstInvoice(
     conversionId: string;
     invoice: StoredInvoice;
     invoiceId: string;
+    otherInvoiceId?: string;
     version: number;
   },
 ): Promise<'claimed' | 'same' | 'other'> {
+  const otherSet = input.otherInvoiceId ? ', otherInvoiceId = :other' : '';
   try {
     await client.send(
       new UpdateItemCommand({
@@ -186,12 +188,13 @@ export async function claimStoredFirstInvoice(
         ConditionExpression:
           'version = :seen AND attribute_not_exists(firstInvoice) AND ' +
           '(attribute_not_exists(draftInvoiceId) OR draftInvoiceId = :draft)',
-        UpdateExpression: 'SET firstInvoice = :invoice, draftInvoiceId = :draft, version = :next',
+        UpdateExpression: `SET firstInvoice = :invoice, draftInvoiceId = :draft${otherSet}, version = :next`,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':next': input.version + 1,
           ':invoice': input.invoice,
           ':draft': input.invoiceId,
+          ...(input.otherInvoiceId ? { ':other': input.otherInvoiceId } : {}),
         }),
       }),
     );

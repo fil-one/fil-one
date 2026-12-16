@@ -115,6 +115,12 @@ export interface ConversionStripe extends ContractStripeReader {
       card?: { exp_month: number; exp_year: number } | null;
     }>;
   };
+  events: {
+    list(params: { type: string; limit: number }): Promise<{
+      data: { id?: string; type?: string; data?: { object?: { id?: string } } }[];
+      has_more: boolean;
+    }>;
+  };
   billing: {
     meters: ContractStripeReader['billing']['meters'] & {
       list(params: { limit: number; starting_after?: string }): Promise<{

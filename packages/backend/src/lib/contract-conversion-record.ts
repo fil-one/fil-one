@@ -141,6 +141,8 @@ export interface ConversionRecord {
   cardPaymentMethodId?: string;
   /** The customer default written by set_customer_card. Later reads must equal it. */
   provenCardPaymentMethodId?: string;
+  /** Written before that customer update, so a lost step can be recovered. */
+  cardSetIntentId?: string;
   /** An unrelated draft seen when the cycle was held. The worker alerts this id. */
   otherInvoiceId?: string;
   /** The residual stored with resolve. A replay returns this and does not read Stripe. */
@@ -154,6 +156,15 @@ export interface ConversionRecord {
     blocksNewCreate: boolean;
     rowMatchesLiveSubscription: boolean;
     note: string;
+  };
+  /** The full resolve response. A replay returns this and does not read Stripe. */
+  resolveResult?: {
+    ok: true;
+    action: 'resolve';
+    state: 'abandoned' | 'superseded';
+    attempt: number;
+    stripeSubscriptionId: string | null;
+    residual: NonNullable<ConversionRecord['resolveResidual']>;
   };
   emailSendUncertainAt?: string;
   emailSendConfirmedAt?: string;
@@ -222,6 +233,7 @@ export interface ConversionStore {
     conversionId: string;
     invoice: StoredInvoice;
     invoiceId: string;
+    otherInvoiceId?: string;
     version: number;
   }): Promise<'claimed' | 'same' | 'other'>;
   /** Marks the claimed invoice held after Stripe read back auto_advance false. */

@@ -4,13 +4,19 @@
 // retry uses the same idempotency key. Outside that window the send has to
 // be reconciled before another request is made. Confirmed means sentAt is stored.
 
-import { UpdateItemCommand, GetItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  GetItemCommand,
+  TransactWriteItemsCommand,
+  UpdateItemCommand,
+  type DynamoDBClient,
+} from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import type Stripe from 'stripe';
 
+import { auditPut } from './contract-conversion-record-audit.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   conversionStore,
+  type ConversionAudit,
   type ConversionRecord,
   type StoredInvoice,
 } from './contract-conversion-record.ts';
@@ -250,44 +256,135 @@ export async function reconcileEmailSend(
   if (!invoiceId) {
     refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
   }
-  const invoice = await deps.stripe.invoices.retrieve(invoiceId);
-  refuseUnsentDisposition(input.disposition, invoiceWasSent(invoice));
-  const state = input.disposition === 'confirmed' ? 'confirmed' : 'prepared';
-  await rememberEmailSend(deps.dynamo, deps.billingTableName, {
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    version: record.version,
-    operationId: record.emailSendOperationId,
-    state: state === 'confirmed' ? 'confirmed' : 'prepared',
-    markedAt: deps.now.toISOString(),
-    ...(state === 'confirmed' && record.firstInvoice
-      ? {
-          invoice: {
-            ...record.firstInvoice,
-            sentAt: record.firstInvoice.sentAt ?? deps.now.toISOString(),
-            paymentStatus: 'sent',
-          },
-        }
-      : {}),
-  });
-  if (state === 'prepared') {
-    await resetUncertainSend(record, deps);
+  if (record.releasingUntil && record.releasingUntil >= deps.now.toISOString()) {
+    refuseConversion('invoice_send_unreconciled', 'A release is still in progress.');
   }
-  await store.recordAudit({
+  const evidence = await invoiceSendEvidence(invoiceId, deps);
+  if (evidence === 'unknown') {
+    refuseConversion('invoice_send_unreconciled', 'Stripe send evidence could not be read.');
+  }
+  refuseUnsentDisposition(input.disposition, evidence === 'sent');
+  const state = input.disposition === 'confirmed' ? 'confirmed' : 'prepared';
+  const at = deps.now.toISOString();
+  const wrote = await commitReconciledSend(deps.dynamo, deps.billingTableName, {
+    record,
+    state,
+    at,
+    actorId: input.actor.id,
+    disposition: input.disposition,
+    evidence: input.evidence,
+  });
+  const fresh = await readRecord(
+    deps.dynamo,
+    deps.billingTableName,
+    record.orgId,
+    record.conversionId,
+  );
+  if (!wrote || fresh?.emailSendState !== state) {
+    refuseConversion('invoice_send_unreconciled', 'The send state was not stored.');
+  }
+  return { ok: true, action: 'reconcile_send', emailSendState: state };
+}
+
+async function invoiceSendEvidence(
+  invoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<'sent' | 'unsent' | 'unknown'> {
+  try {
+    const page = await deps.stripe.events.list({ type: 'invoice.sent', limit: 100 });
+    if (!Array.isArray(page.data) || typeof page.has_more !== 'boolean' || page.has_more) {
+      return 'unknown';
+    }
+    const sent = page.data.some((event) => {
+      if (event.type !== 'invoice.sent') return false;
+      const object = event.data?.object;
+      return object?.id === invoiceId;
+    });
+    return sent ? 'sent' : 'unsent';
+  } catch {
+    return 'unknown';
+  }
+}
+
+async function commitReconciledSend(
+  client: DynamoDBClient,
+  tableName: string,
+  input: {
+    record: ConversionRecord;
+    state: 'confirmed' | 'prepared';
+    at: string;
+    actorId: string;
+    disposition: 'confirmed' | 'retry';
+    evidence: string;
+  },
+): Promise<boolean> {
+  const { record, state, at } = input;
+  const names: Record<string, string> = { '#version': 'version' };
+  const values: Record<string, unknown> = {
+    ':seen': record.version,
+    ':next': record.version + 1,
+    ':uncertain': 'uncertain',
+    ':state': state,
+    ':now': at,
+    ':emailOp': record.emailSendOperationId,
+  };
+  let expression = 'SET emailSendState = :state, #version = :next';
+  if (state === 'confirmed' && record.firstInvoice) {
+    values[':confirmedAt'] = at;
+    values[':invoice'] = {
+      ...record.firstInvoice,
+      sentAt: record.firstInvoice.sentAt ?? at,
+      paymentStatus: 'sent',
+    };
+    expression += ', emailSendConfirmedAt = :confirmedAt, firstInvoice = :invoice';
+  }
+  const audit: ConversionAudit = {
     orgId: record.orgId,
     conversionId: record.conversionId,
     kind: 'release',
-    actorId: input.actor.id,
-    at: deps.now.toISOString(),
+    actorId: input.actorId,
+    at,
     previewHash: record.previewHash,
     requesterId: record.requesterId,
-    approverId: input.actor.id,
+    approverId: input.actorId,
     attempt: record.attempt,
     outcome: input.disposition === 'confirmed' ? 'send_confirmed' : 'send_retry',
-    operationId: `reconcile-${record.conversionId}-${input.disposition}`,
+    operationId: `reconcile-${record.conversionId}-${input.disposition}-${at}`,
     evidence: input.evidence,
-  });
-  return { ok: true, action: 'reconcile_send', emailSendState: state };
+  };
+  try {
+    await client.send(
+      new TransactWriteItemsCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: tableName,
+              Key: marshall(recordKey(record.orgId, record.conversionId)),
+              ConditionExpression:
+                '#version = :seen AND emailSendState = :uncertain AND emailSendOperationId = :emailOp AND (attribute_not_exists(releasingUntil) OR releasingUntil < :now)',
+              UpdateExpression: expression,
+              ExpressionAttributeNames: names,
+              ExpressionAttributeValues: marshall(values),
+            },
+          },
+          auditPut(tableName, audit),
+        ],
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!isCanceled(error)) throw error;
+    return false;
+  }
+}
+
+function isCanceled(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'TransactionCanceledException'
+  );
 }
 
 function refuseUnsentDisposition(disposition: 'confirmed' | 'retry', sent: boolean): void {
@@ -296,53 +393,6 @@ function refuseUnsentDisposition(disposition: 'confirmed' | 'retry', sent: boole
   }
   if (disposition === 'retry' && sent) {
     refuseConversion('invoice_send_unreconciled', 'Stripe has already sent this invoice.');
-  }
-}
-
-function invoiceWasSent(invoice: Stripe.Invoice): boolean {
-  // Stripe's Invoice type has no sent flag. The retrieved object carries one
-  // when the dashboard or the test recorded that sendInvoice completed.
-  return 'sent' in invoice && invoice.sent === true;
-}
-
-async function resetUncertainSend(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const operationId = record.emailSendOperationId;
-  if (!operationId) {
-    refuseConversion('invoice_send_unreconciled', 'Only an uncertain send can be reconciled.');
-  }
-  try {
-    await deps.dynamo.send(
-      new UpdateItemCommand({
-        TableName: deps.billingTableName,
-        Key: marshall(recordKey(record.orgId, record.conversionId)),
-        ConditionExpression:
-          '#version = :seen AND emailSendState = :uncertain AND emailSendOperationId = :op',
-        UpdateExpression: 'SET emailSendState = :prepared, #version = :next',
-        ExpressionAttributeNames: { '#version': 'version' },
-        ExpressionAttributeValues: marshall({
-          ':seen': record.version,
-          ':next': record.version + 1,
-          ':uncertain': 'uncertain',
-          ':prepared': 'prepared',
-          ':op': operationId,
-        }),
-      }),
-    );
-  } catch (error) {
-    if (!isConditional(error)) throw error;
-    const current = await readRecord(
-      deps.dynamo,
-      deps.billingTableName,
-      record.orgId,
-      record.conversionId,
-    );
-    if (current?.emailSendState === 'prepared' && current.emailSendOperationId === operationId) {
-      return;
-    }
-    refuseConversion('invoice_send_unreconciled', 'The emailed send could not be reset.');
   }
 }
 

@@ -12,7 +12,8 @@ vi.mock('../lib/stripe-client.ts', () => ({
   isStripeResourceMissing: () => false,
 }));
 
-import { handler } from './convert-contract.ts';
+import { readFreshClock } from '../lib/contract-conversion-clock.ts';
+import { handler, handlerDependencies } from './convert-contract.ts';
 
 describe('convert-contract handler', () => {
   beforeEach(() => {
@@ -46,5 +47,9 @@ describe('convert-contract handler', () => {
       attempt: 1,
     });
     expect(result).toMatchObject({ ok: false, code: 'apply_disabled' });
+  });
+
+  it('reads a fresh clock from the handler dependencies', () => {
+    expect(handlerDependencies().clock).toBe(readFreshClock);
   });
 });

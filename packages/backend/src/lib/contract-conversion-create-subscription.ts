@@ -39,6 +39,7 @@ export async function createSubscription(
     await assertStripeDidNotInvoice(record, ours.id, deps);
     return;
   }
+  const customer = await deps.stripe.customers.retrieve(customerId);
   const now = deps.clock?.() ?? deps.now;
   if (Date.parse(record.material.anchorAt) <= now.getTime()) {
     refuseConversion(
@@ -47,7 +48,6 @@ export async function createSubscription(
     );
   }
   assertAnchorReachable(record, now);
-  const customer = await deps.stripe.customers.retrieve(customerId);
   const created = await deps.stripe.subscriptions.create(
     subscriptionParams(record, prices, userIdOf(customer)),
     { idempotencyKey: `contract-subscription-${record.conversionId}` },

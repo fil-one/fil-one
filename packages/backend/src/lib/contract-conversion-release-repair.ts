@@ -1,7 +1,10 @@
 // A rejected or released conversion writes its audit again when the record
 // already shows that outcome. The record write and the audit can then be retried.
 
+import type Stripe from 'stripe';
+
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -93,7 +96,7 @@ export async function rejectStoredMismatch(
   }
   const liveAmount = String(live.amount_due ?? '');
   if (liveAmount !== mismatch.amountCents) {
-    return refreshPendingReview(record, mismatch, liveAmount, deps);
+    await refreshPendingReview(record, mismatch, live, deps);
   }
   if (input.reviewedAmountCents !== mismatch.amountCents) {
     refuseConversion(
@@ -125,16 +128,11 @@ export async function rejectStoredMismatch(
 async function refreshPendingReview(
   record: ConversionRecord,
   mismatch: NonNullable<ConversionRecord['invoiceMismatch']>,
-  liveAmount: string,
+  live: Stripe.Invoice,
   deps: ContractConversionDeps,
-): Promise<{
-  ok: true;
-  action: 'reject';
-  invoiceId: string;
-  review: 'pending';
-  amountCents: string;
-}> {
-  const pending = { ...mismatch, review: 'pending' as const, amountCents: liveAmount };
+): Promise<never> {
+  const lines = await loadInvoiceLines(live, deps);
+  const pending = pendingMismatchState(live, record, lines, mismatch.reason);
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -146,33 +144,26 @@ async function refreshPendingReview(
       record.orgId,
       record.conversionId,
     );
+    const stored = fresh?.invoiceMismatch;
     if (
-      fresh?.invoiceMismatch?.review === 'pending' &&
-      fresh.invoiceMismatch.amountCents === liveAmount &&
-      fresh.invoiceMismatch.invoiceId === mismatch.invoiceId
+      stored?.review !== 'pending' ||
+      stored.amountCents !== pending.amountCents ||
+      stored.invoiceId !== pending.invoiceId ||
+      stored.snapshotDigest !== pending.snapshotDigest
     ) {
-      return {
-        ok: true,
-        action: 'reject',
-        invoiceId: mismatch.invoiceId,
-        review: 'pending',
-        amountCents: liveAmount,
-      };
+      refuseConversion(
+        'release_not_ready',
+        'The invoice review changed before it could be refreshed.',
+      );
     }
-    refuseConversion(
-      'release_not_ready',
-      'The invoice review changed before it could be refreshed.',
-    );
+  } else {
+    record.invoiceMismatch = pending;
+    record.version += 1;
   }
-  record.invoiceMismatch = pending;
-  record.version += 1;
-  return {
-    ok: true,
-    action: 'reject',
-    invoiceId: mismatch.invoiceId,
-    review: 'pending',
-    amountCents: liveAmount,
-  };
+  refuseConversion(
+    'review_refreshed',
+    'The invoice amount changed. Review the current invoice before releasing it.',
+  );
 }
 
 async function lostReject(

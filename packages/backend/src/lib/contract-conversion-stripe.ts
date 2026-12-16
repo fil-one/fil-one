@@ -75,6 +75,26 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
     paymentMethods: {
       retrieve: (id) => stripe.paymentMethods.retrieve(id),
     },
+    events: {
+      list: async (params) => {
+        const page = await stripe.events.list({ type: params.type, limit: params.limit });
+        return {
+          data: page.data.map((event) => ({
+            id: event.id,
+            type: event.type,
+            data: {
+              object: {
+                id:
+                  event.data.object && 'id' in event.data.object
+                    ? String(event.data.object.id)
+                    : undefined,
+              },
+            },
+          })),
+          has_more: page.has_more,
+        };
+      },
+    },
     billing: {
       meters: {
         retrieve: (id) => stripe.billing.meters.retrieve(id),

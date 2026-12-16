@@ -58,6 +58,7 @@ export async function resolveContractConversion(
     if (record.state !== wanted) {
       refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
     }
+    if (record.resolveResult) return record.resolveResult;
     if (!record.resolveResidual) {
       refuseConversion('resolve_not_failed', 'The stored resolve has no residual to replay.');
     }
@@ -74,8 +75,17 @@ export async function resolveContractConversion(
     refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
   }
   const live = await assertLiveState(record, input, deps);
-  const state = input.disposition === 'abandon' ? 'abandoned' : 'superseded';
+  const state: 'abandoned' | 'superseded' =
+    input.disposition === 'abandon' ? 'abandoned' : 'superseded';
   const at = deps.now.toISOString();
+  const resolveResult = {
+    ok: true as const,
+    action: 'resolve' as const,
+    state,
+    attempt: record.attempt,
+    stripeSubscriptionId: record.stripeSubscriptionId ?? live.subscription?.id ?? null,
+    residual: live.residual,
+  };
   const finished = await finishStoredTerminal(deps.dynamo, deps.billingTableName, {
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -86,6 +96,7 @@ export async function resolveContractConversion(
     at,
     requireNothingWritten: false,
     resolveResidual: live.residual,
+    resolveResult,
     audit: {
       orgId: record.orgId,
       conversionId: record.conversionId,
@@ -103,14 +114,7 @@ export async function resolveContractConversion(
   if (!finished) {
     refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
   }
-  return {
-    ok: true,
-    action: 'resolve',
-    state,
-    attempt: record.attempt,
-    stripeSubscriptionId: record.stripeSubscriptionId ?? live.subscription?.id ?? null,
-    residual: live.residual,
-  };
+  return resolveResult;
 }
 
 async function failIfClaimExpired(

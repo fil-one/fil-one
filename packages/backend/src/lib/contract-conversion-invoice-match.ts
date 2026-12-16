@@ -38,11 +38,11 @@ export async function loadInvoiceLines(
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<Stripe.InvoiceLineItem[]> {
-  if (invoice.lines && !Array.isArray(invoice.lines.data)) refuseLines();
-  if (invoice.lines && 'has_more' in invoice.lines && typeof invoice.lines.has_more !== 'boolean') {
-    refuseLines();
-  }
-  const lines = [...(invoice.lines?.data ?? [])];
+  // A missing page, or a page that does not say whether more lines exist, is
+  // not evidence. Callers that must fail closed do that before they get here.
+  if (!invoice.lines || !Array.isArray(invoice.lines.data)) refuseLines();
+  if (typeof invoice.lines.has_more !== 'boolean') refuseLines();
+  const lines = [...invoice.lines.data];
   if (invoice.lines?.has_more !== true) return lines;
   const seen = new Set<string>();
   let startingAfter = requiredLineCursor(lines.at(-1));
@@ -206,6 +206,45 @@ export function invoiceLineFingerprint(lines: Stripe.InvoiceLineItem[]): string 
     )
     .sort()
     .join('\n');
+}
+
+export function isIdentifiedFeeLine(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): boolean {
+  return isFeeLine(line, record);
+}
+
+/** A metered usage line is not the contract fee, whatever its amount. */
+export function isMeteredUsageLine(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): boolean {
+  const priceId = linePriceId(line);
+  const itemId = lineItemId(line);
+  if (record.meteredPriceId && priceId === record.meteredPriceId) return true;
+  if (record.meteredSubscriptionItemId && itemId === record.meteredSubscriptionItemId) return true;
+  return false;
+}
+
+/**
+ * Prior billing is an overlapping fee line. A metered line is not. A nonzero
+ * line that is neither the fee nor the meter fails closed.
+ */
+export function priorLineCovers(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+  start: number,
+  end: number,
+): boolean {
+  if (isMeteredUsageLine(line, record)) return false;
+  const amount = line.amount ?? 0;
+  if (isIdentifiedFeeLine(line, record)) {
+    if (amount === 0) return false;
+    if (!line.period) return true;
+    return line.period.start < end && line.period.end > start;
+  }
+  return amount !== 0;
 }
 
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {

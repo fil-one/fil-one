@@ -129,11 +129,25 @@ async function winnerInvoice(
     record.orgId,
     record.conversionId,
   );
-  if (!winner?.firstInvoice) {
+  if (!winner?.firstInvoice || winner.invoiceHeld !== true) {
     refuseConversion(
       'invoice_not_held',
       'A different invoice is already stored for this conversion.',
     );
+  }
+  if (record.firstInvoice && record.firstInvoice.id !== winner.firstInvoice.id) {
+    refuseConversion(
+      'invoice_not_held',
+      'A different invoice is already stored for this conversion.',
+    );
+  }
+  const snapshot = winner.holdSnapshot;
+  if (
+    !snapshot ||
+    snapshot.invoiceId !== winner.firstInvoice.id ||
+    snapshot.amountCents !== winner.firstInvoice.amountCents
+  ) {
+    refuseConversion('invoice_not_held', 'The stored invoice hold is not confirmed.');
   }
   record.version = winner.version;
   record.firstInvoice = winner.firstInvoice;
@@ -188,6 +202,15 @@ async function retryConfirm(input: {
   const { record, read, stored, snapshot, deps } = input;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const raced = await store.get(record.orgId, record.conversionId);
+  if (
+    raced?.firstInvoice?.id === read.id &&
+    raced.invoiceHeld === true &&
+    raced.firstInvoice.amountCents === stored.amountCents &&
+    raced.holdSnapshot?.invoiceId === read.id &&
+    raced.holdSnapshot.amountCents === stored.amountCents
+  ) {
+    return true;
+  }
   if (raced?.firstInvoice?.id !== read.id || raced.invoiceHeld === true) return false;
   return store.confirmHold({
     orgId: record.orgId,

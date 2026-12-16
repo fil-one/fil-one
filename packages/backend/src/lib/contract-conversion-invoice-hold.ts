@@ -112,9 +112,31 @@ function completeHold(payload: Uint8Array | undefined, requestedInvoiceId: strin
     body.action === 'hold_invoice' &&
     'invoiceId' in body &&
     typeof body.invoiceId === 'string' &&
-    body.invoiceId === requestedInvoiceId &&
+    (body.invoiceId === requestedInvoiceId ||
+      ('eventInvoiceId' in body && body.eventInvoiceId === requestedInvoiceId)) &&
     'held' in body &&
     typeof body.held === 'boolean'
+  );
+}
+
+function invokeError(detail: string, payload: Uint8Array | undefined, requestedId: string): Error {
+  if (laterInvoicePayload(payload, requestedId)) return new Error('hold_invoke_failed');
+  if (detail === 'timeout') return new Error('hold_invoice failed: timeout');
+  return new Error(`hold_invoice failed: ${detail}`);
+}
+
+function laterInvoicePayload(payload: Uint8Array | undefined, requestedId: string): boolean {
+  if (!payload || payload.length === 0) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return false;
+  }
+  if (typeof body !== 'object' || body === null) return false;
+  if ('laterInvoice' in body && body.laterInvoice === true) return true;
+  return (
+    'invoiceId' in body && typeof body.invoiceId === 'string' && body.invoiceId !== requestedId
   );
 }
 
@@ -144,13 +166,23 @@ function idOf(value: unknown): string | undefined {
  * The worker's own deadline is 60 seconds. The invoke stops before that, so a
  * timeout still leaves time to alert and fail the delivery.
  */
-const HOLD_INVOKE_BUDGET_MS = 45_000;
+const WORKER_DEADLINE_MS = 60_000;
+const HOLD_INVOKE_HEADROOM_MS = 15_000;
+
+/** Time left for the hold invoke. The worker's own deadline is 60 seconds. */
+export function holdInvokeBudgetMs(remainingMs?: number): number {
+  const remaining = remainingMs ?? WORKER_DEADLINE_MS;
+  const budget = remaining - HOLD_INVOKE_HEADROOM_MS;
+  if (budget < 1_000) throw new Error('hold_invoice failed: timeout');
+  return budget;
+}
 
 export async function holdCreatedInvoice(
   invoice: Stripe.Invoice,
   deps: {
     functionName: string | undefined;
     retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
+    remainingMs?: number;
   },
 ): Promise<void> {
   const subscriptionId = invoiceSubscriptionId(invoice);
@@ -159,32 +191,44 @@ export async function holdCreatedInvoice(
   const conversionId = subscription.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
   const orgId = subscription.metadata?.orgId;
   if (!conversionId || !orgId) return;
-  const hold = conversionHoldInvoker(deps.functionName);
+  const hold = conversionHoldInvoker(deps.functionName, deps.remainingMs);
+  let outcome: { alert?: string } | void;
   try {
-    const outcome = await hold.invoke({
+    outcome = await hold.invoke({
       orgId,
       backendConversionId: conversionId,
       invoiceId: invoice.id,
     });
-    if (!outcome?.alert) return;
-    await alertContractBillingIssue({
-      kind: ContractBillingAlertKind.FirstInvoiceMismatch,
-      eventType: 'invoice.created',
+  } catch (error) {
+    await alertFailedHold({
       orgId,
       subscriptionId,
       invoiceId: invoice.id,
-      reason: outcome.alert,
+      reason: failedHoldReason(error),
     });
-  } catch (error) {
-    await alertFailedHold({ orgId, subscriptionId, invoiceId: invoice.id });
     throw error;
   }
+  if (!outcome?.alert) return;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+    eventType: 'invoice.created',
+    orgId,
+    subscriptionId,
+    invoiceId: invoice.id,
+    reason: outcome.alert,
+  });
+}
+
+function failedHoldReason(error: unknown): string {
+  if (error instanceof Error && error.message === 'hold_invoke_failed') return 'hold_invoke_failed';
+  return 'first_invoice_not_held';
 }
 
 async function alertFailedHold(held: {
   orgId: string;
   subscriptionId: string;
   invoiceId: string;
+  reason: string;
 }): Promise<void> {
   try {
     await alertContractBillingIssue({
@@ -193,14 +237,17 @@ async function alertFailedHold(held: {
       orgId: held.orgId,
       subscriptionId: held.subscriptionId,
       invoiceId: held.invoiceId,
-      reason: 'first_invoice_not_held',
+      reason: held.reason,
     });
   } catch {
     // The original hold error is the one the worker rethrows.
   }
 }
 
-export function conversionHoldInvoker(functionName: string | undefined): {
+export function conversionHoldInvoker(
+  functionName: string | undefined,
+  remainingMs?: number,
+): {
   enabled: boolean;
   invoke: (payload: {
     orgId: string;
@@ -211,23 +258,24 @@ export function conversionHoldInvoker(functionName: string | undefined): {
   return {
     enabled: Boolean(functionName),
     invoke: async (payload) => {
-      if (!functionName) return;
+      if (!functionName) throw new Error('hold_invoice failed: unconfigured');
+      const budget = holdInvokeBudgetMs(remainingMs);
       const response = await new LambdaClient({}).send(
         new InvokeCommand({
           FunctionName: functionName,
           Payload: Buffer.from(JSON.stringify({ action: 'hold_invoice', ...payload })),
         }),
-        { abortSignal: AbortSignal.timeout(HOLD_INVOKE_BUDGET_MS) },
+        { abortSignal: AbortSignal.timeout(budget) },
       );
       if (response.FunctionError) {
-        throw new Error(`hold_invoice failed: ${response.FunctionError}`);
+        throw invokeError(response.FunctionError, response.Payload, payload.invoiceId);
       }
       if (isTimeoutPayload(response.Payload)) {
-        throw new Error('hold_invoice failed: timeout');
+        throw invokeError('timeout', response.Payload, payload.invoiceId);
       }
       const complete = completeHold(response.Payload, payload.invoiceId);
       const failure = holdInvokeFailure(undefined, response.Payload);
-      if (failure) throw new Error(`hold_invoice failed: ${failure}`);
+      if (failure) throw invokeError(failure, response.Payload, payload.invoiceId);
       if (!complete) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);
       if (alert) return { alert };
