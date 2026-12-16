@@ -19,8 +19,7 @@ import { EmptyBucketAction } from '../components/EmptyBucketAction';
 import { BucketAccessTab } from '../components/BucketAccessTab';
 import { BucketPolicyTab } from '../components/BucketPolicyTab';
 import type { S3Region } from '@filone/shared';
-import { getS3Endpoint, formatBytes } from '@filone/shared';
-import { FILONE_STAGE } from '../env';
+import { formatBytes } from '@filone/shared';
 
 import type {
   BucketDetails,
@@ -395,7 +394,6 @@ export function BucketDetailPage({
   region,
   openObject,
 }: BucketDetailPageProps) {
-  const s3Endpoint = getS3Endpoint(region, FILONE_STAGE);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentPrefix = prefix ?? '';
@@ -573,12 +571,12 @@ export function BucketDetailPage({
             <TabPanel>
               <BucketAccessTab
                 bucketName={bucketName}
-                s3Endpoint={s3Endpoint}
                 region={region}
                 accessKeys={accessKeys}
                 accessKeysLoading={accessKeysLoading}
                 accessKeysError={accessKeysQuery.isError}
                 accessKeysErrorMessage={accessKeysQuery.error?.message}
+                onRetry={() => void accessKeysQuery.refetch()}
                 onCreateOpen={() => setAddKeyOpen(true)}
               />
             </TabPanel>

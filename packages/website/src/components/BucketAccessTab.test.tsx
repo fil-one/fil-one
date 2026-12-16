@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OrgRole, S3Region } from '@filone/shared';
 import type { ServiceAccessKey } from '@filone/shared';
@@ -9,7 +9,7 @@ vi.mock('../lib/api.js', () => ({
   getMe: vi.fn(() => new Promise(() => {})),
 }));
 
-import { BucketAccessTab } from './BucketAccessTab.js';
+import { BucketAccessTab, KEYS_PAGE_SIZE } from './BucketAccessTab.js';
 import { ToastProvider } from './Toast/ToastProvider.js';
 import { seedPermissions } from '../lib/test-permissions.js';
 
@@ -49,7 +49,6 @@ function renderTab(
       <ToastProvider>
         <BucketAccessTab
           bucketName="my-bucket"
-          s3Endpoint="https://s3.example.org"
           region={S3Region.UsEast1}
           accessKeys={[]}
           accessKeysLoading={false}
@@ -83,6 +82,28 @@ describe('BucketAccessTab — the keys list', () => {
     renderTab();
 
     expect(screen.getByText('No access keys yet')).toBeInTheDocument();
+  });
+
+  it('asks for the keys again from the failure notice', () => {
+    const onRetry = vi.fn();
+    renderTab({ accessKeysError: true, onRetry });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it('offers one way to create a key in an empty bucket', () => {
+    renderTab();
+
+    expect(screen.getByRole('button', { name: /Create your first key/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add key' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Add key above the table once the bucket has keys', () => {
+    renderTab({ accessKeys: [key()] });
+
+    expect(screen.getByRole('button', { name: 'Add key' })).toBeInTheDocument();
   });
 
   it('drops the invitation to create for a role that cannot', () => {
@@ -121,5 +142,38 @@ describe('BucketAccessTab — who may revoke', () => {
     renderTab({ accessKeys: [key()] }, OrgRole.ReadOnly);
 
     expect(screen.queryByRole('button', { name: /^Actions for / })).not.toBeInTheDocument();
+  });
+});
+
+describe('BucketAccessTab paging', () => {
+  /** One more key than a page holds, so the list runs to a second page. */
+  const overOnePage = Array.from({ length: KEYS_PAGE_SIZE + 1 }, (_, index) =>
+    key({ id: `any-key-${index}`, keyName: `any key ${index}` }),
+  );
+
+  it('shows one page of keys and says how many there are in all', () => {
+    renderTab({ accessKeys: overOnePage });
+
+    expect({
+      rows: screen.getAllByTestId('access-key-row').length,
+      range: screen.getByTestId('listing-pager-range').textContent,
+    }).toStrictEqual({
+      rows: KEYS_PAGE_SIZE,
+      range: `Showing 1–${KEYS_PAGE_SIZE} of ${KEYS_PAGE_SIZE + 1}`,
+    });
+  });
+
+  it('shows the rest of the keys on the next page', () => {
+    renderTab({ accessKeys: overOnePage });
+
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    expect(screen.getAllByTestId('access-key-row')).toHaveLength(1);
+  });
+
+  it('shows no pager when every key fits on one page', () => {
+    renderTab({ accessKeys: overOnePage.slice(0, KEYS_PAGE_SIZE) });
+
+    expect(screen.queryByTestId('listing-pager-range')).not.toBeInTheDocument();
   });
 });
