@@ -197,10 +197,15 @@ async function resolveSetupIntentPaymentMethod(
 ): Promise<PaymentMethodResolution> {
   const setupIntents = await stripe.setupIntents.list({
     customer: stripeCustomerId,
-    limit: 1,
+    limit: 10,
   });
 
-  const latestSetupIntent = setupIntents.data[0];
+  // Stripe returns the newest intent first. Skip contract card-setup intents,
+  // then the newest ordinary one has to have succeeded. An older success does
+  // not stand in for a newer failure.
+  const latestSetupIntent = setupIntents.data.find(
+    (intent) => intent.metadata?.purpose !== 'save_card',
+  );
   if (!latestSetupIntent || latestSetupIntent.status !== 'succeeded') {
     return new ResponseBuilder()
       .status(400)

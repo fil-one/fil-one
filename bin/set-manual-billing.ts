@@ -88,8 +88,9 @@ import {
   manualBillingExecuteFailure,
   describeContractChange,
   describeOpenInvoices,
+  formatContractExecuteError,
   formatContractRunFailure,
-  formatContractThrown,
+  formatStageLookupFailure,
   planManualBilling,
   requireContractConversionInput,
   resolveStageMeterEventName,
@@ -131,7 +132,13 @@ if ((confirmed || replaceSubscriptionId) && !contract) {
   process.exit(1);
 }
 
-const resources = exportStageState(cli.stage);
+let resources: StateResource[];
+try {
+  resources = exportStageState(cli.stage);
+} catch (err) {
+  console.error(formatStageLookupFailure(err));
+  process.exit(1);
+}
 const tables = resolveStageTables(cli.stage, { BillingTable: '::BillingTableTable' }, resources);
 assertStageResources(cli.stage, tables);
 
@@ -171,11 +178,13 @@ if (contract) {
     process.exit(1);
   }
   console.log(`  meter:  ${meterEventName}`);
-  // Throws here are from before the transaction: building the client, or the
-  // check. runContractConversion reports a transaction whose outcome it cannot
-  // see as written: 'unknown', and an unlock failure as written: true.
+  // A throw before the transaction, including the re-check, is "nothing was
+  // written". runContractConversion reports unknown only for the
+  // TransactWriteItems send. After a successful commit, rowCommitted stays
+  // set so a formatting error does not claim nothing was written.
   // setOrgTenantsActive refuses a deleting or missing profile, so the unlock
   // does not turn a deleting org's tenants back on.
+  let rowCommitted = false;
   try {
     // Read into a local and hand it to the client. Nothing below prints it.
     const stripeKey = readStageSecret(cli.stage, 'StripeSecretKey');
@@ -213,6 +222,7 @@ if (contract) {
       console.error(formatContractRunFailure(result, { stage: cli.stage, orgId }));
       process.exit(1);
     }
+    rowCommitted = result.executed;
     for (const line of describeContractChange(result)) console.log(line);
     for (const line of describeOpenInvoices(result.openInvoices)) console.log(line);
     console.log(
@@ -230,7 +240,7 @@ if (contract) {
     console.log('Done.');
     process.exit(0);
   } catch (err) {
-    console.error(formatContractThrown(err));
+    console.error(formatContractExecuteError(err, rowCommitted));
     process.exit(1);
   }
 }
@@ -303,11 +313,17 @@ async function meterEventNameForStage(stage: string, resources: StateResource[])
     );
     process.exit(1);
   }
-  const env = await readLambdaEnv(
-    new LambdaClient({ region: awsRegionForStage(stage) }),
-    functionName,
-    ['STRIPE_METER_EVENT_NAME'],
-  );
+  let env: Awaited<ReturnType<typeof readLambdaEnv>>;
+  try {
+    env = await readLambdaEnv(
+      new LambdaClient({ region: awsRegionForStage(stage) }),
+      functionName,
+      ['STRIPE_METER_EVENT_NAME'],
+    );
+  } catch (err) {
+    console.error(formatStageLookupFailure(err));
+    process.exit(1);
+  }
   const resolved = resolveStageMeterEventName(
     env.STRIPE_METER_EVENT_NAME,
     process.env.STRIPE_METER_EVENT_NAME,

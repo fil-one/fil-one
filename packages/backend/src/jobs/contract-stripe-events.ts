@@ -8,6 +8,7 @@ import {
   classifyContractInvoice,
   billingRowCouldBeContract,
   collectSubscriptionPages,
+  isApprovedContractStop,
   isContractBillingRow,
   isSelfServeCardFailure,
   isStripeContractBillingMode,
@@ -63,7 +64,7 @@ export async function alertIfContractCancellation(input: {
 }): Promise<boolean> {
   const decision = await classifyContractDeletion(input);
   if (decision === 'ignore') return false;
-  if (decision === 'canceled') {
+  if (decision === 'canceled' && !isApprovedContractStop(input.subscription)) {
     await alertContractBillingIssue({
       kind: ContractBillingAlertKind.SubscriptionCanceled,
       eventType: 'customer.subscription.deleted',
@@ -307,8 +308,8 @@ function customerIdOf(
 /**
  * A contract subscription update does not write the row's status.
  *
- * past_due and unpaid raise an alert. A subscription set to cancel at period
- * end, or with cancel_at set, raises one too. Any other status is left as it
+ * past_due and unpaid raise an alert. A cancel without the approved stop
+ * marker raises one too. Any other status is left as it
  * is, with a log line and no alert. A trialing update may move `trialEndsAt`
  * later, so the date already on a trialing row cannot expire the trial early.
  */
@@ -499,6 +500,13 @@ async function alertScheduledCancellation(
   subscription: Stripe.Subscription,
   orgId = resolveOrgId(subscription.metadata),
 ): Promise<void> {
+  if (isApprovedContractStop(subscription)) {
+    console.info('[stripe-webhook] Contract cancel_at is the approved stop', {
+      subscriptionId: subscription.id,
+      orgId,
+    });
+    return;
+  }
   await alertContractBillingIssue({
     kind: ContractBillingAlertKind.CancelScheduled,
     eventType: 'customer.subscription.updated',

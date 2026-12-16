@@ -63,6 +63,11 @@ export const ContractRowWriteRefusal = {
   SubscriptionChanged: 'subscription_changed',
   /** DynamoDB aborted the transaction. The row was not changed. */
   TransactionConflict: 'transaction_conflict',
+  /**
+   * DynamoDB cancelled the transaction for a reason this check does not map.
+   * The transaction is atomic, so the row was not written.
+   */
+  TransactionCanceled: 'transaction_canceled',
 } as const;
 export type ContractRowWriteRefusal =
   (typeof ContractRowWriteRefusal)[keyof typeof ContractRowWriteRefusal];
@@ -111,6 +116,9 @@ export function contractCommitRefusalMessage(
   if (reason === ContractRowWriteRefusal.TransactionConflict) {
     return 'The write conflicted with another change. Run the dry run again.';
   }
+  if (reason === ContractRowWriteRefusal.TransactionCanceled) {
+    return 'The transaction was cancelled. The billing row was not written.';
+  }
   return contractSubscriptionRefusalMessage(reason);
 }
 
@@ -152,7 +160,7 @@ interface ListedInvoice {
  */
 export interface ContractStripeReader {
   subscriptions: {
-    retrieve: (id: string) => Promise<Stripe.Subscription>;
+    retrieve: (id: string, params?: { expand?: string[] }) => Promise<Stripe.Subscription>;
   };
   customers: {
     retrieve: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;
@@ -167,12 +175,13 @@ export interface ContractStripeReader {
       subscription: string;
       limit?: number;
       starting_after?: string;
+      expand?: string[];
     }) => Promise<{ data: Stripe.SubscriptionItem[]; has_more: boolean }>;
   };
   invoices: {
     list: (params: {
       subscription: string;
-      status: 'open' | 'draft';
+      status: 'open' | 'draft' | 'paid';
       limit?: number;
       starting_after?: string;
     }) => Promise<{ data: ListedInvoice[]; has_more: boolean }>;

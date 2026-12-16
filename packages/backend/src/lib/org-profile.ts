@@ -30,13 +30,19 @@ export type OrgProfileItem = Record<string, AttributeValue>;
 //   so a stale replica must not admit a session the current row refuses.
 // - No ProjectionExpression: it would not reduce consumed RCUs, and different
 //   orchestrators need different attributes from the same row.
+function userInfoTableName(): string {
+  const fromEnv = process.env.USER_INFO_TABLE_NAME;
+  if (fromEnv) return fromEnv;
+  return Resource.UserInfoTable.name;
+}
+
 export async function getOrgProfile(
   orgId: string,
   options: { consistentRead?: boolean } = {},
 ): Promise<OrgProfileItem | undefined> {
   const { Item } = await dynamo.send(
     new GetItemCommand({
-      TableName: Resource.UserInfoTable.name,
+      TableName: userInfoTableName(),
       Key: { pk: { S: `ORG#${orgId}` }, sk: { S: 'PROFILE' } },
       ...(options.consistentRead ? { ConsistentRead: true } : {}),
     }),
