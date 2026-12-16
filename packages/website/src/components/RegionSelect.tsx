@@ -60,7 +60,7 @@ export function RegionSelect({
       <ListboxButton
         id={id}
         aria-label={`Region, ${formatRegion(value)}`}
-        className={`group relative flex w-full items-center gap-2 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 ${className ?? ''}`}
+        className={`group relative flex w-full items-center gap-2 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
       >
         <RegionLine region={value} isCodeInColumn={false} />
         <span

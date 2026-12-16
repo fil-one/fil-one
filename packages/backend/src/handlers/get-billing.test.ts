@@ -240,6 +240,7 @@ describe('get-billing baseHandler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     ddbMock.reset();
+    delete process.env.CONTRACT_CARD_SETUP_ENABLED;
     mockClaimTrialIfEligible.mockResolvedValue('not-own-org');
   });
 
@@ -363,6 +364,64 @@ describe('get-billing baseHandler', () => {
           status: SubscriptionStatus.Manual,
         },
       });
+    });
+
+    it('hides the contract mark and a leftover card while card setup is off', async () => {
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          ...leftoverStripeIds,
+          subscriptionStatus: SubscriptionStatus.Manual,
+          billingMode: 'contract',
+          paymentMethodLast4: '4242',
+          paymentMethodBrand: 'visa',
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body))).toStrictEqual({
+        subscription: {
+          ...DEFAULT_TRIAL_CAPS,
+          planId: PlanId.Manual,
+          status: SubscriptionStatus.Manual,
+        },
+      });
+      expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
+    });
+
+    it('reports the contract mark and the cached card while card setup is on, without calling Stripe', async () => {
+      process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+      ddbMock.on(GetItemCommand).resolves(
+        subscriptionItem({
+          ...leftoverStripeIds,
+          subscriptionStatus: SubscriptionStatus.Manual,
+          billingMode: 'contract',
+          paymentMethodId: 'pm_any',
+          paymentMethodLast4: '4242',
+          paymentMethodBrand: 'visa',
+          paymentMethodExpMonth: 11,
+          paymentMethodExpYear: 2030,
+        }),
+      );
+
+      const result = await baseHandler(buildEvent({ userInfo: USER_INFO }));
+
+      expect(JSON.parse(String(result.body))).toStrictEqual({
+        subscription: {
+          ...DEFAULT_TRIAL_CAPS,
+          planId: PlanId.Manual,
+          status: SubscriptionStatus.Manual,
+          billingMode: 'contract',
+        },
+        paymentMethod: {
+          id: 'pm_any',
+          last4: '4242',
+          brand: 'visa',
+          expMonth: 11,
+          expYear: 2030,
+        },
+      });
+      expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
     });
 
     it('does not look up the leftover Stripe subscription', async () => {

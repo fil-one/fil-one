@@ -4,16 +4,21 @@ import type { APIGatewayProxyResultV2 } from 'aws-lambda';
 import type { PreferencesResponse, ErrorResponse } from '@filone/shared';
 import { UpdatePreferencesSchema } from '@filone/shared';
 import { ResponseBuilder } from '../lib/response-builder.ts';
-import {
-  HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
-  updateSubscriptionStatus,
-} from '../lib/hubspot-client.ts';
+import { recordMarketingConsent } from '../lib/marketing-consent.ts';
+import { subscribeToMarketing, unsubscribeFromMarketing } from '../lib/sendgrid-marketing.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
 import { authMiddleware } from '../middleware/auth.ts';
 import { csrfMiddleware } from '../middleware/csrf.ts';
 import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
+/**
+ * Turn the signed-in user's marketing email on or off. SendGrid is changed
+ * first, because it decides what is sent; a SendGrid failure fails the request
+ * so the toggle does not show a choice that did not take. Attio then records
+ * the choice. Its failure is logged rather than returned: the choice is in
+ * effect, and the record can be repaired from the log.
+ */
 async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyResultV2> {
   const { email } = getUserInfo(event);
 
@@ -43,11 +48,20 @@ async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyRe
   }
 
   const { marketingEmailsOptedIn } = parsed.data;
-  await updateSubscriptionStatus(
-    email,
-    HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
-    marketingEmailsOptedIn,
-  );
+  if (marketingEmailsOptedIn) {
+    await subscribeToMarketing({ email });
+  } else {
+    await unsubscribeFromMarketing([email]);
+  }
+
+  try {
+    await recordMarketingConsent({ email, optedIn: marketingEmailsOptedIn, at: new Date() });
+  } catch (err) {
+    console.error('[update-preferences] Attio consent record failed', {
+      optedIn: marketingEmailsOptedIn,
+      error: err,
+    });
+  }
 
   return new ResponseBuilder()
     .status(200)

@@ -50,12 +50,14 @@ describe('console forms', () => {
   describe('contact sales', () => {
     const body = { name: 'Ada Lovelace', company: 'AE', email: 'ada@example.com', message: 'Hi' };
 
-    it('saves the typed name and address on the contact sales list, marked as console', async () => {
-      await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
+    it('saves the signed-in person on the contact sales list, marked as console', async () => {
+      await expect(contactSales(event(body, { name: 'Any Login' }))).resolves.toMatchObject(
+        RECEIVED,
+      );
 
       expect(attio.assertPerson).toHaveBeenCalledWith({
-        email: 'ada@example.com',
-        name: 'Ada Lovelace',
+        email: 'login@example.com',
+        name: 'Any Login',
         attributes: {},
       });
       expect(attio.createListEntry).toHaveBeenCalledWith('contact_sales', 'any-record', {
@@ -65,6 +67,30 @@ describe('console forms', () => {
       });
     });
 
+    it('keeps the typed contact in the note, for sales to reply to', async () => {
+      await contactSales(event(body, { name: 'Any Login' }));
+
+      expect(attio.addPersonNote).toHaveBeenCalledWith(
+        'any-record',
+        'Contact sales (console)',
+        [
+          'Contact name: Ada Lovelace',
+          'Contact email: ada@example.com',
+          'Company: AE',
+          'How can we help: Hi',
+          'Fil One organization ID: org-1',
+        ].join('\n\n'),
+      );
+    });
+
+    it('uses the typed address and name when the login has neither', async () => {
+      await contactSales(event(body, { email: undefined, name: 'login@example.com' }));
+
+      expect(attio.assertPerson).toHaveBeenCalledWith(
+        expect.objectContaining({ email: 'ada@example.com', name: 'Ada Lovelace' }),
+      );
+    });
+
     it('refuses a body without a company', async () => {
       await expect(contactSales(event({ ...body, company: '' }))).resolves.toMatchObject({
         statusCode: 400,
@@ -72,10 +98,16 @@ describe('console forms', () => {
       expect(attio.assertPerson).not.toHaveBeenCalled();
     });
 
-    it('answers 502 when Attio fails', async () => {
-      attio.createListEntry.mockRejectedValue(new Error('attio down'));
+    it('answers 502 when Attio refuses the list entry', async () => {
+      attio.createListEntry.mockRejectedValue(new Error('any Attio failure'));
 
       await expect(contactSales(event(body))).resolves.toMatchObject({ statusCode: 502 });
+    });
+
+    it('still answers received when only the note fails, since the entry is saved', async () => {
+      attio.addPersonNote.mockRejectedValue(new Error('any Attio failure'));
+
+      await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
     });
   });
 

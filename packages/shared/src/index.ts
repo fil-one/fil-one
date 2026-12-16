@@ -75,7 +75,17 @@ export {
 
 export type { PreferencesResponse, UpdatePreferencesRequest } from './api/preferences.ts';
 export { UpdatePreferencesSchema } from './api/preferences.ts';
-export * from './api/forms.ts';
+export type {
+  ConsoleContactSalesRequest,
+  ConsoleSupportRequest,
+  FormSubmittedResponse,
+  SupportCategory,
+} from './api/forms.ts';
+export {
+  ConsoleContactSalesRequestSchema,
+  ConsoleSupportRequestSchema,
+  SUPPORT_CATEGORIES,
+} from './api/forms.ts';
 
 export { getProvider, isSocialConnection } from './connection-providers.ts';
 export type { ConnectionProvider } from './connection-providers.ts';
@@ -481,6 +491,7 @@ export type { UsageResponse } from './api/usage.ts';
 
 export {
   PlanId,
+  BillingMode,
   SubscriptionStatus,
   mapStripeStatus,
   ActivateSubscriptionRequestSchema,

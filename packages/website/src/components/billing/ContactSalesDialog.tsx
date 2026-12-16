@@ -73,7 +73,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
         email,
         message: message.trim() || undefined,
       });
-      toast.success("Message sent! We'll be in touch.");
+      toast.success("Message sent. We'll be in touch.");
       resetForm();
       onClose();
     } catch {
@@ -93,7 +93,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
       </ModalHeader>
       <ModalBody>
         <div className="flex flex-col gap-4">
-          <div className="flex gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row">
             <div className="flex flex-1 flex-col gap-1.5">
               <label
                 htmlFor="contact-name"
@@ -111,7 +111,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
                 invalid={nameError}
                 placeholder=""
               />
-              {nameError && <p className="text-xs text-red-500">Name is required</p>}
+              {nameError && <p className="text-xs text-red-600">Name is required</p>}
             </div>
             <div className="flex flex-1 flex-col gap-1.5">
               <label

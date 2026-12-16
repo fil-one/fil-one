@@ -1,5 +1,6 @@
-import type { Permission } from './permissions.ts';
 import { FORM_ROUTES } from './route-manifest-forms.ts';
+import { WEBHOOK_ROUTES } from './route-manifest-webhooks.ts';
+import type { Permission } from './permissions.ts';
 
 /**
  * Every API route, its authentication category, and what it requires of the
@@ -699,12 +700,24 @@ const MANIFEST = [
     category: 'authenticated',
     requires: 'billing.manage',
   },
+  {
+    method: 'GET',
+    path: '/api/billing/contract-card-setup',
+    handler: 'contract-card-setup',
+    category: 'public',
+  },
+  {
+    method: 'POST',
+    path: '/api/billing/contract-card-setup',
+    handler: 'contract-card-setup-submit',
+    category: 'public',
+  },
 
-  // Website and console forms: see route-manifest-forms.ts.
+  // Console forms: see route-manifest-forms.ts.
   ...FORM_ROUTES,
 
-  // ── Webhooks ─────────────────────────────────────────────────────
-  { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },
+  // Webhooks: see route-manifest-webhooks.ts.
+  ...WEBHOOK_ROUTES,
 ] as const satisfies readonly RouteManifestEntry[];
 
 /**

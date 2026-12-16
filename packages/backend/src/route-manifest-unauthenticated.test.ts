@@ -167,33 +167,26 @@ const OPEN_ROUTE_ANSWERS: Record<string, (result: APIGatewayProxyStructuredResul
   'mcp-get': (result) => {
     expect(result).toMatchObject({ statusCode: 405, headers: { Allow: 'POST' } });
   },
-  // A website form: no session by design. An empty body is refused before
-  // Turnstile, Attio or SendGrid is reached.
-  'join-encryption-beta-waitlist': (result) => {
-    expect(result.statusCode).toBe(400);
-    expect(bodyMessage(result)).toBe('Invalid JSON body.');
-  },
-  // The other website forms answer the same way.
-  ...Object.fromEntries(
-    [
-      'submit-contact-sales',
-      'submit-partner-application',
-      'submit-host-application',
-      'submit-trust-request',
-      'submit-support-request',
-    ].map((handler) => [
-      handler,
-      (result: APIGatewayProxyStructuredResultV2) => {
-        expect(result.statusCode).toBe(400);
-        expect(bodyMessage(result)).toBe('Invalid JSON body.');
-      },
-    ]),
-  ),
   // The signature is the webhook's whole authentication, and a body arriving
   // without one is refused before anything is read or written.
   'stripe-webhook': (result) => {
     expect(result.statusCode).toBe(400);
     expect(bodyMessage(result)).toBe('Missing stripe-signature header');
+  },
+  // Likewise SendGrid's: no event is read without its signature.
+  'sendgrid-webhook': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('Missing SendGrid signature headers');
+  },
+  // The token is the whole authorization. A request without one is refused
+  // before DynamoDB or Stripe, and it does not save a card.
+  'contract-card-setup': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('This link cannot save a card.');
+  },
+  'contract-card-setup-submit': (result) => {
+    expect(result.statusCode).toBe(400);
+    expect(bodyMessage(result)).toBe('This link cannot save a card.');
   },
 };
 

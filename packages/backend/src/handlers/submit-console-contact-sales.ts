@@ -2,18 +2,28 @@ import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { ConsoleContactSalesRequestSchema } from '@filone/shared';
-import { parseConsoleForm, recordConsoleForm } from '../lib/console-form.ts';
+import {
+  answer,
+  getSessionName,
+  parseConsoleForm,
+  recordConsoleForm,
+} from '../lib/console-form.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
-import { answer } from '../lib/website-form.ts';
 import { authMiddleware } from '../middleware/auth.ts';
 import { csrfMiddleware } from '../middleware/csrf.ts';
 import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
-import { CONTACT_SALES_ATTIO_LIST } from './submit-contact-sales.ts';
+
+/** The Attio list filone.com's Contact sales form also writes to. */
+export const CONTACT_SALES_ATTIO_LIST = 'contact_sales';
 
 /**
  * Contact sales from the console's billing page. It goes on the same Attio list
  * as the website form, marked as from the console, and sends no follow-up.
+ *
+ * The person in Attio is the signed-in one: the address and name typed in the
+ * dialog are only what sales should reply to, and go in the note, so a typed
+ * address cannot write to someone else's record.
  */
 export async function baseHandler(
   event: AuthenticatedEvent,
@@ -21,19 +31,22 @@ export async function baseHandler(
   const parsed = parseConsoleForm(event.body, ConsoleContactSalesRequestSchema);
   if (!parsed.ok) return parsed.response;
   const form = parsed.data;
-  const { orgId } = getUserInfo(event);
+  const user = getUserInfo(event);
 
   return recordConsoleForm({
     log: 'console-contact-sales',
-    email: form.email,
-    name: form.name,
+    // A login without an address has only the typed one to go by.
+    email: user.email ?? form.email,
+    name: getSessionName(user) || form.name,
     list: CONTACT_SALES_ATTIO_LIST,
     entryValues: { message: form.message, source: 'Console', language: 'English' },
     noteTitle: 'Contact sales (console)',
     noteLines: [
+      ...answer('Contact name', form.name),
+      ...answer('Contact email', form.email),
       ...answer('Company', form.company),
       ...answer('How can we help', form.message),
-      ...answer('Fil One organization ID', orgId),
+      ...answer('Fil One organization ID', user.orgId),
     ],
   });
 }

@@ -1,9 +1,10 @@
 import { Stage } from '@filone/shared';
 
 /**
- * The Attio REST API calls the website forms make. Attio is the record of every
- * lead: a form submission becomes a person, an entry on the form's list, and a
- * note with what they wrote.
+ * The Attio REST API calls the console makes. Attio is the record of every
+ * lead and customer; the console writes each person's marketing email choice
+ * there. filone.com's forms write to the same people from their own Vercel
+ * functions (fil-one/website, api/_lib/attio.ts).
  *
  * Every call throws an {@link AttioRequestError} on failure, carrying Attio's
  * status and message but never the request headers, which hold the key.
@@ -13,25 +14,18 @@ import { Stage } from '@filone/shared';
 
 const ATTIO_API_URL = 'https://api.attio.com';
 
-/** Each call is one step of a form submission someone is waiting on. */
+/** Each call is one step of a request someone is waiting on. */
 const REQUEST_TIMEOUT_MS = 5_000;
 
 /**
- * The custom attributes on Attio's people object that the forms write. They are
- * created by hand in Attio (sc-1825); a slug here that Attio does not have fails
- * the submission, so a rename there changes this too.
+ * The custom attributes on Attio's people object that the console writes. They
+ * are created by hand in Attio (sc-1825); a slug here that Attio does not have
+ * fails the write, so a rename there changes this too.
  */
 export const ATTIO_PERSON_ATTRIBUTES = {
-  consentAt: 'form_consent_at',
   marketingOptInAt: 'marketing_opt_in_at',
-  landingPage: 'landing_page',
-  referrer: 'referrer',
-  utmSource: 'utm_source',
-  utmMedium: 'utm_medium',
-  utmCampaign: 'utm_campaign',
-  utmTerm: 'utm_term',
-  utmContent: 'utm_content',
-  jobTitle: 'job_title',
+  /** When the person last turned marketing email off (sc-1272). */
+  marketingOptOutAt: 'marketing_opt_out_at',
 } as const;
 
 export type AttioPersonAttribute = keyof typeof ATTIO_PERSON_ATTRIBUTES;
@@ -63,25 +57,28 @@ export class AttioRequestError extends Error {
 
 export interface PersonFields {
   email: string;
-  name: string;
-  /** Written only when present, so a form that lacks one leaves Attio's value alone. */
+  /**
+   * Written only when given and the person has no name yet, so neither a
+   * caller without one nor a later submission changes the name Attio holds.
+   */
+  name?: string;
+  /** Written only when present, so a caller that lacks one leaves Attio's value alone. */
   attributes: Partial<Record<AttioPersonAttribute, string | undefined>>;
 }
 
 /**
  * Create the person with this email address, or update the one that has it.
  * Returns their record id.
+ *
+ * The name is written only when the record has none, so a request cannot
+ * rename someone Attio already knows. Attio's upsert has no "only if
+ * empty" option, so the name goes in a second write once the upsert shows the
+ * record has none.
  */
 export async function assertPerson(fields: PersonFields): Promise<string> {
-  const { firstName, lastName } = splitName(fields.name);
   const values: Record<string, unknown> = {
     email_addresses: [{ email_address: fields.email }],
   };
-  // A form without a name (a console login that never set one) leaves the
-  // person's name in Attio as it is.
-  if (fields.name.trim()) {
-    values.name = [{ first_name: firstName, last_name: lastName, full_name: fields.name }];
-  }
   for (const [key, value] of Object.entries(fields.attributes)) {
     if (value === undefined) continue;
     // `Object.entries` widens the key to string; `PersonFields` admits only
@@ -89,40 +86,49 @@ export async function assertPerson(fields: PersonFields): Promise<string> {
     values[ATTIO_PERSON_ATTRIBUTES[key as AttioPersonAttribute]] = value;
   }
 
-  const body = await request<{ data: { id: { record_id: string } } }>(
-    'assert person',
-    'PUT',
-    '/v2/objects/people/records?matching_attribute=email_addresses',
-    { data: { values } },
-  );
-  return body.data.id.record_id;
-}
-
-/** Whether the person already has an entry on `list` (a list slug or id). */
-export async function hasListEntry(list: string, personRecordId: string): Promise<boolean> {
-  const body = await request<{ data: unknown[] }>(
-    'find list entry',
-    'POST',
-    `/v2/lists/${encodeURIComponent(list)}/entries/query`,
-    {
-      filter: {
-        path: [
-          [list, 'parent_record'],
-          ['people', 'record_id'],
-        ],
-        constraints: { value: personRecordId },
-      },
-      limit: 1,
-    },
-  );
-  return body.data.length > 0;
-}
-
-/** Put the person on `list`, or leave their existing entry as it is. */
-export async function addListEntry(list: string, personRecordId: string): Promise<void> {
-  await request('add list entry', 'PUT', `/v2/lists/${encodeURIComponent(list)}/entries`, {
-    data: { parent_record_id: personRecordId, parent_object: 'people', entry_values: {} },
+  const body = await request<{
+    data: { id: { record_id: string }; values: { name?: unknown[] } };
+  }>('assert person', 'PUT', '/v2/objects/people/records?matching_attribute=email_addresses', {
+    data: { values },
   });
+  const recordId = body.data.id.record_id;
+
+  if (fields.name && !body.data.values.name?.length) {
+    const { firstName, lastName } = splitName(fields.name);
+    await request('name person', 'PATCH', `/v2/objects/people/records/${recordId}`, {
+      data: {
+        values: {
+          name: [{ first_name: firstName, last_name: lastName, full_name: fields.name }],
+        },
+      },
+    });
+  }
+  return recordId;
+}
+
+export interface MarketingConsentTimes {
+  marketingOptInAt: string | undefined;
+  marketingOptOutAt: string | undefined;
+}
+
+/**
+ * When the person with this email address last opted in to and out of
+ * marketing email, as Attio records it. Both undefined when Attio has no such
+ * person.
+ */
+export async function getPersonMarketingConsent(email: string): Promise<MarketingConsentTimes> {
+  const body = await request<{ data: { values: Record<string, Array<{ value?: string }>> }[] }>(
+    'find person',
+    'POST',
+    '/v2/objects/people/records/query',
+    { filter: { email_addresses: email }, limit: 1 },
+  );
+  const values = body.data[0]?.values ?? {};
+  // A timestamp attribute holds its current value as the first of its values.
+  return {
+    marketingOptInAt: values[ATTIO_PERSON_ATTRIBUTES.marketingOptInAt]?.[0]?.value,
+    marketingOptOutAt: values[ATTIO_PERSON_ATTRIBUTES.marketingOptOutAt]?.[0]?.value,
+  };
 }
 
 /**
@@ -133,8 +139,8 @@ export type ListEntryValue = string | string[];
 
 /**
  * Add a new entry for the person on `list`, even when they already have one:
- * the forms that use this (contact sales, support, applications) are one
- * request each, and each submission keeps its own answers.
+ * the console forms are one request each, and each submission keeps its own
+ * answers. Undefined and empty values are left out.
  */
 export async function createListEntry(
   list: string,
@@ -143,26 +149,29 @@ export async function createListEntry(
 ): Promise<void> {
   const values: Record<string, ListEntryValue> = {};
   for (const [key, value] of Object.entries(entryValues)) {
-    if (value !== undefined && value !== '') values[key] = value;
+    if (value !== undefined && value.length > 0) values[key] = value;
   }
   await request('create list entry', 'POST', `/v2/lists/${encodeURIComponent(list)}/entries`, {
     data: { parent_record_id: personRecordId, parent_object: 'people', entry_values: values },
   });
 }
 
-/** Add a Markdown note to the person's record. */
+/**
+ * Add a note to the person's record. The text is plain: Attio would read
+ * Markdown in what the person typed as formatting.
+ */
 export async function addPersonNote(
   personRecordId: string,
   title: string,
-  markdown: string,
+  text: string,
 ): Promise<void> {
   await request('add note', 'POST', '/v2/notes', {
     data: {
       parent_object: 'people',
       parent_record_id: personRecordId,
       title,
-      format: 'markdown',
-      content: markdown,
+      format: 'plaintext',
+      content: text,
     },
   });
 }

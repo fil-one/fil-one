@@ -20,6 +20,8 @@ import {
   getCardBrandName,
   getDiscountedRateCents,
   storageCostCents,
+  allowsPaymentMethodChange,
+  paymentMethodSavedMessage,
   paymentPosture,
   planTitle,
   pricingLine,
@@ -158,8 +160,8 @@ describe('billingPeriodRange', () => {
     expect(
       billingPeriodRange(
         subscription({
-          currentPeriodStart: '2026-03-15T12:00:00Z',
-          currentPeriodEnd: '2026-04-14T12:00:00Z',
+          currentPeriodStart: '2026-03-15T00:00:00Z',
+          currentPeriodEnd: '2026-04-14T00:00:00Z',
         }),
       ),
     ).toMatch(/^\w{3} \d+ – \w{3} \d+, 2026$/);
@@ -577,6 +579,38 @@ describe('an org billed manually', () => {
 
   it('is invoiced rather than missing a card', () => {
     expect(paymentPosture({ subscription: MANUAL })).toBe('invoiced');
+  });
+
+  it('does not offer a card change', () => {
+    expect(allowsPaymentMethodChange(MANUAL)).toBe(false);
+  });
+
+  it('offers a card change when the account is a contract', () => {
+    expect(allowsPaymentMethodChange({ ...MANUAL, billingMode: 'contract' })).toBe(true);
+  });
+});
+
+describe('allowsPaymentMethodChange', () => {
+  it('allows a self-serve account to change its card', () => {
+    expect(allowsPaymentMethodChange(subscription({ status: SubscriptionStatus.Active }))).toBe(
+      true,
+    );
+  });
+});
+
+describe('paymentMethodSavedMessage', () => {
+  it('says the card was saved for a contract, and does not say a subscription started', () => {
+    expect(paymentMethodSavedMessage({ billingMode: 'contract' }, 'SAVE10')).toBe('Card saved.');
+  });
+
+  it('names the promo code when a self-serve subscription starts with one', () => {
+    expect(paymentMethodSavedMessage(subscription(), 'SAVE10')).toBe(
+      'Subscription activated with promo code SAVE10',
+    );
+  });
+
+  it('says the subscription was activated when there is no promo code', () => {
+    expect(paymentMethodSavedMessage(subscription())).toBe('Subscription activated!');
   });
 });
 

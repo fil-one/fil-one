@@ -69,7 +69,7 @@ function renderSettings(role: OrgRole, overrides: Partial<MeResponse> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedPermissions(client, role, me(role, overrides));
   mockGetMe.mockResolvedValue(me(role, overrides));
-  mockGetPreferences.mockResolvedValue({ marketingEmails: false, productUpdates: false });
+  mockGetPreferences.mockResolvedValue({ marketingEmailsOptedIn: false });
   const view = render(
     <QueryClientProvider client={client}>
       <ToastProvider>

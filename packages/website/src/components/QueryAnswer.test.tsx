@@ -54,7 +54,7 @@ describe('QueryAnswer', () => {
   it('shows the loading skeleton while pending', async () => {
     renderWithRouter(() => <QueryAnswer {...base} isPending />);
     expect(await screen.findByRole('status')).toHaveTextContent('Loading answer');
-    expect(screen.getByText('"What is the retention period?"')).toBeInTheDocument();
+    expect(screen.getByText('“What is the retention period?”')).toBeInTheDocument();
   });
 
   it('shows the error message when the query fails', async () => {

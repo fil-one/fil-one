@@ -31,7 +31,7 @@ const CATEGORY_OPTIONS = [
   { label: 'Billing issue', value: 'BILLING_ISSUE' },
   { label: 'General inquiry', value: 'GENERAL_INQUIRY' },
   { label: 'Feature request', value: 'FEATURE_REQUEST' },
-] as const;
+] as const satisfies readonly { label: string; value: SupportCategory }[];
 
 const FAQ_ITEMS: AccordionItem[] = [
   {
@@ -121,7 +121,7 @@ export function SupportPage() {
 
   // Contact form state
   const [formEmail, setFormEmail] = useState('');
-  const [formCategory, setFormCategory] = useState('');
+  const [formCategory, setFormCategory] = useState<SupportCategory | ''>('');
   const [formMessage, setFormMessage] = useState('');
   const [errors, setErrors] = useState<SupportFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -137,14 +137,16 @@ export function SupportPage() {
       message: formMessage,
     });
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    // getSupportFormErrors reports a missing category; the second check tells
+    // the compiler one is chosen.
+    if (Object.keys(nextErrors).length > 0 || !formCategory) return;
     setSubmitting(true);
     try {
       // The API takes the name, address and organization from the session;
       // an account without an address sends the one typed here.
       await submitSupportForm({
         ...(me?.email ? {} : { email: formEmail.trim() }),
-        categories: [formCategory as SupportCategory],
+        categories: [formCategory],
         message: formMessage.trim(),
       });
       setFormEmail('');
@@ -162,10 +164,6 @@ export function SupportPage() {
     <PageLayout
       title="Support"
       headingId="support-heading"
-      // Centered like Create bucket. The side padding drops at xl, where the page is wider
-      // than the column, so the form and help column get the full 860px.
-      maxWidth="max-w-[860px]"
-      className="xl:px-0"
       description="We typically respond within 1 business day"
     >
       {/* Two columns once both fit beside the app sidebar; stacked below that, as on Create bucket */}

@@ -69,14 +69,11 @@ describe('ROUTE_MANIFEST', () => {
       'auth-login',
       'auth-callback',
       'auth-logout',
-      'join-encryption-beta-waitlist',
-      'submit-contact-sales',
-      'submit-partner-application',
-      'submit-host-application',
-      'submit-trust-request',
-      'submit-support-request',
+      // The signed conversion link is the authorization. There is no session.
+      'contract-card-setup',
+      'contract-card-setup-submit',
     ]);
-    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook']);
+    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook', 'sendgrid-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);
     expect(
       entries.filter((route) => route.bearerToken).map((route) => route.handler),

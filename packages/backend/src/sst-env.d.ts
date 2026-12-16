@@ -64,13 +64,21 @@ declare module "sst" {
       value: string;
       type: "sst.Secret";
     };
+    SendGridMarketingGroupId: {
+      value: string;
+      type: "sst.Secret";
+    };
     SendGridMarketingListId: {
       value: string;
       type: "sst.Secret";
     };
-    TurnstileSecretKey: {
+    SendGridWebhookPublicKey: {
       value: string;
       type: "sst.Secret";
+    };
+    MarketingConsentQueue: {
+      url: string;
+      type: "sst.aws.Queue";
     };
     UserInfoTable: {
       name: string;

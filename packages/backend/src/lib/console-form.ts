@@ -3,7 +3,14 @@ import type { ErrorResponse, FormSubmittedResponse } from '@filone/shared';
 import type { ListEntryValue } from './attio-client.ts';
 import { addPersonNote, assertPerson, createListEntry, isAttioEnabled } from './attio-client.ts';
 import { ResponseBuilder } from './response-builder.ts';
-import type { FormSchema } from './website-form.ts';
+import type { UserInfo } from './user-context.ts';
+
+/** What `parseConsoleForm` needs of a schema: zod's `safeParse`. */
+export interface FormSchema<S> {
+  safeParse(
+    data: unknown,
+  ): { success: true; data: S } | { success: false; error: { issues: unknown[] } };
+}
 
 /**
  * Parse a console form's body, or the 400 to answer with. The console builds
@@ -33,9 +40,21 @@ export function parseConsoleForm<S>(
 }
 
 /**
+ * The signed-in person's name, or '' when they have none. A password account
+ * that never set a name has its address as one.
+ */
+export function getSessionName(user: UserInfo): string {
+  return user.name && !user.name.includes('@') ? user.name : '';
+}
+
+/**
  * Write a console form to Attio: the person, a new entry on the list and a
  * note. No consent or source fields: the person is a signed-in customer who
  * accepted the terms at sign-up, and did not arrive from a landing page.
+ *
+ * Only the person and the entry can fail the request. Once the entry is saved,
+ * a failed note is logged and the person still sees success, so a retry
+ * cannot add a second entry.
  */
 export async function recordConsoleForm(params: {
   log: string;
@@ -52,19 +71,29 @@ export async function recordConsoleForm(params: {
     });
     return receivedResponse();
   }
+  let personId: string;
   try {
-    const personId = await assertPerson({
-      email: params.email,
-      name: params.name,
-      attributes: {},
-    });
+    personId = await assertPerson({ email: params.email, name: params.name, attributes: {} });
     await createListEntry(params.list, personId, params.entryValues);
-    await addPersonNote(personId, params.noteTitle, params.noteLines.join('\n\n'));
   } catch (err) {
     console.error(`[${params.log}] Attio write failed`, { error: err });
     return errorResponse(502, "We couldn't send your message. Try again in a minute.");
   }
+  try {
+    await addPersonNote(personId, params.noteTitle, params.noteLines.join('\n\n'));
+  } catch (err) {
+    console.error(`[${params.log}] Attio note failed; the list entry is saved`, {
+      personId,
+      error: err,
+    });
+  }
   return receivedResponse();
+}
+
+/** A note line for an answer, or none when the person left it empty. */
+export function answer(label: string, value: string | string[] | undefined): string[] {
+  const text = Array.isArray(value) ? value.join(', ') : value;
+  return text ? [`${label}: ${text}`] : [];
 }
 
 function receivedResponse(): APIGatewayProxyStructuredResultV2 {

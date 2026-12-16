@@ -26,7 +26,6 @@ export const EMAIL_COLORS = {
   zinc500: '#71717b',
   zinc600: '#52525c',
   zinc900: '#18181b',
-  brand600: '#055eff',
 };
 
 /** Inter where the reader has it, then each platform's own UI font. */
@@ -102,20 +101,6 @@ export function renderMetaParagraph(contentHtml: string): string {
 /** A value inside a sentence that leads it, such as an org name: medium weight, never bold. */
 export function renderEmphasis(text: string): string {
   return `<span style="font-weight:500;color:${EMAIL_COLORS.zinc900};">${validator.escape(text)}</span>`;
-}
-
-/** A link inside a sentence, in the brand colour. */
-export function renderLink(text: string, url: string): string {
-  return `<a href="${validator.escape(url)}" style="color:${EMAIL_COLORS.brand600};text-decoration:none;">${validator.escape(text)}</a>`;
-}
-
-/** The one action an email asks for: a full-width brand button, as on the invitation. */
-export function renderButton(label: string, url: string): string {
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;">
-<tr><td align="center" style="border-radius:6px;background-color:${EMAIL_COLORS.brand600};">
-<a href="${validator.escape(url)}" style="display:block;padding:0 16px;font-size:14px;line-height:44px;font-weight:500;color:${EMAIL_COLORS.white};text-decoration:none;border-radius:6px;">${validator.escape(label)}</a>
-</td></tr>
-</table>`;
 }
 
 export function renderDivider(): string {
