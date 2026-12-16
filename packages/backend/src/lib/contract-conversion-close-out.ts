@@ -36,11 +36,11 @@ export async function closeOutOld(
   if (plan.subscriptionId === record.stripeSubscriptionId) return;
   const current = await deps.stripe.subscriptions.retrieve(plan.subscriptionId);
   if (ended(current)) return;
-  const blocked = closeOutBlock(record, current, false);
+  const blocked = closeOutBlock(record, current, true);
   if (blocked) refuseCloseOut(blocked);
   const again = await deps.stripe.subscriptions.retrieve(plan.subscriptionId);
   if (ended(again)) return;
-  const stillBlocked = closeOutBlock(record, again, false);
+  const stillBlocked = closeOutBlock(record, again, true);
   if (stillBlocked) refuseCloseOut(stillBlocked);
   if (plan.action === 'cancel_trial') {
     await deps.stripe.subscriptions.cancel(plan.subscriptionId, {
@@ -69,6 +69,10 @@ async function cancelAfterCollection(
   deps: ContractConversionDeps,
 ): Promise<void> {
   if (plan.collection === 'email') await switchToInvoice(record, subscriptionId, deps);
+  const finalRead = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  if (ended(finalRead)) return;
+  const blocked = closeOutBlock(record, finalRead, true);
+  if (blocked) refuseCloseOut(blocked);
   await deps.stripe.subscriptions.cancel(subscriptionId, { invoice_now: true, prorate: false });
 }
 
@@ -102,27 +106,32 @@ function ours(subscription: Stripe.Subscription, conversionId: string): boolean 
 export function closeOutBlock(
   record: ConversionRecord,
   subscription: Stripe.Subscription,
-  beforeWrite: boolean,
+  _beforeWrite: boolean,
 ): string | undefined {
   if (ended(subscription)) return undefined;
   const stop = approvedStop(subscription);
   if (subscription.metadata?.billing_mode === 'contract' && !stop) {
     return 'contract_subscription_protected';
   }
-  if (subscription.collection_method === 'send_invoice' && !stop) {
-    const switching =
-      !beforeWrite &&
-      record.material.closeOut.collection === 'email' &&
-      subscription.metadata?.[CLOSEOUT_BY] === record.conversionId;
-    if (!switching) return 'old_subscription_invoiced';
+  if (
+    subscription.collection_method === 'send_invoice' &&
+    !stop &&
+    !switchedByUs(record, subscription)
+  ) {
+    return 'old_subscription_invoiced';
   }
   const unmarked =
     record.material.snapshot.subscriptionStatus === 'manual' &&
     record.material.snapshot.billingMode !== 'contract';
-  if (unmarked && !stop && beforeWrite) return 'unmarked_manual_row';
-  if (eligible(subscription)) return undefined;
-  if (!beforeWrite && record.material.closeOut.collection === 'email') return undefined;
+  if (unmarked && !stop) return 'unmarked_manual_row';
+  if (eligible(subscription) || switchedByUs(record, subscription)) return undefined;
   return 'old_subscription_not_eligible';
+}
+
+function switchedByUs(record: ConversionRecord, subscription: Stripe.Subscription): boolean {
+  if (subscription.metadata?.[CLOSEOUT_BY] !== record.conversionId) return false;
+  if (subscription.collection_method !== 'send_invoice') return false;
+  return subscription.status === 'trialing' || SELF_SERVE.has(subscription.status);
 }
 
 function eligible(subscription: Stripe.Subscription): boolean {

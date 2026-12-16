@@ -192,6 +192,7 @@ async function saveCardFromSession(
     conversionId: ids.conversionId,
     sessionId: input.session.id,
     paymentMethodId,
+    previewHash: input.session.metadata?.previewHash ?? '',
     now: input.now,
   });
   if (noted) return { outcome: 'saved' };

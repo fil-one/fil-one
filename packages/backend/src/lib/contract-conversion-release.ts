@@ -1,13 +1,14 @@
 // Release collects a card invoice or sends an emailed one.
 //
 // The live invoice is read again and has to belong to this conversion and
-// match the approved amount before it is finalized. Pay and send use an
-// idempotency key. A decline is unpaid. A timeout is uncertain. Neither is
-// recorded as released.
+// match the approved amount. Auto-advance stays off. A card invoice is paid
+// with the approved method. A decline is unpaid. A timeout is uncertain.
+// Neither is recorded as released.
 
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { assertApprovedInvoice } from './contract-conversion-invoice-match.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
@@ -39,22 +40,11 @@ async function collectCardInvoice(
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<ReleaseCollection> {
+  if (invoice.status === 'paid') return reconcilePaidInvoice(record, invoice);
   let current = invoice;
-  if (current.status === 'paid') return { ok: true, id: current.id, status: current.status };
   try {
-    if (current.status === 'draft') {
-      await deps.stripe.invoices.update(current.id, { auto_advance: true });
-      current = await deps.stripe.invoices.finalizeInvoice(current.id);
-    }
-    if (current.status === 'open') {
-      const method =
-        record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId ?? undefined;
-      current = await deps.stripe.invoices.pay(
-        current.id,
-        method ? { payment_method: method } : {},
-        { idempotencyKey: payKey(record, current.id) },
-      );
-    }
+    current = await finalizeHeldDraft(current, deps);
+    if (current.status === 'open') current = await payWithApprovedMethod(record, current, deps);
   } catch (error) {
     const kind = paymentFailureKind(error);
     if (!kind) throw error;
@@ -62,6 +52,59 @@ async function collectCardInvoice(
   }
   if (current.status !== 'paid') return { ok: false, kind: 'unpaid', invoiceId: current.id };
   return { ok: true, id: current.id, status: current.status };
+}
+
+async function finalizeHeldDraft(
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Invoice> {
+  if (invoice.status !== 'draft') return invoice;
+  await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
+  return deps.stripe.invoices.finalizeInvoice(invoice.id);
+}
+
+async function payWithApprovedMethod(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Invoice> {
+  const method = approvedPaymentMethod(record);
+  if (!method) {
+    refuseConversion('card_required', 'Release has no approved card to charge.');
+  }
+  return deps.stripe.invoices.pay(
+    invoice.id,
+    { payment_method: method },
+    { idempotencyKey: payKey(record, invoice.id) },
+  );
+}
+
+function reconcilePaidInvoice(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+): ReleaseCollection {
+  const paidWith = paymentMethodId(invoice);
+  const approved = approvedPaymentMethod(record);
+  if (!paidWith || paidWith !== approved) {
+    refuseConversion(
+      'invoice_method_mismatch',
+      'The invoice was paid with a different card than the one this conversion approved.',
+    );
+  }
+  return { ok: true, id: invoice.id, status: invoice.status };
+}
+
+function approvedPaymentMethod(record: ConversionRecord): string | undefined {
+  return record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId ?? undefined;
+}
+
+function paymentMethodId(invoice: Stripe.Invoice): string | undefined {
+  const method = invoice.default_payment_method;
+  if (typeof method === 'string') return method;
+  if (method && typeof method === 'object' && 'id' in method && typeof method.id === 'string') {
+    return method.id;
+  }
+  return undefined;
 }
 
 async function sendEmailedInvoice(
@@ -136,8 +179,12 @@ function assertThisConversion(invoice: Stripe.Invoice, record: ConversionRecord)
     refuseConversion('invoice_not_held', 'The invoice is not this conversion’s first invoice.');
   }
   const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
-  if (customer && customer !== record.material.snapshot.storedStripeCustomerId) {
+  if (!customer || customer !== record.material.snapshot.storedStripeCustomerId) {
     refuseConversion('wrong_customer', 'The invoice belongs to a different customer.');
+  }
+  const subscription = invoiceSubscriptionId(invoice);
+  if (!subscription || subscription !== record.stripeSubscriptionId) {
+    refuseConversion('invoice_not_held', "The invoice is not on this conversion's subscription.");
   }
 }
 

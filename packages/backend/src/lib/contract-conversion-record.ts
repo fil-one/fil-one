@@ -17,6 +17,7 @@ import {
   clearStoredReleaseClaim,
   finishStoredRelease,
   markStoredReleasePayment,
+  rememberStoredDraft,
 } from './contract-conversion-record-release.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
@@ -111,6 +112,13 @@ export interface ConversionStore {
   }): Promise<boolean>;
   /** Drops this conversion's lease. A different conversion's lease is left alone. */
   release(orgId: string, conversionId: string): Promise<void>;
+  /** Stores the draft id before a fee line is added. `other` is a different draft. */
+  rememberDraft(input: {
+    orgId: string;
+    conversionId: string;
+    invoiceId: string;
+    version: number;
+  }): Promise<'saved' | 'same' | 'other'>;
   /** Records the first invoice once. `other` means a different invoice already won. */
   claimFirstInvoice(input: {
     orgId: string;
@@ -166,6 +174,7 @@ export interface ConversionStore {
     conversionId: string;
     sessionId: string;
     paymentMethodId: string;
+    previewHash: string;
     now: Date;
   }): Promise<boolean>;
 }
@@ -178,6 +187,7 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     save: (record) => writeRecord(client, tableName, record),
     claim: (input) => claimRecord(client, tableName, input),
     release: (orgId, conversionId) => releaseLease(client, tableName, orgId, conversionId),
+    rememberDraft: (input) => rememberStoredDraft(client, tableName, input),
     claimFirstInvoice: (input) => claimStoredFirstInvoice(client, tableName, input),
     beginRelease: (input) => beginStoredRelease(client, tableName, input),
     finishRelease: (input) => finishStoredRelease(client, tableName, input),
@@ -192,7 +202,7 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
 export interface ConversionAudit {
   orgId: string;
   conversionId: string;
-  kind: 'intent' | 'release' | 'close' | 'handoff' | 'apply';
+  kind: 'intent' | 'release' | 'close' | 'handoff' | 'apply' | 'resolve' | 'hold';
   actorId: string;
   at: string;
   previewHash: string;
@@ -200,6 +210,8 @@ export interface ConversionAudit {
   approverId?: string;
   attempt: number;
   outcome: string;
+  /** Separates repeated declines, handoffs, and resolves that share an attempt. */
+  operationId?: string;
 }
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
@@ -468,16 +480,18 @@ async function noteReady(
     conversionId: string;
     sessionId: string;
     paymentMethodId: string;
+    previewHash: string;
     now: Date;
   },
 ): Promise<boolean> {
   return updateCard(client, tableName, input, {
     update:
       'SET cardPaymentMethodId = :pm, updatedAt = :now, version = if_not_exists(version, :zero) + :step',
-    condition: `contains(cardSetupSessionIds, :session) AND attribute_not_exists(cardPaymentMethodId) AND ${OPEN_CONVERSION}`,
+    condition: `contains(cardSetupSessionIds, :session) AND attribute_not_exists(cardPaymentMethodId) AND previewHash = :hash AND ${OPEN_CONVERSION}`,
     values: {
       ':session': input.sessionId,
       ':pm': input.paymentMethodId,
+      ':hash': input.previewHash,
       ':now': input.now.toISOString(),
       ':zero': 0,
       ':step': 1,

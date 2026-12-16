@@ -27,6 +27,7 @@ import {
   sameSnapshotIgnoringCard,
 } from './contract-conversion-material.ts';
 import { ensureContractPrices } from './contract-conversion-prices.ts';
+import { failExpiredApplying } from './contract-conversion-record-expire.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -86,7 +87,8 @@ export async function applyContractConversion(
 ): Promise<ApplySuccess | ConversionFailure> {
   if (!deps.applyEnabled)
     refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
-  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  let record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  record = await expireStuckApply(record, input.attempt, deps);
   assertApproval(input, record, deps);
   assertPreview(record, input, deps);
   const decision = attemptDecision(record, input.attempt);
@@ -395,14 +397,45 @@ async function retrySave(record: ConversionRecord, deps: ContractConversionDeps)
   record.cardPaymentMethodId = fresh.cardPaymentMethodId;
   record.cardSetupSessionId = fresh.cardSetupSessionId;
   record.cardSetupSessionIds = fresh.cardSetupSessionIds;
-  record.draftInvoiceId = record.draftInvoiceId ?? fresh.draftInvoiceId;
-  if (!record.firstInvoice && fresh.firstInvoice) record.firstInvoice = fresh.firstInvoice;
+  if (fresh.draftInvoiceId && fresh.draftInvoiceId !== record.draftInvoiceId) {
+    record.draftInvoiceId = fresh.draftInvoiceId;
+  }
+  if (fresh.firstInvoice && fresh.firstInvoice.id !== record.firstInvoice?.id) {
+    record.firstInvoice = fresh.firstInvoice;
+  }
   try {
     await conversionStore(deps.dynamo, deps.billingTableName).save(record);
     return true;
   } catch {
     return false;
   }
+}
+
+async function expireStuckApply(
+  record: ConversionRecord,
+  attempt: number,
+  deps: ContractConversionDeps,
+): Promise<ConversionRecord> {
+  if (!isExpiredApply(record, attempt, deps.now)) return record;
+  const failed = await failExpiredApplying(deps.dynamo, deps.billingTableName, {
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    attempt: record.attempt,
+    version: record.version,
+    now: deps.now.toISOString(),
+  });
+  if (!failed) {
+    refuseConversion(
+      'conversion_in_progress',
+      'Another apply is already running for this conversion.',
+    );
+  }
+  return requireRecord(record.orgId, record.conversionId, deps);
+}
+
+function isExpiredApply(record: ConversionRecord, attempt: number, now: Date): boolean {
+  if (record.state !== 'applying' || attempt !== record.attempt + 1) return false;
+  return record.applyExpiresAt !== undefined && record.applyExpiresAt < now.toISOString();
 }
 
 function isConditional(error: unknown): boolean {

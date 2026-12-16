@@ -320,6 +320,34 @@ describe('activate-subscription baseHandler', () => {
     });
   });
 
+  it('refuses activation when a newer ordinary SetupIntent has not succeeded', async () => {
+    ddbMock.on(GetItemCommand, { Key: ORG_KEY }).resolves({
+      Item: buildBillingRecord({
+        stripeCustomerId: 'cus_org_1',
+        subscriptionId: 'sub_org_1',
+        subscriptionStatus: SubscriptionStatus.Trialing,
+      }),
+    });
+    mockSetupIntentsList.mockResolvedValue({
+      data: [
+        { status: 'requires_payment_method', payment_method: 'pm_new' },
+        { status: 'succeeded', payment_method: 'pm_old' },
+      ],
+    });
+
+    const result = await baseHandler(
+      buildEvent({
+        userInfo: { userId: 'user-1', email: 'test@example.com', orgId: 'org-1' },
+        method: 'POST',
+        rawPath: '/api/billing/activate',
+      }),
+    );
+
+    expect(result).toMatchObject({ statusCode: 400 });
+    expect(mockSubscriptionsUpdate).not.toHaveBeenCalled();
+    expect(mockSubscriptionsCreate).not.toHaveBeenCalled();
+  });
+
   it('refuses activation when the only confirmed SetupIntent saved a contract card', async () => {
     ddbMock.on(GetItemCommand, { Key: ORG_KEY }).resolves({
       Item: buildBillingRecord({

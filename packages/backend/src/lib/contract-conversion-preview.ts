@@ -10,6 +10,7 @@ import type Stripe from 'stripe';
 
 import { cardSetupLink } from './contract-card-setup-token.ts';
 import {
+  canonicalJson,
   contractAnchor,
   contractCharges,
   feeLookupKey,
@@ -75,7 +76,7 @@ export async function previewContractConversion(
   const adopted = await assertAdoptShape(parsed, deps);
   const meterId = await activeMeterId(deps);
   const material = buildMaterial({ parsed, loaded, now: deps.now, meterId, adopted });
-  assertCanPrice(parsed, material);
+  assertCanPrice(parsed);
   if (adopted) await assertAdoptedItems(adopted, material, meterId, deps);
   const record = await storePreview(parsed, material, hashContractPreview(material), deps);
   return previewView(record, deps);
@@ -111,17 +112,11 @@ async function assertAdoptShape(
   return subscription;
 }
 
-function assertCanPrice(parsed: ParsedConversionRequest, material: PreviewMaterial): void {
+function assertCanPrice(parsed: ParsedConversionRequest): void {
   if (parsed.mode === 'create' && parsed.terms.proration === 'none') {
     refuseConversion(
       'proration_none_unsupported',
       'Create mode does not accept proration none. Adopt a hand-built subscription, or prorate the first period.',
-    );
-  }
-  if (parsed.terms.overageEnabled && material.stubDays > 0) {
-    refuseConversion(
-      'stub_included_unenforceable',
-      'A mid-month contract with overage would include the full cap, not the smaller stub. Creating and adopting both refuse this. Turn overage off, or wait until the 1st.',
     );
   }
 }
@@ -234,6 +229,41 @@ function buildMaterial(input: {
   };
 }
 
+function cardHeldForThisPreview(
+  open: ConversionRecord | undefined,
+  material: PreviewMaterial,
+  hash: string,
+): Pick<ConversionRecord, 'cardPaymentMethodId' | 'cardSetupSessionId' | 'cardSetupSessionIds'> {
+  if (!open || !sameContractIgnoringCard(open, material, hash)) return {};
+  return {
+    ...(open.cardPaymentMethodId ? { cardPaymentMethodId: open.cardPaymentMethodId } : {}),
+    ...(open.cardSetupSessionId ? { cardSetupSessionId: open.cardSetupSessionId } : {}),
+    ...(open.cardSetupSessionIds ? { cardSetupSessionIds: open.cardSetupSessionIds } : {}),
+  };
+}
+
+function sameContractIgnoringCard(
+  open: ConversionRecord,
+  material: PreviewMaterial,
+  hash: string,
+): boolean {
+  if (open.previewHash === hash) return true;
+  // Saving the card changes the customer default, the hold, and close-out collection.
+  // Those follow the card. A change to the contract itself drops it.
+  return (
+    canonicalJson(withoutCardEffects(open.material)) === canonicalJson(withoutCardEffects(material))
+  );
+}
+
+function withoutCardEffects(material: PreviewMaterial): PreviewMaterial {
+  return {
+    ...material,
+    snapshot: { ...material.snapshot, defaultPaymentMethodId: null },
+    card: { onFile: false, defaultPaymentMethodId: null, held: false, setupUrl: null },
+    closeOut: { ...material.closeOut, collection: null },
+  };
+}
+
 async function storePreview(
   parsed: ParsedConversionRequest,
   material: PreviewMaterial,
@@ -259,9 +289,7 @@ async function storePreview(
     anythingWritten: false,
     safeToClose: true,
     outcomeUncertain: false,
-    ...(open?.cardPaymentMethodId ? { cardPaymentMethodId: open.cardPaymentMethodId } : {}),
-    ...(open?.cardSetupSessionId ? { cardSetupSessionId: open.cardSetupSessionId } : {}),
-    ...(open?.cardSetupSessionIds ? { cardSetupSessionIds: open.cardSetupSessionIds } : {}),
+    ...cardHeldForThisPreview(open, material, hash),
   };
   await store.putPreview(record);
   return record;

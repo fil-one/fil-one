@@ -23,6 +23,7 @@ import {
 } from './contract-conversion-apply.ts';
 import type { ContractConversionDeps, ConversionStripe } from './contract-conversion-deps.ts';
 import { previewContractConversion } from './contract-conversion-preview.ts';
+import { includedUnits, overageUnitAmount } from './contract-conversion-prices.ts';
 import { CREATE_STEPS } from './contract-conversion-steps.ts';
 import { ContractConversionRefused } from './contract-conversion-terms.ts';
 
@@ -72,10 +73,32 @@ interface World {
   subscription: (id: string) => Stripe.Subscription | undefined;
   customer: Stripe.Customer;
   invoices: Stripe.Invoice[];
-  priceList: { id: string; active?: boolean; lookup_key?: string | null }[];
+  priceList: {
+    id: string;
+    active?: boolean;
+    livemode?: boolean;
+    lookup_key?: string | null;
+    currency?: string;
+    unit_amount?: number | null;
+    billing_scheme?: string | null;
+    tiers_mode?: string | null;
+    tiers?: {
+      up_to: number | null;
+      unit_amount?: number | null;
+      unit_amount_decimal?: string | null;
+      flat_amount?: number | null;
+    }[];
+    recurring?: {
+      interval?: string;
+      interval_count?: number;
+      usage_type?: string;
+      meter?: string | null;
+    } | null;
+  }[];
   failSaveOnce: boolean;
   failSaveOnStep?: string;
   conflictOnce: boolean;
+  conflictOnInvoice: boolean;
   failItemOnce: boolean;
   failEmailOnce: boolean;
   idempotency: Set<string>;
@@ -154,6 +177,7 @@ function world(options?: {
     priceList: [],
     failSaveOnce: false,
     conflictOnce: false,
+    conflictOnInvoice: false,
     failItemOnce: false,
     failEmailOnce: false,
     idempotency: new Set<string>(),
@@ -230,11 +254,20 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
       state().failSaveOnStep = undefined;
       throw new Error('save failed');
     }
-    assertNoKeyUpdate(input.UpdateExpression ?? '');
+    assertNoKeyUpdate(input.UpdateExpression ?? '', input.ExpressionAttributeNames);
     if (state().conflictOnce && Array.isArray(steps)) {
       state().conflictOnce = false;
       plain.version = Number(plain.version ?? 0) + 1;
       plain.cardPaymentMethodId = 'pm_during_apply';
+      items.set(key, marshall(plain, { removeUndefinedValues: true }));
+      throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
+    }
+    if (state().conflictOnInvoice && values[':firstInvoice']) {
+      state().conflictOnInvoice = false;
+      plain.version = Number(plain.version ?? 0) + 1;
+      const claimed = values[':firstInvoice'] as { id?: string };
+      plain.firstInvoice = { ...claimed, id: 'in_other' };
+      plain.draftInvoiceId = 'in_other';
       items.set(key, marshall(plain, { removeUndefinedValues: true }));
       throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
     }
@@ -243,6 +276,7 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
     }
     const next = { ...plain };
     if (input.Key?.sk?.S === 'CONTRACT_CONVERSION_LEASE') {
+      applySet(next, input.UpdateExpression ?? '', values);
       if (values[':none'] !== undefined) next.conversionId = values[':none'];
       if (values[':now'] !== undefined) next.touchedAt = values[':now'];
     } else {
@@ -338,15 +372,35 @@ function updateAllowed(
   ) {
     return false;
   }
+  if (
+    condition.includes('attribute_not_exists(draftInvoiceId)') &&
+    plain.draftInvoiceId !== undefined &&
+    plain.draftInvoiceId !== values[':draft']
+  ) {
+    return false;
+  }
+  if (
+    condition.includes('#state = :applying') &&
+    plain.state !== values[':applying'] &&
+    plain.state !== 'applying'
+  ) {
+    return false;
+  }
   return true;
 }
 
-function assertNoKeyUpdate(expression: string): void {
-  const body = (expression.split('REMOVE')[0] ?? '').replace(/^SET\s+/u, '');
-  for (const clause of body.split(',')) {
-    const left = clause.split('=')[0]?.trim();
-    const name = left?.startsWith('#') ? left.slice(1) : left;
-    if (name === 'pk' || name === 'sk') {
+function assertNoKeyUpdate(expression: string, names?: Record<string, string>): void {
+  const resolved = expression.replace(/#[A-Za-z0-9_]+/gu, (token) => {
+    return names?.[token] ?? token.slice(1);
+  });
+  const remove = resolved.split(/\bREMOVE\b/u)[1] ?? '';
+  const set = (resolved.split(/\bREMOVE\b/u)[0] ?? '').replace(/^\s*SET\s+/u, '');
+  const tokens = [
+    ...set.split(',').map((clause) => clause.split('=')[0]?.trim() ?? ''),
+    ...remove.split(',').map((token) => token.trim()),
+  ];
+  for (const token of tokens) {
+    if (token === 'pk' || token === 'sk') {
       const error = new Error('Cannot update key attributes');
       error.name = 'ValidationException';
       throw error;
@@ -361,6 +415,7 @@ function applyTerminal(
       Key?: Record<string, AttributeValue>;
       UpdateExpression?: string;
       ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     };
   }[],
@@ -375,18 +430,19 @@ function applyTerminal(
   const key = itemKey(record.Key?.pk?.S, record.Key?.sk?.S);
   const plain = unmarshall(items.get(key) ?? {});
   const values = unmarshall(record.ExpressionAttributeValues ?? {});
+  assertNoKeyUpdate(record.UpdateExpression ?? '', record.ExpressionAttributeNames);
+  const leaseKey = itemKey(lease.Key?.pk?.S, lease.Key?.sk?.S);
+  const leasePlain = unmarshall(items.get(leaseKey) ?? {});
+  const leaseValues = unmarshall(lease.ExpressionAttributeValues ?? {});
   if (!updateAllowed(plain, record.ConditionExpression ?? '', values)) {
     throw canceled([{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }]);
+  }
+  if (leasePlain.conversionId !== leaseValues[':id']) {
+    throw canceled([{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }]);
   }
   const next = { ...plain };
   applySet(next, record.UpdateExpression ?? '', values);
   items.set(key, marshall(next, { removeUndefinedValues: true }));
-  const leaseKey = itemKey(lease.Key?.pk?.S, lease.Key?.sk?.S);
-  const leasePlain = unmarshall(items.get(leaseKey) ?? {});
-  const leaseValues = unmarshall(lease.ExpressionAttributeValues ?? {});
-  if (leasePlain.conversionId !== leaseValues[':id']) {
-    throw canceled([{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }]);
-  }
   leasePlain.conversionId = leaseValues[':none'];
   items.set(leaseKey, marshall(leasePlain, { removeUndefinedValues: true }));
   return {};
@@ -420,11 +476,15 @@ function applyTransaction(
       Key?: Record<string, AttributeValue>;
       UpdateExpression?: string;
       ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     };
   }[],
 ): Record<string, never> {
   if (transact.some((item) => item.Put)) return applyPreviewPuts(items, transact);
+  if (transact.some((item) => item.Update?.UpdateExpression?.includes('lastErrorCode'))) {
+    return applyExpired(items, transact);
+  }
   if (transact.some((item) => item.Update?.UpdateExpression?.includes('applyExpiresAt'))) {
     return applyClaim(items, transact);
   }
@@ -490,6 +550,58 @@ function applyPreviewPuts(
   return {};
 }
 
+function applyExpired(
+  items: Map<string, Record<string, AttributeValue>>,
+  transact: {
+    Update?: {
+      Key?: Record<string, AttributeValue>;
+      UpdateExpression?: string;
+      ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
+      ExpressionAttributeValues?: Record<string, AttributeValue>;
+    };
+  }[],
+): Record<string, never> {
+  const leaseUpdate = transact.find(
+    (item) => item.Update?.Key?.sk?.S === 'CONTRACT_CONVERSION_LEASE',
+  );
+  const recordUpdate = transact.find((item) =>
+    item.Update?.UpdateExpression?.includes('lastErrorCode'),
+  );
+  for (const update of [leaseUpdate?.Update, recordUpdate?.Update]) {
+    assertNoKeyUpdate(update?.UpdateExpression ?? '', update?.ExpressionAttributeNames);
+  }
+  const leaseValues = unmarshall(leaseUpdate?.Update?.ExpressionAttributeValues ?? {});
+  const leaseKey = itemKey(leaseUpdate?.Update?.Key?.pk?.S, leaseUpdate?.Update?.Key?.sk?.S);
+  const lease = unmarshall(items.get(leaseKey) ?? {});
+  const recordValues = unmarshall(recordUpdate?.Update?.ExpressionAttributeValues ?? {});
+  const recordKey = itemKey(recordUpdate?.Update?.Key?.pk?.S, recordUpdate?.Update?.Key?.sk?.S);
+  const record = unmarshall(items.get(recordKey) ?? {});
+  const expired =
+    typeof record.applyExpiresAt === 'string' &&
+    typeof recordValues[':now'] === 'string' &&
+    record.applyExpiresAt < recordValues[':now'];
+  if (
+    lease.conversionId !== leaseValues[':id'] ||
+    record.state !== 'applying' ||
+    record.attempt !== recordValues[':attempt'] ||
+    record.version !== recordValues[':seen'] ||
+    !expired
+  ) {
+    throw canceled([{ Code: 'ConditionalCheckFailed' }, { Code: 'ConditionalCheckFailed' }]);
+  }
+  lease.touchedAt = leaseValues[':now'];
+  record.state = 'failed';
+  record.lastFailedStep = recordValues[':step'];
+  record.lastErrorCode = recordValues[':code'];
+  record.lastErrorMessage = recordValues[':message'];
+  record.updatedAt = recordValues[':now'];
+  record.version = recordValues[':next'];
+  items.set(leaseKey, marshall(lease, { removeUndefinedValues: true }));
+  items.set(recordKey, marshall(record, { removeUndefinedValues: true }));
+  return {};
+}
+
 function applyClaim(
   items: Map<string, Record<string, AttributeValue>>,
   transact: {
@@ -497,6 +609,7 @@ function applyClaim(
       Key?: Record<string, AttributeValue>;
       UpdateExpression?: string;
       ConditionExpression?: string;
+      ExpressionAttributeNames?: Record<string, string>;
       ExpressionAttributeValues?: Record<string, AttributeValue>;
     };
   }[],
@@ -513,6 +626,10 @@ function applyClaim(
   const recordValues = unmarshall(recordUpdate?.Update?.ExpressionAttributeValues ?? {});
   const recordKey = itemKey(recordUpdate?.Update?.Key?.pk?.S, recordUpdate?.Update?.Key?.sk?.S);
   const record = unmarshall(items.get(recordKey) ?? {});
+  assertNoKeyUpdate(
+    recordUpdate?.Update?.UpdateExpression ?? '',
+    recordUpdate?.Update?.ExpressionAttributeNames,
+  );
   if (
     lease.conversionId !== leaseValues[':id'] ||
     record.version !== recordValues[':version'] ||
@@ -650,7 +767,11 @@ function stripeFor(
       },
     },
     subscriptionItems: {
-      list: async () => ({ data: [licensed(), metered()], has_more: false }),
+      list: async (params) => {
+        const subscriptionId = (params as { subscription?: string }).subscription;
+        const current = subscriptionId ? subscriptions.get(subscriptionId) : undefined;
+        return { data: current?.items?.data ?? [licensed(), metered()], has_more: false };
+      },
     },
     invoices: {
       list: async (params) => {
@@ -823,8 +944,8 @@ function synthesizePrice(key: string) {
     tiers_mode: 'graduated',
     recurring: { interval: 'month', usage_type: 'metered' as const, meter: meterId },
     tiers: [
-      { up_to: Number(cap), unit_amount: 0 },
-      { up_to: null, unit_amount_decimal: rate === '12000' ? '12' : '1' },
+      { up_to: includedUnits(cap ?? '0'), unit_amount: 0, flat_amount: 0 },
+      { up_to: null, unit_amount_decimal: overageUnitAmount(rate), flat_amount: 0 },
     ],
   };
 }
@@ -1544,15 +1665,27 @@ describe('fixture, adopt, and the remaining decisions', () => {
 });
 
 describe('round 1 refusals', () => {
-  it('refuses a mid-month overage contract because the stub cap cannot be priced', async () => {
+  it('previews and applies a mid-month overage contract with the full allowance', async () => {
     const env = world();
-    await expect(
-      previewContractConversion(
-        request({ terms: { ...request().terms, overageEnabled: true } }),
-        env.deps,
-      ),
-    ).rejects.toMatchObject({ code: 'stub_included_unenforceable' });
-    expect(env.calls.filter((call) => call.name === 'prices.create')).toStrictEqual([]);
+    const preview = await previewContractConversion(
+      request({ terms: { ...request().terms, overageEnabled: true } }),
+      env.deps,
+    );
+    expect(preview).toMatchObject({
+      stubFeeCents: '65806',
+      stubIncludedTb: '10',
+      mode: 'create',
+    });
+    expect(preview.backendPreviewHash).toHaveLength(64);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, stripeSubscriptionId: 'sub_new' });
+    const created = env.calls.find((call) => call.name === 'subscriptions.create');
+    expect(created?.args[0]).toMatchObject({
+      items: [{ price: 'price_fee' }, { price: 'price_overage' }],
+    });
+    expect(created?.args[0]).not.toHaveProperty('default_payment_method');
+    expect(includedUnits(preview.stubIncludedTb)).toBe(includedUnits('10'));
+    expect(includedUnits('5.483871')).not.toBe(includedUnits(preview.stubIncludedTb));
   });
 
   it('refuses proration none in create mode', async () => {
@@ -1688,7 +1821,7 @@ describe('round 1 refusals', () => {
     expect(status.firstInvoice?.releasedBy).toBeUndefined();
   });
 
-  it('records who released a paid card invoice and turns auto-advance on', async () => {
+  it('records who released a paid card invoice and pays it with auto-advance held off', async () => {
     const env = world();
     const preview = await previewContractConversion(request(), env.deps);
     await applyContractConversion(applyOf(preview), env.deps);
@@ -1710,7 +1843,7 @@ describe('round 1 refusals', () => {
     expect(env.calls).toContainEqual(
       expect.objectContaining({
         name: 'invoices.update',
-        args: ['in_stub', { auto_advance: true }],
+        args: ['in_stub', { auto_advance: false }],
       }),
     );
     expect(env.calls).toContainEqual({
@@ -1751,7 +1884,10 @@ describe('round 1 refusals', () => {
     const audit = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#release#1#released' }),
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: auditKey('CONTRACT_AUDIT#cc_any#release#1#released'),
+        }),
       }),
     );
     expect(unmarshall(audit.Item ?? {})).toMatchObject({
@@ -1877,12 +2013,14 @@ describe('round 1 refusals', () => {
     await applyContractConversion(applyOf(preview), env.deps);
     const puts = ddb.commandCalls(PutItemCommand).map((call) => call.args[0].input);
     const intent = puts.find(
-      (input) => input.Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent#1#approved',
+      (input) => input.Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent#1#approved#intent-1-approved',
     );
     expect(intent?.ConditionExpression).toBe('attribute_not_exists(sk)');
     const ordered = ddb.calls();
     const intentAt = ordered.findIndex(
-      (call) => commandInput(call).Item?.sk?.S === 'CONTRACT_AUDIT#cc_any#intent#1#approved',
+      (call) =>
+        commandInput(call).Item?.sk?.S ===
+        'CONTRACT_AUDIT#cc_any#intent#1#approved#intent-1-approved',
     );
     const manualAt = ordered.findIndex((call) => {
       const update = commandInput(call).TransactItems?.[1]?.Update;
@@ -2252,7 +2390,10 @@ describe('round 2', () => {
     const intent = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#intent#1#approved' }),
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: 'CONTRACT_AUDIT#cc_any#intent#1#approved#intent-1-approved',
+        }),
       }),
     );
     expect(unmarshall(intent.Item ?? {})).toMatchObject({
@@ -2264,7 +2405,10 @@ describe('round 2', () => {
     const applyAudit = await env.deps.dynamo.send(
       new GetItemCommand({
         TableName: 'BillingTable',
-        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_AUDIT#cc_any#apply#1#succeeded' }),
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: 'CONTRACT_AUDIT#cc_any#apply#1#succeeded#apply-1-succeeded',
+        }),
       }),
     );
     expect(unmarshall(applyAudit.Item ?? {})).toMatchObject({
@@ -2389,11 +2533,9 @@ describe('round 3', () => {
       code: 'invoice_mismatch',
       step: 'hold_first_invoice',
     });
-    expect(
-      mismatched.calls.filter(
-        (call) => call.name === 'invoices.update' && call.args[0] === 'in_bad',
-      ),
-    ).toStrictEqual([]);
+    expect(mismatched.invoices.find((invoice) => invoice.id === 'in_bad')?.auto_advance).toBe(
+      false,
+    );
 
     const ambiguous = world({ handBuilt: {} });
     for (const id of ['in_one', 'in_two']) {
@@ -2650,6 +2792,470 @@ describe('round 3', () => {
   });
 });
 
+describe('round 4', () => {
+  it('adopts a mid-month overage contract with the full allowance', async () => {
+    const env = world({
+      handBuilt: { items: { data: [licensed(), overageMetered()] } },
+    });
+    const preview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: {
+          ...request().terms,
+          overageEnabled: true,
+          stripeSubscriptionId: 'sub_handbuilt',
+        },
+      }),
+      env.deps,
+    );
+    expect(preview).toMatchObject({
+      mode: 'adopt',
+      stubFeeCents: '65806',
+      stubIncludedTb: '10',
+    });
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, stripeSubscriptionId: 'sub_handbuilt' });
+    expect(env.calls.filter((call) => call.name === 'subscriptions.create')).toStrictEqual([]);
+  });
+
+  it('reuses a live-mode price the conversion key can see', async () => {
+    const env = world();
+    env.priceList.push(
+      {
+        id: 'price_fee_live',
+        active: true,
+        livemode: true,
+        lookup_key: 'filone_contract_fee_usd_month_120000',
+        currency: 'usd',
+        unit_amount: 120000,
+        recurring: { interval: 'month', usage_type: 'licensed' },
+      },
+      {
+        id: 'price_overage_live',
+        active: true,
+        livemode: true,
+        lookup_key: 'filone_contract_overage_usd_mtr_any_0_10',
+        currency: 'usd',
+        unit_amount: 0,
+        recurring: { interval: 'month', usage_type: 'metered', meter: METER },
+      },
+    );
+    const preview = await previewContractConversion(request(), env.deps);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true });
+    expect(env.calls).toContainEqual(
+      expect.objectContaining({
+        name: 'subscriptions.create',
+        args: [
+          expect.objectContaining({
+            items: [{ price: 'price_fee_live' }, { price: 'price_overage_live' }],
+          }),
+          { idempotencyKey: 'contract-subscription-cc_any' },
+        ],
+      }),
+    );
+  });
+
+  it('leaves the contract subscription unpinned and sets the customer default after close-out', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true });
+    const created = env.calls.find((call) => call.name === 'subscriptions.create');
+    expect(created?.args[0]).not.toHaveProperty('default_payment_method');
+    const cancelAt = env.calls.findIndex((call) => call.name === 'subscriptions.cancel');
+    const defaultAt = env.calls.findIndex(
+      (call) =>
+        call.name === 'customers.update' &&
+        JSON.stringify(call.args[1]).includes('default_payment_method'),
+    );
+    expect(cancelAt).toBeGreaterThan(-1);
+    expect(defaultAt).toBeGreaterThan(cancelAt);
+    expect(env.customer.invoice_settings.default_payment_method).toBe('pm_any');
+  });
+
+  it('holds a Stripe cycle invoice on an adopted subscription and keeps a mismatch held', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      env.deps,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, firstInvoice: null });
+    env.deps.applyEnabled = false;
+    env.invoices.push(cycleInvoice('in_cycle', 'Contract fee'));
+    const held = await holdContractInvoice(
+      { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_cycle' },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: true, invoiceId: 'in_cycle' });
+    expect(env.invoices.find((invoice) => invoice.id === 'in_cycle')?.auto_advance).toBe(false);
+
+    const mismatched = world({ handBuilt: {} });
+    const badPreview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      mismatched.deps,
+    );
+    await applyContractConversion(applyOf(badPreview), mismatched.deps);
+    mismatched.deps.applyEnabled = false;
+    mismatched.invoices.push(cycleInvoice('in_wrong', '1 × Fil One (Dec 15–Jan 1)', 1));
+    const alerted = await holdContractInvoice(
+      {
+        orgId: ORG,
+        backendConversionId: badPreview.backendConversionId,
+        invoiceId: 'in_wrong',
+      },
+      mismatched.deps,
+    );
+    expect(alerted).toMatchObject({ ok: true, held: true, alert: 'amount' });
+    expect(mismatched.invoices.find((invoice) => invoice.id === 'in_wrong')?.auto_advance).toBe(
+      false,
+    );
+  });
+
+  it('does not hold an abandoned conversion', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(
+      request({
+        mode: 'adopt',
+        terms: { ...request().terms, stripeSubscriptionId: 'sub_handbuilt' },
+      }),
+      env.deps,
+    );
+    env.deps.failAtStep = 'adopt_verify';
+    await applyContractConversion(applyOf(preview), env.deps);
+    const { resolveContractConversion } = await import('./contract-conversion-resolve.ts');
+    await resolveContractConversion(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        actor: { id: 'approver-1' },
+        disposition: 'abandon',
+        liveSubscriptionId: null,
+        liveBillingMode: null,
+      },
+      env.deps,
+    );
+    env.invoices.push(cycleInvoice('in_after', 'later'));
+    const held = await holdContractInvoice(
+      { orgId: ORG, backendConversionId: preview.backendConversionId, invoiceId: 'in_after' },
+      env.deps,
+    );
+    expect(held).toMatchObject({ ok: true, held: false });
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_after'),
+    ).toStrictEqual([]);
+  });
+
+  it('fails an expired apply claim before resolve and reports the residual row', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const store = conversionStore(env.deps.dynamo, env.deps.billingTableName);
+    const open = await store.get(ORG, preview.backendConversionId);
+    if (!open) throw new Error('missing conversion');
+    open.state = 'applying';
+    open.attempt = 1;
+    open.applyExpiresAt = new Date(NOW.getTime() - 1000).toISOString();
+    await store.save(open);
+    const { resolveContractConversion } = await import('./contract-conversion-resolve.ts');
+    const resolved = await resolveContractConversion(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        actor: { id: 'approver-1' },
+        disposition: 'supersede',
+        liveSubscriptionId: null,
+        liveBillingMode: null,
+      },
+      env.deps,
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      state: 'superseded',
+      residual: { blocksNewCreate: false, billingMode: null },
+    });
+    expect(resolved.residual.note).toContain('new preview');
+    const again = await store.get(ORG, preview.backendConversionId);
+    expect(again?.state).toBe('superseded');
+  });
+
+  it('does not keep a saved card when the preview material changes', async () => {
+    const env = world({ card: null });
+    const preview = await previewContractConversion(request(), env.deps);
+    await rememberSavedCard(env, preview.backendConversionId, 'pm_saved');
+    const changed = await previewContractConversion(
+      request({ terms: { ...request().terms, amountCents: '100000' } }),
+      env.deps,
+    );
+    expect(changed.cardReady).toBe(false);
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const stored = await conversionStore(env.deps.dynamo, env.deps.billingTableName).get(
+      ORG,
+      preview.backendConversionId,
+    );
+    expect(stored?.cardPaymentMethodId).toBeUndefined();
+  });
+
+  it('retries an expired apply claim instead of leaving it applying', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const store = conversionStore(env.deps.dynamo, env.deps.billingTableName);
+    const open = await store.get(ORG, preview.backendConversionId);
+    if (!open) throw new Error('missing conversion');
+    open.state = 'applying';
+    open.attempt = 1;
+    open.applyExpiresAt = new Date(NOW.getTime() - 1000).toISOString();
+    await store.save(open);
+    const applied = await applyContractConversion(applyOf(preview, 2), env.deps);
+    expect(applied).toMatchObject({ ok: true, stripeSubscriptionId: 'sub_new' });
+  });
+
+  it('compares the live subscription and reports a row that still points at the old one', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.deps.failAtStep = 'verify_new_subscription';
+    const failed = await applyContractConversion(applyOf(preview), env.deps);
+    expect(failed).toMatchObject({ ok: false, step: 'verify_new_subscription' });
+    const { resolveContractConversion } = await import('./contract-conversion-resolve.ts');
+    const resolved = await resolveContractConversion(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        actor: { id: 'approver-1' },
+        disposition: 'abandon',
+        liveSubscriptionId: 'sub_new',
+        liveBillingMode: (env.row().billingMode as string | undefined) ?? null,
+      },
+      env.deps,
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      state: 'abandoned',
+      stripeSubscriptionId: 'sub_new',
+      residual: {
+        rowMatchesLiveSubscription: false,
+        subscriptionId: OLD,
+        blocksNewCreate: false,
+      },
+    });
+    expect(resolved.residual.note).toContain('billing row still points');
+    const audits = env.deps.dynamo
+      ? ddb
+          .commandCalls(PutItemCommand)
+          .map((call) => call.args[0].input.Item?.sk?.S)
+          .filter((sk) => sk?.includes('#resolve#'))
+      : [];
+    expect(audits).toHaveLength(1);
+
+    const wrong = world();
+    const wrongPreview = await previewContractConversion(request(), wrong.deps);
+    wrong.deps.failAtStep = 'verify_new_subscription';
+    await applyContractConversion(applyOf(wrongPreview), wrong.deps);
+    await expect(
+      resolveContractConversion(
+        {
+          orgId: ORG,
+          backendConversionId: wrongPreview.backendConversionId,
+          actor: { id: 'approver-1' },
+          disposition: 'abandon',
+          liveSubscriptionId: 'sub_other',
+          liveBillingMode: (wrong.row().billingMode as string | undefined) ?? null,
+        },
+        wrong.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'live_state_mismatch' });
+  });
+
+  it('keeps a claimed invoice when a later save loses a version race', async () => {
+    const env = world();
+    env.conflictOnInvoice = true;
+    const preview = await previewContractConversion(request(), env.deps);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, firstInvoice: { id: 'in_other' } });
+  });
+
+  it('refuses a paid invoice whose card or customer is not the approved one', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    await applyContractConversion(applyOf(preview), env.deps);
+    const invoice = env.invoices.find((item) => item.id === 'in_stub');
+    if (!invoice) throw new Error('missing invoice');
+    invoice.status = 'paid';
+    invoice.default_payment_method = 'pm_other';
+    await expect(releaseOf(preview.backendConversionId, env.deps)).rejects.toMatchObject({
+      code: 'invoice_method_mismatch',
+    });
+
+    const missingCustomer = world();
+    const missingPreview = await previewContractConversion(request(), missingCustomer.deps);
+    await applyContractConversion(applyOf(missingPreview), missingCustomer.deps);
+    const bare = missingCustomer.invoices.find((item) => item.id === 'in_stub');
+    if (!bare) throw new Error('missing invoice');
+    (bare as { customer?: string | null }).customer = null;
+    await expect(
+      releaseOf(missingPreview.backendConversionId, missingCustomer.deps),
+    ).rejects.toMatchObject({ code: 'wrong_customer' });
+
+    const otherSubscription = world();
+    const otherPreview = await previewContractConversion(request(), otherSubscription.deps);
+    await applyContractConversion(applyOf(otherPreview), otherSubscription.deps);
+    const moved = otherSubscription.invoices.find((item) => item.id === 'in_stub');
+    if (!moved) throw new Error('missing invoice');
+    (moved as { subscription?: string }).subscription = 'sub_other';
+    await expect(
+      releaseOf(otherPreview.backendConversionId, otherSubscription.deps),
+    ).rejects.toMatchObject({ code: 'invoice_not_held' });
+  });
+
+  it('records a second handoff as its own audit', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.deps.failAtStep = 'create_subscription';
+    await applyContractConversion(applyOf(preview), env.deps);
+    const { handoffContractConversion } = await import('./contract-conversion-apply.ts');
+    const input = {
+      orgId: ORG,
+      backendConversionId: preview.backendConversionId,
+      actor: { id: 'approver-1' },
+    };
+    await handoffContractConversion(input, env.deps);
+    await handoffContractConversion(input, env.deps);
+    const handoffs = ddb
+      .commandCalls(PutItemCommand)
+      .map((call) => call.args[0].input.Item?.sk?.S)
+      .filter((sk) => sk?.startsWith('CONTRACT_AUDIT#cc_any#handoff#'));
+    expect(handoffs).toHaveLength(2);
+    expect(new Set(handoffs).size).toBe(2);
+  });
+
+  it('does not repair a terminal write when the lease belongs to another conversion', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    env.deps.failAtStep = 'validate';
+    await applyContractConversion(applyOf(preview), env.deps);
+    await env.deps.dynamo.send(
+      new UpdateItemCommand({
+        TableName: 'BillingTable',
+        Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_CONVERSION_LEASE' }),
+        UpdateExpression: 'SET conversionId = :id',
+        ExpressionAttributeValues: marshall({ ':id': 'cc_other' }),
+      }),
+    );
+    const { conversionStore } = await import('./contract-conversion-record.ts');
+    const store = conversionStore(env.deps.dynamo, env.deps.billingTableName);
+    const failed = await store.get(ORG, preview.backendConversionId);
+    if (!failed) throw new Error('missing conversion');
+    const { finishStoredTerminal } = await import('./contract-conversion-record-terminal.ts');
+    const repaired = await finishStoredTerminal(env.deps.dynamo, env.deps.billingTableName, {
+      orgId: ORG,
+      conversionId: preview.backendConversionId,
+      version: failed.version,
+      from: 'failed',
+      state: 'abandoned',
+      actorId: 'approver-1',
+      at: NOW.toISOString(),
+      requireNothingWritten: true,
+    });
+    expect(repaired).toBe(false);
+    const after = await store.get(ORG, preview.backendConversionId);
+    expect(after?.state).toBe('failed');
+    expect(Object.hasOwn(after ?? {}, 'resolvedBy')).toBe(false);
+  });
+
+  it('rejects key attributes in REMOVE and in a transaction update', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    const key = marshall({
+      pk: `ORG#${ORG}`,
+      sk: `CONTRACT_CONVERSION#${preview.backendConversionId}`,
+    });
+    await expect(
+      env.deps.dynamo.send(
+        new UpdateItemCommand({
+          TableName: 'BillingTable',
+          Key: key,
+          UpdateExpression: 'REMOVE pk',
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+    await expect(
+      env.deps.dynamo.send(
+        new UpdateItemCommand({
+          TableName: 'BillingTable',
+          Key: key,
+          UpdateExpression: 'REMOVE #alias',
+          ExpressionAttributeNames: { '#alias': 'sk' },
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+    await expect(
+      env.deps.dynamo.send(
+        new TransactWriteItemsCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: 'BillingTable',
+                Key: key,
+                UpdateExpression: 'SET #k = :k, #version = :next',
+                ConditionExpression: '#version = :seen',
+                ExpressionAttributeNames: { '#k': 'pk', '#version': 'version' },
+                ExpressionAttributeValues: marshall({ ':k': 'x', ':seen': 1, ':next': 2 }),
+              },
+            },
+            {
+              Update: {
+                TableName: 'BillingTable',
+                Key: marshall({ pk: `ORG#${ORG}`, sk: 'CONTRACT_CONVERSION_LEASE' }),
+                UpdateExpression: 'SET conversionId = :none',
+                ConditionExpression: 'conversionId = :id',
+                ExpressionAttributeValues: marshall({ ':id': 'cc_any', ':none': '' }),
+              },
+            },
+          ],
+        }),
+      ),
+    ).rejects.toMatchObject({ name: 'ValidationException' });
+  });
+});
+
+function overageMetered(): Stripe.SubscriptionItem {
+  return {
+    id: 'si_meter',
+    quantity: 1,
+    price: {
+      id: 'price_overage',
+      currency: 'usd',
+      billing_scheme: 'tiered',
+      tiers_mode: 'graduated',
+      recurring: { interval: 'month', interval_count: 1, usage_type: 'metered', meter: METER },
+      tiers: [
+        { up_to: includedUnits('10'), unit_amount: 0, flat_amount: 0 },
+        { up_to: null, unit_amount_decimal: '12', flat_amount: 0 },
+      ],
+    },
+  } as unknown as Stripe.SubscriptionItem;
+}
+
+function cycleInvoice(id: string, description: string, amount = 65806): Stripe.Invoice {
+  return {
+    ...draftInvoice(id),
+    customer: CUSTOMER,
+    subscription: 'sub_handbuilt',
+    auto_advance: true,
+    amount_due: amount,
+    metadata: {},
+    lines: { data: [{ description, amount }] },
+  } as unknown as Stripe.Invoice;
+}
+
 function releaseOf(conversionId: string, deps: ContractConversionDeps) {
   return releaseFirstInvoice(
     { orgId: ORG, backendConversionId: conversionId, actor: { id: 'approver-1' } },
@@ -2662,6 +3268,15 @@ interface SentCommand {
   TransactItems?: {
     Update?: { ExpressionAttributeValues?: Record<string, { S?: string }> };
   }[];
+}
+
+function auditKey(prefix: string): string {
+  const found = ddb
+    .commandCalls(PutItemCommand)
+    .map((call) => call.args[0].input.Item?.sk?.S)
+    .find((sk) => sk?.startsWith(prefix));
+  if (!found) throw new Error(`missing audit ${prefix}`);
+  return found;
 }
 
 function commandInput(call: { args: readonly unknown[] }): SentCommand {

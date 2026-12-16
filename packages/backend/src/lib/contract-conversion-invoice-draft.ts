@@ -1,9 +1,9 @@
 // The first invoice is a draft this conversion created, or the one draft
 // already open on an adopted subscription.
 //
-// A tagged draft with no lines gets the fee line once. Any other mismatch is
-// refused before the invoice is changed. The draft id is stored as soon as
-// the draft exists, and a retry requires that draft to still be held.
+// The draft is held, and its id stored, before its lines are compared.
+// A tagged draft with no lines gets the fee line once. A mismatch stays held
+// and is refused. A retry requires that same draft.
 
 import type Stripe from 'stripe';
 
@@ -14,7 +14,11 @@ import {
   liveInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
-import { type ConversionRecord, type StoredInvoice } from './contract-conversion-record.ts';
+import {
+  conversionStore,
+  type ConversionRecord,
+  type StoredInvoice,
+} from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export async function holdFirstInvoice(
@@ -55,15 +59,30 @@ async function holdAdoptedDraft(
   }
   const draft = unmarked[0];
   if (!draft) return;
-  if (liveInvoiceLines(draft).length > 0 && !invoiceMatchesApproved(draft, record)) {
-    assertApprovedInvoice(draft, record);
-  }
-  const held = await deps.stripe.invoices.update(draft.id, {
-    auto_advance: false,
-    metadata: firstMetadata(record, draft.metadata),
-  });
-  record.draftInvoiceId = draft.id;
+  const held = await holdDraftInvoice(draft, record, deps);
+  await checkpointDraft(record, held.id, deps);
   record.firstInvoice = await finishDraft(held, record, deps);
+}
+
+/** How many unmarked drafts the adopted subscription has. Webhook holds use this. */
+export async function unmarkedDraftCount(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<number> {
+  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
+  return unmarked.length;
+}
+
+async function holdDraftInvoice(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Invoice> {
+  return deps.stripe.invoices.update(invoice.id, {
+    auto_advance: false,
+    metadata: firstMetadata(record, invoice.metadata),
+  });
 }
 
 async function finishStoredDraft(
@@ -88,6 +107,7 @@ async function finishDraft(
     if (invoice.auto_advance !== false) {
       refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
     }
+    await checkpointDraft(record, invoice.id, deps);
     const withLine = await addFeeLine(invoice.id, record, deps);
     assertApprovedInvoice(withLine, record);
     return storedInvoice(withLine, record);
@@ -118,7 +138,35 @@ async function createHeldInvoice(
     { idempotencyKey: `contract-invoice-${record.conversionId}` },
   );
   record.draftInvoiceId = created.id;
+  await checkpointDraft(record, created.id, deps);
   record.firstInvoice = await finishDraft(created, record, deps);
+}
+
+async function checkpointDraft(
+  record: ConversionRecord,
+  invoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
+  const saved = await store.rememberDraft({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    invoiceId,
+    version: record.version,
+  });
+  if (saved === 'other') {
+    refuseConversion(
+      'invoice_not_held',
+      'A different draft is already stored for this conversion.',
+    );
+  }
+  record.draftInvoiceId = invoiceId;
+  if (saved === 'saved') {
+    record.version += 1;
+    return;
+  }
+  const fresh = await store.get(record.orgId, record.conversionId);
+  if (fresh) record.version = fresh.version;
 }
 
 function firstMetadata(

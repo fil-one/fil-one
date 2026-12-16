@@ -49,7 +49,17 @@ describe('contract anchor', () => {
       stubDays: 17,
       daysInMonth: 31,
     });
-    expect(contractCharges(terms(), extras, anchor, NOW).stubFeeCents).toBe('65806');
+    const charges = contractCharges(terms(), extras, anchor, NOW);
+    expect(charges.stubFeeCents).toBe('65806');
+    expect(charges.stubIncludedTb).toBe('10');
+    const withoutOverage = contractCharges(
+      terms({ overageEnabled: false, overageCentsPerTbMonth: null }),
+      extras,
+      anchor,
+      NOW,
+    );
+    expect(withoutOverage.stubFeeCents).toBe('65806');
+    expect(withoutOverage.stubIncludedTb).toBe('5.483871');
   });
 
   it('has no stub on the 1st at or before 08:00 Phoenix', () => {
@@ -108,6 +118,15 @@ describe('overage rate and billing mode', () => {
       NOW,
     );
     expect(charges).toMatchObject({ billingMode: 6, overageCentsPerTbMonth: '0' });
+  });
+
+  it('changes the preview hash when the included allowance changes', () => {
+    const anchor = contractAnchor(NOW);
+    const charges = contractCharges(terms(), extras, anchor, NOW);
+    const full = hashContractPreview(charges);
+    const reduced = hashContractPreview({ ...charges, stubIncludedTb: '5.483871' });
+    expect(full).not.toBe(reduced);
+    expect(charges.stubFeeCents).not.toBe(charges.stubIncludedTb);
   });
 
   it('changes the preview hash when the overage rate changes', () => {

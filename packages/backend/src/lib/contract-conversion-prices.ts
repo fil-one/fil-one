@@ -103,12 +103,11 @@ async function reusePrice(
       ...(startingAfter ? { starting_after: startingAfter } : {}),
     }),
   );
+  // The Stripe key already selects the environment. A live price is reusable
+  // when this conversion is running against live mode. The ensure script, not
+  // this lookup, is what refuses to create live prices.
   const found = listed.find(
-    (price) =>
-      price.livemode !== true &&
-      price.active !== false &&
-      price.lookup_key === lookupKey &&
-      matches(price),
+    (price) => price.active !== false && price.lookup_key === lookupKey && matches(price),
   );
   if (!found) {
     refuseConversion(

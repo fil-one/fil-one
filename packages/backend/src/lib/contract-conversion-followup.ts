@@ -1,15 +1,17 @@
 // Release, close, hold, and handoff.
 //
 // Release claims the record before it talks to Stripe, and a repeat keeps the
-// first actor and time. A later invoice is left automatic once the first one
-// is recorded. Close refuses while apply is running or anything may have been
-// written. Handoff records who will finish a conversion that has written.
+// first actor and time. An adopted first invoice is held before its lines are
+// compared, and a mismatch stays held. A later invoice is left automatic.
+// Close refuses while apply is running or anything may have been written.
+// Handoff records who will finish a conversion that has written.
 
 import type Stripe from 'stripe';
 
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
+import { unmarkedDraftCount } from './contract-conversion-invoice-draft.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { assertApprovedInvoice } from './contract-conversion-invoice-match.ts';
+import { invoiceMismatch } from './contract-conversion-invoice-match.ts';
 import { collectInvoiceForRelease } from './contract-conversion-release.ts';
 import {
   conversionStore,
@@ -120,6 +122,7 @@ async function finishCollectedRelease(
     at,
     outcome: 'released',
     attempt: claimed.attempt,
+    operationId,
     ...(claimed.approverId ? { approverId: claimed.approverId } : {}),
   });
   return { ok: true, action: 'release', invoiceId: invoice.id, waitingForRelease: false };
@@ -136,7 +139,7 @@ function releasedInvoice(
   return {
     ...current,
     waitingForRelease: false,
-    paymentStatus: status ?? undefined,
+    ...(status ? { paymentStatus: status } : {}),
     ...(record.material.terms.collectionMethod === 'send_invoice' ? { sentAt: at } : {}),
     releasedBy: actorId,
     releasedAt: at,
@@ -214,6 +217,7 @@ export async function closeContractConversion(
     at: closedAt,
     outcome: 'closed',
     attempt: record.attempt,
+    operationId: `close-${closedAt}`,
   });
   return { ok: true, action: 'close', state: 'closed' };
 }
@@ -253,6 +257,7 @@ export async function handoffContractConversion(
     outcome: 'handed_off',
     attempt: record.attempt,
     approverId: input.actor.id,
+    operationId: `handoff-${record.version}-${at}`,
   });
   return {
     ok: true,
@@ -266,31 +271,59 @@ export async function handoffContractConversion(
 export async function holdContractInvoice(
   input: { orgId: string; backendConversionId: string; invoiceId: string },
   deps: ContractConversionDeps,
-): Promise<{ ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string }> {
+): Promise<{
+  ok: true;
+  action: 'hold_invoice';
+  held: boolean;
+  invoiceId: string;
+  alert?: string;
+}> {
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  if (!deps.applyEnabled) return holdWhileApplyIsOff(record, input.invoiceId);
+  if (isFinishedConversion(record)) return heldResult(input.invoiceId, false);
+  if (!deps.applyEnabled && !adoptionWaiting(record, input.invoiceId)) {
+    return holdWhileApplyIsOff(record, input.invoiceId);
+  }
   const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
   assertInvoiceOwner(record, invoice);
   if (record.firstInvoice && record.firstInvoice.id !== invoice.id) {
     return heldResult(invoice.id, false);
   }
   assertDraftHold(record, invoice);
+  if (!(await onlyAdoptedCandidate(record, invoice, deps))) {
+    return heldResult(invoice.id, false);
+  }
   if (record.firstInvoice?.id === invoice.id) {
     await holdDraft(invoice, record, deps);
     return heldResult(invoice.id, true);
   }
   if (!canBeFirstInvoice(invoice, record)) return heldResult(invoice.id, false);
-  if ((invoice.lines?.data?.length ?? 0) > 0) assertApprovedInvoice(invoice, record);
+  const held = await holdDraft(invoice, record, deps);
+  const mismatch = lineMismatch(held, record);
+  if (mismatch) return alertHeldMismatch(record, held.id, mismatch, deps);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claimFirstInvoice({
     orgId: record.orgId,
     conversionId: record.conversionId,
-    invoice: storedFirst(invoice, record),
-    invoiceId: invoice.id,
+    invoice: storedFirst(held, record),
+    invoiceId: held.id,
     version: record.version,
   });
-  if (claimed === 'other') return heldResult(invoice.id, false);
-  await holdDraft(invoice, record, deps);
-  return heldResult(invoice.id, true);
+  if (claimed === 'other') return heldResult(held.id, false);
+  return heldResult(held.id, true);
+}
+
+function isFinishedConversion(record: ConversionRecord): boolean {
+  return record.state === 'abandoned' || record.state === 'superseded' || record.state === 'closed';
+}
+
+function adoptionWaiting(record: ConversionRecord, invoiceId: string): boolean {
+  if (record.state !== 'succeeded' || record.material.mode !== 'adopt') return false;
+  if (!record.firstInvoice) return true;
+  return record.firstInvoice.id === invoiceId && record.firstInvoice.waitingForRelease;
+}
+
+function lineMismatch(invoice: Stripe.Invoice, record: ConversionRecord): string | undefined {
+  if ((invoice.lines?.data?.length ?? 0) === 0) return undefined;
+  return invoiceMismatch(invoice, record);
 }
 
 function holdWhileApplyIsOff(
@@ -312,8 +345,8 @@ async function holdDraft(
   invoice: Stripe.Invoice,
   record: ConversionRecord,
   deps: ContractConversionDeps,
-): Promise<void> {
-  await deps.stripe.invoices.update(invoice.id, {
+): Promise<Stripe.Invoice> {
+  return deps.stripe.invoices.update(invoice.id, {
     auto_advance: false,
     metadata: {
       ...(invoice.metadata ?? {}),
@@ -321,6 +354,46 @@ async function holdDraft(
       filone_invoice_role: 'first',
     },
   });
+}
+
+async function onlyAdoptedCandidate(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<boolean> {
+  if (record.material.mode !== 'adopt' || isTaggedFirst(invoice, record)) return true;
+  if (!record.stripeSubscriptionId) return false;
+  const count = await unmarkedDraftCount(record.stripeSubscriptionId, record, deps);
+  if (count > 1) {
+    refuseConversion(
+      'adopted_invoice_ambiguous',
+      'The adopted subscription has more than one unmarked draft.',
+    );
+  }
+  return count === 1;
+}
+
+async function alertHeldMismatch(
+  record: ConversionRecord,
+  invoiceId: string,
+  mismatch: string,
+  deps: ContractConversionDeps,
+): Promise<{
+  ok: true;
+  action: 'hold_invoice';
+  held: true;
+  invoiceId: string;
+  alert: string;
+}> {
+  await writeAudit(record, deps, {
+    kind: 'hold',
+    actorId: record.approverId ?? record.requesterId,
+    at: deps.now.toISOString(),
+    outcome: 'mismatch',
+    attempt: record.attempt,
+    operationId: `hold-${invoiceId}-${mismatch}`,
+  });
+  return { ok: true, action: 'hold_invoice', held: true, invoiceId, alert: mismatch };
 }
 
 async function recordUncollected(
@@ -348,6 +421,7 @@ async function recordUncollected(
     at: deps.now.toISOString(),
     outcome: kind,
     attempt: record.attempt,
+    operationId: record.releaseOperationId ?? `release-${kind}-${record.version}`,
   });
 }
 
@@ -441,7 +515,10 @@ async function requireRecord(
 async function writeAudit(
   record: ConversionRecord,
   deps: ContractConversionDeps,
-  event: Pick<ConversionAudit, 'kind' | 'actorId' | 'at' | 'outcome' | 'attempt'> & {
+  event: Pick<
+    ConversionAudit,
+    'kind' | 'actorId' | 'at' | 'outcome' | 'attempt' | 'operationId'
+  > & {
     approverId?: string;
   },
 ): Promise<void> {

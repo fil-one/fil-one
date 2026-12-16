@@ -107,6 +107,7 @@ async function repairTerminal(
     state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
     actorId: string;
     at: string;
+    requireNothingWritten: boolean;
   },
 ): Promise<boolean> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
@@ -115,24 +116,51 @@ async function repairTerminal(
     await clearLease(client, tableName, input.orgId, input.conversionId);
     return true;
   }
-  if (current.state !== input.from || current.version !== input.version) return false;
+  if (!repairAllowed(current, input)) return false;
+  const lease = await readLease(client, tableName, input.orgId);
+  if (lease?.conversionId !== input.conversionId) return false;
+  const update = recordUpdate(tableName, input).Update;
   await client.send(
     new UpdateItemCommand({
-      TableName: tableName,
-      Key: marshall(recordKey(input.orgId, input.conversionId)),
-      ConditionExpression: '#version = :seen AND #state = :from',
-      UpdateExpression: 'SET #state = :state, #version = :next',
-      ExpressionAttributeNames: { '#version': 'version', '#state': 'state' },
-      ExpressionAttributeValues: marshall({
-        ':seen': input.version,
-        ':from': input.from,
-        ':state': input.state,
-        ':next': input.version + 1,
-      }),
+      TableName: update.TableName,
+      Key: update.Key,
+      ConditionExpression: update.ConditionExpression,
+      UpdateExpression: update.UpdateExpression,
+      ExpressionAttributeNames: update.ExpressionAttributeNames,
+      ExpressionAttributeValues: update.ExpressionAttributeValues,
     }),
   );
   await clearLease(client, tableName, input.orgId, input.conversionId);
   return true;
+}
+
+function repairAllowed(
+  current: ConversionRecord,
+  input: {
+    version: number;
+    from: ConversionState;
+    requireNothingWritten: boolean;
+  },
+): boolean {
+  if (current.state !== input.from || current.version !== input.version) return false;
+  if (!input.requireNothingWritten) return true;
+  return !current.anythingWritten && !current.outcomeUncertain;
+}
+
+async function readLease(
+  client: DynamoDBClient,
+  tableName: string,
+  orgId: string,
+): Promise<{ conversionId?: string } | undefined> {
+  const response = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall({ pk: `ORG#${orgId}`, sk: LEASE }),
+      ConsistentRead: true,
+    }),
+  );
+  if (!response.Item) return undefined;
+  return unmarshall(response.Item) as { conversionId?: string };
 }
 
 async function clearLease(

@@ -1,7 +1,8 @@
 // The live invoice has to be the approved first invoice.
 //
-// Amount, currency, and lines come from Stripe. A missing line is a refusal.
-// The preview is not copied in to fill the gap.
+// Amount, currency, and line amounts come from Stripe. Stripe's own cycle
+// description is not the preview's wording, so descriptions are not compared.
+// A missing line is a refusal. The preview is not copied in to fill the gap.
 
 import type Stripe from 'stripe';
 
@@ -30,7 +31,10 @@ export function liveInvoiceLines(
   }));
 }
 
-function invoiceMismatch(invoice: Stripe.Invoice, record: ConversionRecord): string | undefined {
+export function invoiceMismatch(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+): string | undefined {
   const approved = record.material.charges.firstInvoice;
   if (String(invoice.amount_due ?? '') !== approved.amountCents) return 'amount';
   if ((invoice.currency ?? '') !== record.material.terms.currency) return 'currency';
@@ -38,9 +42,7 @@ function invoiceMismatch(invoice: Stripe.Invoice, record: ConversionRecord): str
   if (lines.length !== approved.lines.length) return 'lines';
   for (const [index, line] of lines.entries()) {
     const want = approved.lines[index];
-    if (!want || line.description !== want.description || line.amountCents !== want.amountCents) {
-      return 'lines';
-    }
+    if (!want || line.amountCents !== want.amountCents) return 'lines';
   }
   return undefined;
 }

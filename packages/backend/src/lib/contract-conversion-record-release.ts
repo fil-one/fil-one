@@ -1,13 +1,43 @@
 // The first-invoice claim and the release claim.
 //
-// The first invoice is recorded once, before Stripe is told to hold it. A
-// release is claimed before pay or send, and a repeat cannot replace the
-// actor or the time.
+// The draft id is stored before the fee line is added. A release is claimed
+// before pay or send, and a repeat cannot replace the actor or the time.
 
 import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import type { ConversionRecord, StoredInvoice } from './contract-conversion-record.ts';
+
+export async function rememberStoredDraft(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; invoiceId: string; version: number },
+): Promise<'saved' | 'same' | 'other'> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression:
+          '#version = :seen AND (attribute_not_exists(draftInvoiceId) OR draftInvoiceId = :draft)',
+        UpdateExpression: 'SET draftInvoiceId = :draft, #version = :next',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':draft': input.invoiceId,
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+    return 'saved';
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    if (current?.draftInvoiceId === input.invoiceId) return 'same';
+    if (current?.draftInvoiceId) return 'other';
+    throw error;
+  }
+}
 
 export async function claimStoredFirstInvoice(
   client: DynamoDBClient,
@@ -108,14 +138,17 @@ export async function finishStoredRelease(
           'version = :seen AND attribute_not_exists(releasedAt) AND releasingBy = :actor AND releaseOperationId = :op',
         UpdateExpression:
           'SET firstInvoice = :invoice, releasedBy = :actor, releasedAt = :at, version = :next REMOVE releasingBy, releasingUntil',
-        ExpressionAttributeValues: marshall({
-          ':seen': input.version,
-          ':actor': input.actorId,
-          ':at': input.at,
-          ':invoice': input.invoice,
-          ':op': input.operationId,
-          ':next': input.version + 1,
-        }),
+        ExpressionAttributeValues: marshall(
+          {
+            ':seen': input.version,
+            ':actor': input.actorId,
+            ':at': input.at,
+            ':invoice': input.invoice,
+            ':op': input.operationId,
+            ':next': input.version + 1,
+          },
+          { removeUndefinedValues: true },
+        ),
       }),
     );
     return true;

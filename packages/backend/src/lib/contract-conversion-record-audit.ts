@@ -31,7 +31,8 @@ export async function writeAudit(
 }
 
 function auditKey(item: ConversionAudit): string {
-  return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}#${item.attempt}#${item.outcome}`;
+  const operation = item.operationId ?? `${item.kind}-${item.attempt}-${item.outcome}`;
+  return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}#${item.attempt}#${item.outcome}#${operation}`;
 }
 
 function sameAudit(existing: Record<string, unknown>, item: ConversionAudit): boolean {
@@ -40,7 +41,8 @@ function sameAudit(existing: Record<string, unknown>, item: ConversionAudit): bo
     existing.attempt === item.attempt &&
     existing.outcome === item.outcome &&
     existing.actorId === item.actorId &&
-    existing.conversionId === item.conversionId
+    existing.conversionId === item.conversionId &&
+    existing.operationId === item.operationId
   );
 }
 

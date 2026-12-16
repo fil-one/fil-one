@@ -78,10 +78,7 @@ export function contractCharges(
     ? (terms.overageCentsPerTbMonth ??
       derivedOverageCents(periodFeeCents, terms.billingCadence, extras.capTb))
     : '0';
-  const stubIncludedTb =
-    terms.proration === 'none' || anchor.stubDays === 0
-      ? '0'
-      : prorateDecimal(extras.capTb, anchor.stubDays, anchor.daysInMonth);
+  const stubIncludedTb = includedAllowance(terms, extras, anchor);
   const cancelAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
   if (cancelAt !== null && cancelAt <= now.toISOString()) {
     refuseConversion('invalid_input', 'stopDate is already past.');
@@ -218,6 +215,23 @@ function derivedOverageCents(
   const months = cadence === 'annual' ? 12n : 1n;
   const monthly = divideRoundHalfUp(BigInt(amountCents), months);
   return divideRoundHalfUp(monthly * 1_000_000n, decimalToMicros(capTb)).toString();
+}
+
+/**
+ * Included storage for the stub month.
+ *
+ * Decision 37: an overage contract pays a day-prorated fee and keeps the full
+ * monthly cap. Stripe's price cannot enforce a smaller stub cap. With overage
+ * off there is nothing to meter, so the preview still shows the day share.
+ */
+function includedAllowance(
+  terms: CanonicalContractTerms,
+  extras: ContractConversionExtras,
+  anchor: ContractAnchor,
+): string {
+  if (terms.proration === 'none' || anchor.stubDays === 0) return '0';
+  if (terms.overageEnabled) return extras.capTb;
+  return prorateDecimal(extras.capTb, anchor.stubDays, anchor.daysInMonth);
 }
 
 function prorateDecimal(capTb: string, stubDays: number, days: number): string {
