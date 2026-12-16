@@ -142,7 +142,7 @@ export interface DraftSelection {
   selectedInvoiceId?: string;
   excludedInvoiceIds: string[];
   freezeInvoiceIds: string[];
-  /** Cycle drafts and same-period manual fees. Empty stubs are not included. */
+  /** A genuine cycle, or a draft with an identified fee overlapping the approved period. */
   relatedInvoiceIds: string[];
   refusal?: { code: 'invoice_already_exists' | 'adopted_invoice_ambiguous'; message: string };
 }
@@ -171,9 +171,11 @@ export async function selectDrafts(
 }
 
 function adoptableDrafts(notes: DraftNote[]): DraftNote[] {
+  // Excluded drafts are never selected. A populated unrelated draft is one of
+  // them, so it is not tagged or frozen, and it does not count as ambiguity.
   return notes.filter(
     (note) =>
-      note.kind !== 'predecessor' &&
+      !isExcludedDraft(note) &&
       note.kind !== 'tagged' &&
       note.kind !== 'foreign' &&
       note.kind !== 'offset_fee',
@@ -193,7 +195,7 @@ function isAmbiguousFreezeTarget(note: DraftNote): boolean {
 }
 
 function isRelatedCandidate(note: DraftNote): boolean {
-  return note.kind === 'candidate' || note.kind === 'manual_fee';
+  return note.related;
 }
 
 async function draftNotes(
@@ -214,6 +216,7 @@ async function draftNotes(
       id: full.id,
       kind: classifyLoadedDraft(full, lines, record),
       lineCount: lines.length,
+      related: isRelatedDraft(full, lines, record),
     });
   }
   return notes;
@@ -232,6 +235,7 @@ interface DraftNote {
   id: string;
   kind: DraftKind;
   lineCount: number;
+  related: boolean;
 }
 
 function draftRefusal(
@@ -266,8 +270,11 @@ function draftRefusal(
     };
   }
   const tagged = notes.some((note) => note.kind === 'tagged');
+  // A populated unrelated draft is excluded from selection, so it is not the unmarked draft in this pair.
   const unmarked = notes.some(
-    (note) => note.kind === 'unrelated' || note.kind === 'candidate' || note.kind === 'manual_fee',
+    (note) =>
+      !isExcludedDraft(note) &&
+      (note.kind === 'unrelated' || note.kind === 'candidate' || note.kind === 'manual_fee'),
   );
   if (tagged && unmarked) {
     return {
@@ -276,7 +283,7 @@ function draftRefusal(
     };
   }
   if (record.material.charges.firstInvoiceKind === 'full_period') return undefined;
-  const open = notes.filter((note) => note.kind !== 'predecessor' && note.kind !== 'tagged');
+  const open = adoptableDrafts(notes);
   if (open.length > 1) {
     return {
       code: 'adopted_invoice_ambiguous',
@@ -308,8 +315,23 @@ function isCycleCandidate(
   lines: Stripe.InvoiceLineItem[],
   record: ConversionRecord,
 ): boolean {
+  // A stub is not waiting for Stripe's cycle invoice. A cycle draft on a stub
+  // is judged as a fee, including one hidden by a credit.
+  if (record.material.charges.firstInvoiceKind !== 'full_period') return false;
   if (invoice.billing_reason !== 'subscription_cycle') return false;
   return lines.some((line) => approvedFeeLine(line, record));
+}
+
+/** A cycle candidate, or an identified fee whose period overlaps the approved one. */
+export function isRelatedDraft(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (isCycleCandidate(invoice, lines, record)) return true;
+  return lines.some(
+    (line) => isIdentifiedFeeLine(line, record) && feePeriodOverlapsApproved(line, record),
+  );
 }
 
 function approvedFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
@@ -339,7 +361,7 @@ function feeHiddenOnDraft(
     (line) =>
       isIdentifiedFeeLine(line, record) &&
       feePeriodOverlapsApproved(line, record) &&
-      !isCompedFeeLine(line, anchor),
+      !isCompedFeeLine(line, anchor, record),
   );
   if (!hidden) return false;
   if (lines.some((line) => (line.amount ?? 0) < 0)) return true;
@@ -376,10 +398,17 @@ function feeLineBlocksPredecessor(
   record: ConversionRecord,
   anchor: number,
 ): boolean {
-  return isIdentifiedFeeLine(line, record) && !isCompedFeeLine(line, anchor);
+  return isIdentifiedFeeLine(line, record) && !isCompedFeeLine(line, anchor, record);
 }
 
-function isCompedFeeLine(line: Stripe.InvoiceLineItem, anchor: number): boolean {
+function isCompedFeeLine(
+  line: Stripe.InvoiceLineItem,
+  anchor: number,
+  record: ConversionRecord,
+): boolean {
+  // The comped month is a full-period predecessor. A stub does not treat a
+  // zero fee line that ends at the anchor as comped.
+  if (record.material.charges.firstInvoiceKind !== 'full_period') return false;
   return (line.amount ?? 0) === 0 && (line.period?.end ?? anchor + 1) <= anchor;
 }
 

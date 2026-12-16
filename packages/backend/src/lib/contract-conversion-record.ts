@@ -18,7 +18,7 @@ import {
   rememberStoredDraft,
   rememberStoredFeeItem,
 } from './contract-conversion-record-release.ts';
-import { claimRecord } from './contract-conversion-record-claim.ts';
+import { awaitingCycleWrite, claimRecord } from './contract-conversion-record-claim.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
@@ -384,6 +384,7 @@ const CARD_FIELDS = new Set(['cardSetupSessionId', 'cardSetupSessionIds', 'cardP
 const HOLD_RESULT_FIELDS = new Set([
   'firstInvoice',
   'invoiceHeld',
+  'awaitingCycle',
   'holdSnapshot',
   'otherInvoiceId',
   'resolveResidual',
@@ -439,12 +440,19 @@ async function writeRecord(
     record.state === 'succeeded' ? FAILURE_FIELDS.filter((key) => record[key] === undefined) : [];
   const removed = stale;
   const remove = removed.length > 0 ? ` REMOVE ${removed.join(', ')}` : '';
+  const waitingGuard = awaitingCycleWrite({
+    awaitingCycle: record.awaitingCycle,
+    invoiceHeld: record.invoiceHeld,
+    names,
+    values,
+    sets,
+  });
   await client.send(
     new UpdateItemCommand({
       TableName: tableName,
       Key: marshall(recordKey(record.orgId, record.conversionId)),
       UpdateExpression: `SET ${sets.join(', ')}${remove}`,
-      ConditionExpression: '#version = :seen',
+      ConditionExpression: `#version = :seen${waitingGuard}`,
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: marshall(values, { removeUndefinedValues: true }),
     }),

@@ -138,6 +138,7 @@ interface World {
   cardIntentPresent: boolean;
   versionConflicts: number;
   conflictUnconfirmedOnce: boolean;
+  workerConfirmsHold: boolean;
   eventPageIndex: number;
   eventPages?: {
     data: {
@@ -256,6 +257,7 @@ function world(options?: {
     cardIntentPresent: false,
     versionConflicts: 0,
     conflictUnconfirmedOnce: false,
+    workerConfirmsHold: false,
     eventPageIndex: 0,
     idempotency: new Set<string>(),
     sentInvoiceIds: new Set<string>(),
@@ -393,6 +395,14 @@ function wireDynamo(items: Map<string, Record<string, AttributeValue>>, state: (
       items.set(key, marshall(plain, { removeUndefinedValues: true }));
       throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
     }
+    if (state().workerConfirmsHold && values[':awaitingCycle'] === true) {
+      state().workerConfirmsHold = false;
+      plain.version = Number(plain.version ?? 0) + 1;
+      plain.invoiceHeld = true;
+      plain.awaitingCycle = false;
+      items.set(key, marshall(plain, { removeUndefinedValues: true }));
+      throw new ConditionalCheckFailedException({ message: 'conditional', $metadata: {} });
+    }
     if (state().loseConfirmOnce && input.UpdateExpression?.includes('invoiceHeld')) {
       state().loseConfirmOnce = false;
       const next = { ...plain };
@@ -525,6 +535,9 @@ function updateAllowed(
   if (condition.includes('conversionId = :id') && plain.conversionId !== values[':id'])
     return false;
   if (condition.includes('version = :seen') && plain.version !== values[':seen']) return false;
+  if (condition.includes('attribute_not_exists(#invoiceHeld)') && plain.invoiceHeld === true) {
+    return false;
+  }
   if (condition.includes('version = :version') && plain.version !== values[':version'])
     return false;
   if (condition.includes('previewHash = :hash') && plain.previewHash !== values[':hash'])
@@ -6170,8 +6183,27 @@ describe('round 5', () => {
         total: 100,
         lines: {
           data: [
-            { id: 'il_manual', amount: 100, description: 'manual fee', period: { start, end } },
+            {
+              id: 'il_manual',
+              amount: 100,
+              description: 'manual fee',
+              period: { start, end },
+              pricing: { price_details: { price: 'price_fee' } },
+            },
           ],
+          has_more: false,
+        },
+      } as unknown as Stripe.Invoice,
+      {
+        ...draftInvoice('in_plain'),
+        auto_advance: true,
+        customer: CUSTOMER,
+        subscription: 'sub_new',
+        parent: { subscription_details: { subscription: 'sub_new' } },
+        amount_due: 40,
+        total: 40,
+        lines: {
+          data: [{ id: 'il_plain', amount: 40, description: 'usage', period: { start, end } }],
           has_more: false,
         },
       } as unknown as Stripe.Invoice,
@@ -6220,7 +6252,11 @@ describe('round 5', () => {
     expect(
       env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_empty'),
     ).toStrictEqual([]);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_plain'),
+    ).toStrictEqual([]);
     expect(env.invoices.find((invoice) => invoice.id === 'in_empty')?.auto_advance).toBe(true);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_plain')?.auto_advance).toBe(true);
     const cycleUpdate = env.calls.findIndex(
       (call) =>
         call.name === 'invoices.update' &&
@@ -6271,7 +6307,15 @@ describe('round 5', () => {
         amount_due: 100,
         total: 100,
         lines: {
-          data: [{ id: 'il_manual', amount: 100, description: 'manual fee', period }],
+          data: [
+            {
+              id: 'il_manual',
+              amount: 100,
+              description: 'manual fee',
+              period,
+              pricing: { price_details: { price: 'price_fee' } },
+            },
+          ],
           has_more: false,
         },
       } as unknown as Stripe.Invoice,
@@ -6299,6 +6343,11 @@ describe('round 5', () => {
           has_more: false,
         },
       } as unknown as Stripe.Invoice;
+    };
+    const update = env.deps.stripe.invoices.update.bind(env.deps.stripe.invoices);
+    env.deps.stripe.invoices.update = async (id, params) => {
+      if (id !== 'in_claimed') expect(record.invoiceMismatch?.review).toBe('pending');
+      return update(id, params);
     };
     const before = env.calls.length;
     const frozen = await freezeBlockedClaim(
@@ -7040,6 +7089,8 @@ describe('round 5', () => {
       total_taxes: [],
     } as unknown as Stripe.Invoice;
     const digest = invoiceSnapshotDigest(invoice, [line]);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).not.toContain('\n');
     expect(invoiceSnapshotDigest({ ...invoice, id: 'in_other' }, [line])).not.toBe(digest);
     expect(invoiceSnapshotDigest({ ...invoice, amount_due: 1 }, [line])).not.toBe(digest);
     expect(invoiceSnapshotDigest({ ...invoice, total: 1 }, [line])).not.toBe(digest);
@@ -7489,7 +7540,7 @@ describe('round 5', () => {
     expect(env.invoices.find((invoice) => invoice.id === 'in_prev')?.auto_advance).toBe(true);
   });
 
-  it('adopts the empty stub and leaves a comped zero fee line ending at the anchor', async () => {
+  it('refuses a stub whose zero fee line ends at the anchor', async () => {
     const env = world({ handBuilt: {} });
     const anchor = Math.floor(Date.parse('2027-01-01T15:00:00.000Z') / 1000);
     env.invoices.push(
@@ -7533,11 +7584,11 @@ describe('round 5', () => {
     );
     const preview = await previewContractConversion(adoptRequest(), env.deps);
     const applied = await applyContractConversion(applyOf(preview), env.deps);
-    expect(applied).toMatchObject({ ok: true, firstInvoice: { id: 'in_empty' } });
-    expect(
-      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_comp'),
-    ).toStrictEqual([]);
+    expect(applied).toMatchObject({ ok: false, code: 'invoice_already_exists' });
+    expect(env.calls.filter((call) => call.name === 'invoices.create')).toStrictEqual([]);
+    expect(env.calls.filter((call) => call.name === 'invoices.update')).toStrictEqual([]);
     expect(env.invoices.find((invoice) => invoice.id === 'in_comp')?.auto_advance).toBe(true);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_empty')?.auto_advance).toBe(true);
   });
 
   it('refuses an adopted stub whose fee is hidden by a credit', async () => {
@@ -8211,6 +8262,354 @@ describe('round 5', () => {
       },
     });
     expect(status.pendingReviewDigest).toEqual(expect.any(String));
+  });
+
+  it('creates the December stub when the only draft is a November fee with a credit', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(adoptRequest(), env.deps);
+    const november = {
+      start: Math.floor(Date.parse('2026-11-01T15:00:00.000Z') / 1000),
+      end: Math.floor(Date.parse('2026-12-01T15:00:00.000Z') / 1000),
+    };
+    env.invoices.push({
+      ...draftInvoice('in_november'),
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+      parent: { subscription_details: { subscription: 'sub_handbuilt' } },
+      auto_advance: true,
+      amount_due: 49000,
+      total: 49000,
+      lines: {
+        data: [
+          {
+            id: 'il_november',
+            amount: 50000,
+            description: 'November fee',
+            period: november,
+            pricing: { price_details: { price: 'price_base' } },
+            parent: { subscription_item_details: { subscription_item: 'si_base' } },
+          },
+          { id: 'il_credit', amount: -1000, description: 'credit', period: november },
+        ],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, firstInvoice: { id: 'in_stub' } });
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_november'),
+    ).toStrictEqual([]);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_november')?.auto_advance).toBe(true);
+    expect(
+      env.invoices.find((invoice) => invoice.id === 'in_november')?.metadata?.filone_conversion_id,
+    ).toBeUndefined();
+  });
+
+  it('selects the empty stub when a November fee draft sits beside it', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(adoptRequest(), env.deps);
+    const november = {
+      start: Math.floor(Date.parse('2026-11-01T15:00:00.000Z') / 1000),
+      end: Math.floor(Date.parse('2026-12-01T15:00:00.000Z') / 1000),
+    };
+    env.invoices.push(
+      {
+        ...draftInvoice('in_november'),
+        customer: CUSTOMER,
+        subscription: 'sub_handbuilt',
+        parent: { subscription_details: { subscription: 'sub_handbuilt' } },
+        auto_advance: true,
+        amount_due: 49000,
+        total: 49000,
+        lines: {
+          data: [
+            {
+              id: 'il_november',
+              amount: 50000,
+              description: 'November fee',
+              period: november,
+              pricing: { price_details: { price: 'price_base' } },
+            },
+            { id: 'il_credit', amount: -1000, description: 'credit', period: november },
+          ],
+          has_more: false,
+        },
+      } as unknown as Stripe.Invoice,
+      {
+        ...draftInvoice('in_empty'),
+        customer: CUSTOMER,
+        subscription: 'sub_handbuilt',
+        parent: { subscription_details: { subscription: 'sub_handbuilt' } },
+        auto_advance: true,
+        amount_due: 0,
+        total: 0,
+        lines: { data: [], has_more: false },
+      } as unknown as Stripe.Invoice,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true, firstInvoice: { id: 'in_empty' } });
+    expect(env.calls.filter((call) => call.name === 'invoices.create')).toStrictEqual([]);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_november'),
+    ).toStrictEqual([]);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_november')?.auto_advance).toBe(true);
+  });
+
+  it('refuses an adopted stub cycle whose fee is hidden by a credit', async () => {
+    const env = world({ handBuilt: {} });
+    const preview = await previewContractConversion(adoptRequest(), env.deps);
+    const stored = await storedConversion(env, preview.backendConversionId);
+    const period = {
+      start: Math.floor(Date.parse(stored.material.charges.firstInvoice.periodStart) / 1000),
+      end: Math.floor(Date.parse(stored.material.charges.firstInvoice.periodEnd) / 1000),
+    };
+    env.invoices.push({
+      ...draftInvoice('in_cycle'),
+      billing_reason: 'subscription_cycle',
+      customer: CUSTOMER,
+      subscription: 'sub_handbuilt',
+      parent: { subscription_details: { subscription: 'sub_handbuilt' } },
+      auto_advance: true,
+      amount_due: 49000,
+      total: 49000,
+      lines: {
+        data: [
+          {
+            id: 'il_fee',
+            amount: 50000,
+            description: 'fee',
+            period,
+            pricing: { price_details: { price: stored.feePriceId ?? 'price_base' } },
+            parent: {
+              subscription_item_details: {
+                subscription_item: stored.feeSubscriptionItemId ?? 'si_base',
+              },
+            },
+          },
+          { id: 'il_credit', amount: -1000, description: 'credit' },
+        ],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: false, code: 'invoice_already_exists' });
+    expect(env.calls.filter((call) => call.name === 'invoices.create')).toStrictEqual([]);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_cycle'),
+    ).toStrictEqual([]);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_cycle')?.auto_advance).toBe(true);
+  });
+
+  it('freezes the owned cycle when a foreign invoice is in the same listing', async () => {
+    const env = world({ now: new Date('2026-12-01T14:00:00.000Z') });
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    await applyContractConversion(applyOf(preview), env.deps);
+    const start = Math.floor(Date.parse('2026-12-01T15:00:00.000Z') / 1000);
+    const end = Math.floor(Date.parse('2027-01-01T15:00:00.000Z') / 1000);
+    const cycle = cycleDraftForCreate(start, end, 120000);
+    delete (cycle as { subscription?: unknown }).subscription;
+    cycle.parent = {
+      subscription_details: { subscription: { id: 'sub_new' } },
+    } as unknown as Stripe.Invoice['parent'];
+    env.invoices.push(cycle, {
+      ...draftInvoice('in_foreign'),
+      customer: CUSTOMER,
+      auto_advance: true,
+      metadata: { filone_conversion_id: 'cc_other' },
+      parent: {
+        subscription_details: { subscription: { id: 'sub_new' } },
+      },
+      lines: {
+        data: [{ id: 'il_foreign', amount: 10, description: 'other work' }],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const held = await holdContractInvoice(
+      {
+        orgId: ORG,
+        backendConversionId: preview.backendConversionId,
+        invoiceId: 'in_cycle_sub_new',
+      },
+      env.deps,
+    );
+    expect(held).toMatchObject({
+      ok: true,
+      held: false,
+      invoiceId: 'in_cycle_sub_new',
+      alert: 'invoice_already_exists',
+    });
+    const owned = env.invoices.find((invoice) => invoice.id === 'in_cycle_sub_new');
+    expect(owned?.auto_advance).toBe(false);
+    expect(owned?.metadata?.filone_invoice_role).toBeUndefined();
+    expect(env.invoices.find((invoice) => invoice.id === 'in_foreign')?.auto_advance).toBe(true);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_foreign'),
+    ).toStrictEqual([]);
+    const stored = await storedConversion(env, preview.backendConversionId);
+    expect(stored.invoiceMismatch).toMatchObject({
+      review: 'pending',
+      invoiceId: 'in_cycle_sub_new',
+      reason: 'invoice_already_exists',
+    });
+  });
+
+  it('does not freeze a related draft whose fresh read lost the fee line', async () => {
+    const env = world();
+    const preview = await previewContractConversion(request(), env.deps);
+    await applyContractConversion(applyOf(preview), env.deps);
+    const record = await storedConversion(env, preview.backendConversionId);
+    const subscriptionId = record.stripeSubscriptionId ?? '';
+    const period = {
+      start: Math.floor(Date.parse(record.material.charges.firstInvoice.periodStart) / 1000),
+      end: Math.floor(Date.parse(record.material.charges.firstInvoice.periodEnd) / 1000),
+    };
+    const claimed = {
+      ...draftInvoice('in_claimed'),
+      customer: CUSTOMER,
+      subscription: subscriptionId,
+      parent: { subscription_details: { subscription: subscriptionId } },
+      auto_advance: true,
+      lines: {
+        data: [
+          {
+            id: 'il_claimed',
+            amount: 100,
+            description: 'fee',
+            period,
+            pricing: { price_details: { price: 'price_fee' } },
+          },
+        ],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice;
+    env.invoices.push(claimed, {
+      ...draftInvoice('in_fading'),
+      customer: CUSTOMER,
+      subscription: subscriptionId,
+      parent: { subscription_details: { subscription: subscriptionId } },
+      auto_advance: true,
+      amount_due: 100,
+      total: 100,
+      lines: {
+        data: [
+          {
+            id: 'il_fading',
+            amount: 100,
+            description: 'fee',
+            period,
+            pricing: { price_details: { price: 'price_fee' } },
+          },
+        ],
+        has_more: false,
+      },
+    } as unknown as Stripe.Invoice);
+    const retrieve = env.deps.stripe.invoices.retrieve.bind(env.deps.stripe.invoices);
+    const seen = new Set<string>();
+    env.deps.stripe.invoices.retrieve = async (id, params) => {
+      const invoice = await retrieve(id, params);
+      if (id !== 'in_fading') return invoice;
+      if (seen.has(id)) {
+        return {
+          ...invoice,
+          lines: {
+            data: [{ id: 'il_fading', amount: 100, description: 'usage', period }],
+            has_more: false,
+          },
+        } as Stripe.Invoice;
+      }
+      seen.add(id);
+      return invoice;
+    };
+    const frozen = await freezeBlockedClaim(
+      record,
+      claimed,
+      new ContractConversionRefused(
+        'invoice_already_exists',
+        'A manual invoice already covers the approved first period.',
+      ),
+      env.deps,
+    );
+    expect(frozen).toBe(true);
+    expect(
+      env.calls.filter((call) => call.name === 'invoices.update' && call.args[0] === 'in_fading'),
+    ).toStrictEqual([]);
+    expect(env.invoices.find((invoice) => invoice.id === 'in_fading')?.auto_advance).toBe(true);
+  });
+
+  it('does not put a confirmed hold back to waiting when apply saves again', async () => {
+    const env = world({ now: new Date('2026-12-01T14:00:00.000Z') });
+    env.workerConfirmsHold = true;
+    const preview = await previewContractConversion(
+      request({
+        terms: {
+          ...request().terms,
+          contractStartDate: '2026-12-01',
+          contractEndDate: '2027-12-01',
+        },
+      }),
+      env.deps,
+    );
+    const applied = await applyContractConversion(applyOf(preview), env.deps);
+    expect(applied).toMatchObject({ ok: true });
+    const stored = await storedConversion(env, preview.backendConversionId);
+    expect(stored.invoiceHeld).toBe(true);
+    expect(stored.awaitingCycle).toBe(false);
+    const waitingWrites = ddb
+      .commandCalls(UpdateItemCommand)
+      .map((call) => call.args[0].input)
+      .filter((input) => input.ExpressionAttributeValues?.[':awaitingCycle']?.BOOL === true);
+    expect(waitingWrites).toHaveLength(1);
+    expect(waitingWrites[0]?.ConditionExpression).toContain('attribute_not_exists(#invoiceHeld)');
+  });
+
+  it('refreshes a pending review stored before the digest was a hash', async () => {
+    const reviewed = await heldMismatch();
+    const storedBefore = await storedConversion(reviewed.env, reviewed.preview.backendConversionId);
+    const mismatch = storedBefore.invoiceMismatch;
+    if (!mismatch) throw new Error('missing review');
+    await reviewed.env.deps.dynamo.send(
+      new UpdateItemCommand({
+        TableName: reviewed.env.deps.billingTableName,
+        Key: marshall({
+          pk: `ORG#${ORG}`,
+          sk: `CONTRACT_CONVERSION#${reviewed.preview.backendConversionId}`,
+        }),
+        UpdateExpression: 'SET invoiceMismatch = :mismatch',
+        ExpressionAttributeValues: marshall({
+          ':mismatch': { ...mismatch, snapshotDigest: 'in_stub|usd\nil_fee|1' },
+        }),
+      }),
+    );
+    await expect(
+      releaseFirstInvoice(
+        await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
+          review: 'reject',
+          invoiceId: 'in_stub',
+          reviewedAmountCents: '1',
+        }),
+        reviewed.env.deps,
+      ),
+    ).rejects.toMatchObject({ code: 'review_refreshed' });
+    const stored = await storedConversion(reviewed.env, reviewed.preview.backendConversionId);
+    expect(stored.invoiceMismatch?.snapshotDigest).toMatch(/^[0-9a-f]{64}$/);
+    const released = await releaseFirstInvoice(
+      await reviewedRelease(reviewed.env, reviewed.preview.backendConversionId, {
+        review: 'release',
+        invoiceId: 'in_stub',
+        reviewedAmountCents: '1',
+      }),
+      reviewed.env.deps,
+    );
+    expect(released).toMatchObject({ ok: true, action: 'release', invoiceId: 'in_stub' });
   });
 
   async function adoptedStub() {

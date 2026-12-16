@@ -7,6 +7,7 @@ import type Stripe from 'stripe';
 
 import { planCycleHold, type CyclePlan } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
 import { hasPriorFee, selectDrafts } from './contract-conversion-invoice-preflight.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
@@ -137,18 +138,10 @@ async function freezeOwnedDraft(
 function ownedByConversion(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
   const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
   if (customer !== record.material.snapshot.storedStripeCustomerId) return false;
-  const subscription = subscriptionOnInvoice(invoice);
+  const subscription = invoiceSubscriptionId(invoice);
   if (record.stripeSubscriptionId && subscription !== record.stripeSubscriptionId) return false;
   const owner = invoice.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
   return owner === undefined || owner === record.conversionId;
-}
-
-function subscriptionOnInvoice(invoice: Stripe.Invoice): string | undefined {
-  const parent = invoice.parent?.subscription_details?.subscription;
-  if (typeof parent === 'string') return parent;
-  const legacy = (invoice as { subscription?: string | { id?: string } | null }).subscription;
-  if (typeof legacy === 'string') return legacy;
-  return legacy?.id;
 }
 
 async function rememberBlockedReview(
@@ -183,6 +176,11 @@ async function stoppedPlan(
   },
 ): Promise<{ kind: 'stop'; result: HoldResult } | undefined> {
   const { record, invoice, deps, hooks } = context;
+  if (plan.action === 'owned_foreign') {
+    await freezeOwnedDraft(plan.invoice, record, deps);
+    await rememberBlockedReview(record, plan.invoice, 'invoice_already_exists', deps);
+    return { kind: 'stop', result: hooks.heldAlert(invoice.id, 'invoice_already_exists') };
+  }
   if (plan.action === 'foreign') {
     refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
   }

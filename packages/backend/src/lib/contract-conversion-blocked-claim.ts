@@ -8,7 +8,8 @@ import type Stripe from 'stripe';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { assertRecoverableHold } from './contract-conversion-hold-recover.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { selectDrafts } from './contract-conversion-invoice-preflight.ts';
+import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import { isRelatedDraft, selectDrafts } from './contract-conversion-invoice-preflight.ts';
 import { noteBlockedReview } from './contract-conversion-protective-hold.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { ContractConversionRefused } from './contract-conversion-terms.ts';
@@ -42,8 +43,8 @@ export async function freezeBlockedClaim(
   const fresh = await deps.stripe.invoices.retrieve(invoice.id);
   if (!draftOwnedHere(fresh, record)) return false;
   await deps.stripe.invoices.update(fresh.id, { auto_advance: false });
-  await freezeRelatedCandidates(record, fresh.id, deps);
   await noteBlockedReview(record, fresh, error.code, deps);
+  await freezeRelatedCandidates(record, fresh.id, deps);
   return true;
 }
 
@@ -62,6 +63,8 @@ async function freezeRelatedCandidates(
     if (id === claimedId) continue;
     const related = await deps.stripe.invoices.retrieve(id);
     if (!draftOwnedHere(related, record)) continue;
+    const lines = await loadInvoiceLines(related, deps);
+    if (!isRelatedDraft(related, lines, record)) continue;
     await deps.stripe.invoices.update(related.id, { auto_advance: false });
   }
 }

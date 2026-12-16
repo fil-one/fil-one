@@ -5,7 +5,8 @@
 // draft, with the approved fee price or item, covering the approved period.
 // A $0 draft whose lines end at or before the anchor is left as it is.
 // An unrelated draft does not block the one cycle draft. The hold runs, then
-// the worker alerts. A foreign draft is still refused before a tag is written.
+// the worker alerts. A foreign invoice does not stop the worker from freezing
+// the owned cycle. Apply still refuses that listing before a tag is written.
 
 import type Stripe from 'stripe';
 
@@ -23,6 +24,7 @@ import {
   loadInvoiceLines,
   pendingMismatchState,
 } from './contract-conversion-invoice-match.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import {
   conversionStore,
@@ -35,6 +37,7 @@ export type CyclePlan =
   | { action: 'wait' }
   | { action: 'hold'; invoice: Stripe.Invoice; otherInvoiceId?: string }
   | { action: 'foreign' }
+  | { action: 'owned_foreign'; invoice: Stripe.Invoice }
   | { action: 'many'; invoices: Stripe.Invoice[] }
   | { action: 'finalized'; invoiceId: string }
   | { action: 'other'; invoiceId: string };
@@ -63,7 +66,7 @@ export async function planCycleHold(
   // One listing is the decision. Exclusions from an earlier read are not applied.
   const notes = [];
   for (const invoice of await listedInvoices(subscriptionId, deps, focus)) {
-    if (invoiceSubscription(invoice) !== subscriptionId) continue;
+    if (invoiceSubscriptionId(invoice) !== subscriptionId) continue;
     const lines = await loadInvoiceLines(invoice, deps);
     notes.push({ invoice, kind: classifyCycle(invoice, lines, record) });
   }
@@ -142,7 +145,9 @@ async function holdPlannedCycle(
   await recordCycleMismatch(record, read, readLines, deps);
 }
 
-function refusePlannedCycle(action: 'foreign' | 'many' | 'finalized' | 'other'): never {
+function refusePlannedCycle(
+  action: 'foreign' | 'owned_foreign' | 'many' | 'finalized' | 'other',
+): never {
   if (action === 'many') {
     refuseConversion(
       'invoice_already_exists',
@@ -162,25 +167,27 @@ function refusePlannedCycle(action: 'foreign' | 'many' | 'finalized' | 'other'):
 }
 
 function decideCyclePlan(notes: { invoice: Stripe.Invoice; kind: CycleKind }[]): CyclePlan {
-  if (notes.some((note) => note.kind === 'foreign')) return { action: 'foreign' };
   const candidates = notes.filter((note) => note.kind === 'candidate');
   const finalized = notes.filter((note) => note.kind === 'finalized');
   const other = notes.find((note) => note.kind === 'other');
+  const foreign = notes.some((note) => note.kind === 'foreign');
   if (candidates.length + finalized.length > 1) {
     return {
       action: 'many',
       invoices: [...candidates, ...finalized].map((note) => note.invoice),
     };
   }
+  const owned = candidates[0];
+  if (foreign && owned) return { action: 'owned_foreign', invoice: owned.invoice };
+  if (foreign) return { action: 'foreign' };
   const billed = finalized[0];
   if (billed && candidates.length === 0) {
     return { action: 'finalized', invoiceId: billed.invoice.id };
   }
-  const chosen = candidates[0];
-  if (chosen) {
+  if (owned) {
     return {
       action: 'hold',
-      invoice: chosen.invoice,
+      invoice: owned.invoice,
       ...(other ? { otherInvoiceId: other.invoice.id } : {}),
     };
   }
@@ -285,12 +292,4 @@ function storedCycle(
     })),
     waitingForRelease: false,
   };
-}
-
-function invoiceSubscription(invoice: Stripe.Invoice): string | undefined {
-  const parent = invoice.parent?.subscription_details?.subscription;
-  if (typeof parent === 'string') return parent;
-  const legacy = (invoice as { subscription?: string | { id?: string } | null }).subscription;
-  if (typeof legacy === 'string') return legacy;
-  return legacy?.id;
 }

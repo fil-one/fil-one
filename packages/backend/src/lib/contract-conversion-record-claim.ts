@@ -8,6 +8,28 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
 
+// invoiceHeld and awaitingCycle move together. A confirmed hold is not put
+// back to waiting, and waiting is written only while the hold is not already stored.
+export function awaitingCycleWrite(input: {
+  awaitingCycle: boolean | undefined;
+  invoiceHeld: boolean | undefined;
+  names: Record<string, string>;
+  values: Record<string, unknown>;
+  sets: string[];
+}): string {
+  if (input.awaitingCycle !== true && input.awaitingCycle !== false && input.invoiceHeld !== true) {
+    return '';
+  }
+  const waiting = input.awaitingCycle === true && input.invoiceHeld !== true;
+  input.names['#awaitingCycle'] = 'awaitingCycle';
+  input.values[':awaitingCycle'] = waiting;
+  input.sets.push('#awaitingCycle = :awaitingCycle');
+  if (!waiting) return '';
+  input.names['#invoiceHeld'] = 'invoiceHeld';
+  input.values[':notHeld'] = false;
+  return ' AND (attribute_not_exists(#invoiceHeld) OR #invoiceHeld = :notHeld)';
+}
+
 export async function claimRecord(
   client: DynamoDBClient,
   tableName: string,

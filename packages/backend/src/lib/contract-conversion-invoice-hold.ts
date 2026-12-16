@@ -212,7 +212,6 @@ const KNOWN_REFUSAL = /^hold_invoice failed: ([a-z][a-z0-9_]*)$/;
 
 function failedHoldReason(error: unknown): string {
   if (!(error instanceof Error)) return 'hold_invoke_failed';
-  if (error.message === 'first_invoice_not_held') return 'first_invoice_not_held';
   const match = KNOWN_REFUSAL.exec(error.message);
   if (!match) return 'hold_invoke_failed';
   const code = match[1] ?? 'hold_invoke_failed';

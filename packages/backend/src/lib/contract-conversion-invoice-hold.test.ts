@@ -157,6 +157,22 @@ describe('holdCreatedInvoice', () => {
     return reasons;
   }
 
+  it('alerts hold_invoke_failed when the error text is first_invoice_not_held', async () => {
+    mockLambdaSend.mockRejectedValue(new Error('first_invoice_not_held'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await expect(
+      holdCreatedInvoice(invoice('sub_new'), {
+        functionName: 'ContractConversion',
+        retrieveSubscription,
+      }),
+    ).rejects.toThrow('first_invoice_not_held');
+    const reasons = warn.mock.calls
+      .filter((call) => call[0] === '[contract-billing] alert')
+      .map((call) => (call[1] as { reason?: string }).reason);
+    expect(reasons).toStrictEqual(['hold_invoke_failed']);
+    warn.mockRestore();
+  });
+
   it('throws when the invoke reports FunctionError Unhandled', async () => {
     const reasons = await failedHold({
       FunctionError: 'Unhandled',

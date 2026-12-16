@@ -6,6 +6,7 @@
 // total, and the fee line's service period still have to match. An unidentified
 // fee line is refused. Stripe's own wording is not compared.
 
+import { createHash } from 'node:crypto';
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
@@ -167,6 +168,13 @@ export function stripeReadAt(deps: { now: Date; clock?: () => Date }): string {
 }
 
 export function invoiceSnapshotDigest(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+): string {
+  return createHash('sha256').update(canonicalInvoiceSnapshot(invoice, lines)).digest('hex');
+}
+
+function canonicalInvoiceSnapshot(
   invoice: Stripe.Invoice,
   lines: Stripe.InvoiceLineItem[],
 ): string {
