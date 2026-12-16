@@ -1088,6 +1088,11 @@ export default $config({
       : { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' };
     const contractConversionApplyEnabled = contractConversionStage.apply;
     const contractCardConversionEnabled = contractConversionStage.card;
+    // The public card route must not link the conversion key. This is only
+    // whether that secret is set, never the secret itself.
+    const contractConversionConfigured = contractConversionStripeKey.value.apply((value) =>
+      value.trim() !== '' && value.trim() !== 'unset' ? 'true' : 'false',
+    );
 
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
@@ -1670,6 +1675,7 @@ export default $config({
         extraEnv: {
           WEBSITE_URL: siteUrl,
           CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+          CONTRACT_CONVERSION_CONFIGURED: contractConversionConfigured,
         },
       },
       'contract-card-setup-submit': {
@@ -1677,6 +1683,7 @@ export default $config({
         extraEnv: {
           WEBSITE_URL: siteUrl,
           CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+          CONTRACT_CONVERSION_CONFIGURED: contractConversionConfigured,
         },
       },
       'create-portal-session': {

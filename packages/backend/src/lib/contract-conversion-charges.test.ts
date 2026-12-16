@@ -18,7 +18,7 @@ function terms(overrides: Partial<CanonicalContractTerms> = {}): CanonicalContra
     currency: 'usd',
     billingCadence: 'monthly',
     contractStartDate: '2026-12-15',
-    contractEndDate: '2027-12-15',
+    contractEndDate: '2028-01-01',
     autoRenew: true,
     proration: 'create_prorations',
     overageEnabled: true,
@@ -250,7 +250,12 @@ describe('parseConversionRequest', () => {
   it('bills one period at a time across the term and stops a non-renewing contract at the term end', () => {
     const anchor = contractAnchor(NOW);
     const yearly = contractCharges(
-      terms({ billingCadence: 'annual', autoRenew: false, stopDate: null }),
+      terms({
+        billingCadence: 'annual',
+        autoRenew: false,
+        stopDate: null,
+        contractEndDate: '2030-01-01',
+      }),
       { ...extras, termYears: 3 },
       anchor,
       NOW,
@@ -264,7 +269,12 @@ describe('parseConversionRequest', () => {
       { at: '2029-01-01T15:00:00.000Z', amountCents: '120000' },
     ]);
     expect(yearly.periodFeeCents).toBe('120000');
-    const monthly = contractCharges(terms(), { ...extras, termYears: 2 }, anchor, NOW);
+    const monthly = contractCharges(
+      terms({ contractEndDate: '2029-01-01' }),
+      { ...extras, termYears: 2 },
+      anchor,
+      NOW,
+    );
     expect(monthly.termEndAt).toBe('2029-01-01T15:00:00.000Z');
     expect(monthly.cancelAt).toBeNull();
     expect(monthly.termInvoices).toHaveLength(24);
@@ -278,7 +288,12 @@ describe('parseConversionRequest', () => {
     });
     const one = hashContractPreview(contractCharges(terms(), extras, anchor, NOW));
     const two = hashContractPreview(
-      contractCharges(terms(), { ...extras, termYears: 2 }, anchor, NOW),
+      contractCharges(
+        terms({ contractEndDate: '2029-01-01' }),
+        { ...extras, termYears: 2 },
+        anchor,
+        NOW,
+      ),
     );
     expect(one).not.toBe(two);
   });
@@ -302,5 +317,51 @@ describe('parseConversionRequest', () => {
     );
     const charges = contractCharges(parsed.terms, parsed.extras, contractAnchor(NOW), NOW);
     expect(charges.cancelAt).toBe('2027-06-01T15:00:00.000Z');
+    expect(charges.termEndAt).toBe('2028-01-01T15:00:00.000Z');
+    expect(charges.termInvoices.every((invoice) => invoice.at < '2027-06-01T15:00:00.000Z')).toBe(
+      true,
+    );
+    expect(charges.termInvoices).toHaveLength(5);
+  });
+
+  it('steps a term across Feb 29 2028 by the first of each month', () => {
+    const anchor = contractAnchor(new Date('2028-01-15T18:00:00.000Z'));
+    const charges = contractCharges(
+      terms({
+        contractStartDate: '2028-01-15',
+        contractEndDate: '2029-02-01',
+      }),
+      extras,
+      anchor,
+      new Date('2028-01-15T18:00:00.000Z'),
+    );
+    expect(charges.termInvoices.map((invoice) => invoice.at)).toContain('2028-02-01T15:00:00.000Z');
+    expect(charges.termInvoices.map((invoice) => invoice.at)).toContain('2028-03-01T15:00:00.000Z');
+    expect(charges.termEndAt).toBe('2029-02-01T15:00:00.000Z');
+  });
+
+  it('shortens a two-year term when the stop is mid-term and refuses a stop before the anchor', () => {
+    const anchor = contractAnchor(NOW);
+    const stopped = contractCharges(
+      terms({ autoRenew: false, stopDate: '2027-06-01', contractEndDate: '2029-01-01' }),
+      { ...extras, termYears: 2 },
+      anchor,
+      NOW,
+    );
+    expect(stopped.termEndAt).toBe('2029-01-01T15:00:00.000Z');
+    expect(stopped.cancelAt).toBe('2027-06-01T15:00:00.000Z');
+    expect(stopped.termInvoices).toHaveLength(5);
+    expect(stopped.termInvoices.at(-1)).toStrictEqual({
+      at: '2027-05-01T15:00:00.000Z',
+      amountCents: '120000',
+    });
+    expect(() =>
+      contractCharges(
+        terms({ autoRenew: false, stopDate: '2026-12-01', contractEndDate: '2028-01-01' }),
+        extras,
+        anchor,
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'invalid_input' }));
   });
 });

@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import { auditPut, writeAudit } from './contract-conversion-record-audit.ts';
+import { auditPut, storedAuditMatches, writeAudit } from './contract-conversion-record-audit.ts';
 import type {
   ConversionAudit,
   ConversionRecord,
@@ -139,6 +139,11 @@ async function repairTerminal(
 ): Promise<boolean> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return false;
+  if (current.version !== input.version) {
+    if (!(await operationProven(client, tableName, current, input))) return false;
+    await clearLease(client, tableName, input.orgId, input.conversionId);
+    return true;
+  }
   if (current.state === input.state) {
     await clearLease(client, tableName, input.orgId, input.conversionId);
     await writeRepairAudit(client, tableName, input.audit);
@@ -165,6 +170,23 @@ async function repairTerminal(
     await writeRepairAudit(client, tableName, input.audit);
     return true;
   }
+}
+
+async function operationProven(
+  client: DynamoDBClient,
+  tableName: string,
+  current: ConversionRecord,
+  input: {
+    state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
+    actorId: string;
+    audit?: ConversionAudit;
+  },
+): Promise<boolean> {
+  if (current.state !== input.state || !input.audit) return false;
+  const actor = input.state === 'closed' ? current.closedBy : current.resolvedBy;
+  if (actor !== input.actorId || current.attempt !== input.audit.attempt) return false;
+  if (input.audit.actorId !== input.actorId || input.audit.outcome !== input.state) return false;
+  return storedAuditMatches(client, tableName, input.audit);
 }
 
 async function writeRepairAudit(

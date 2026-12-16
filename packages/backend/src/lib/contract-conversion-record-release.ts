@@ -135,12 +135,15 @@ export async function claimStoredFirstInvoice(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
-        ConditionExpression: 'version = :seen AND attribute_not_exists(firstInvoice)',
-        UpdateExpression: 'SET firstInvoice = :invoice, version = :next',
+        ConditionExpression:
+          'version = :seen AND attribute_not_exists(firstInvoice) AND ' +
+          '(attribute_not_exists(draftInvoiceId) OR draftInvoiceId = :draft)',
+        UpdateExpression: 'SET firstInvoice = :invoice, draftInvoiceId = :draft, version = :next',
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':next': input.version + 1,
           ':invoice': input.invoice,
+          ':draft': input.invoiceId,
         }),
       }),
     );
@@ -148,8 +151,13 @@ export async function claimStoredFirstInvoice(
   } catch (error) {
     if (!isConditional(error)) throw error;
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
-    if (current?.firstInvoice?.id === input.invoiceId) return 'same';
-    if (current?.firstInvoice) return 'other';
+    if (
+      current?.firstInvoice?.id === input.invoiceId &&
+      (current.draftInvoiceId === undefined || current.draftInvoiceId === input.invoiceId)
+    ) {
+      return 'same';
+    }
+    if (current?.firstInvoice || current?.draftInvoiceId) return 'other';
     throw error;
   }
 }
@@ -157,14 +165,24 @@ export async function claimStoredFirstInvoice(
 export async function beginStoredRelease(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; actorId: string; now: Date },
+  input: {
+    orgId: string;
+    conversionId: string;
+    actorId: string;
+    now: Date;
+    reviewed?: { invoiceId: string; amountCents: string };
+  },
 ): Promise<'claimed' | 'already' | 'unavailable'> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return 'unavailable';
   if (current.releasedAt) return 'already';
   if (!releaseReady(current)) return 'unavailable';
+  if (input.reviewed && !reviewedStillPending(current, input.reviewed)) return 'unavailable';
   const until = new Date(input.now.getTime() + 2 * 60 * 1000).toISOString();
   const operationId = releaseOperation(current);
+  const reviewCondition = input.reviewed
+    ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount'
+    : '';
   try {
     await client.send(
       new UpdateItemCommand({
@@ -172,10 +190,14 @@ export async function beginStoredRelease(
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression:
           'version = :seen AND #state = :succeeded AND attribute_not_exists(releasedAt) AND ' +
-          '(attribute_not_exists(releasingUntil) OR releasingUntil < :now)',
+          '(attribute_not_exists(releasingUntil) OR releasingUntil < :now)' +
+          reviewCondition,
         UpdateExpression:
           'SET releasingBy = :actor, releasingUntil = :until, releaseOperationId = :op, version = :next',
-        ExpressionAttributeNames: { '#state': 'state' },
+        ExpressionAttributeNames: {
+          '#state': 'state',
+          ...(input.reviewed ? { '#review': 'review' } : {}),
+        },
         ExpressionAttributeValues: marshall({
           ':seen': current.version,
           ':succeeded': 'succeeded',
@@ -184,6 +206,13 @@ export async function beginStoredRelease(
           ':until': until,
           ':op': operationId,
           ':next': current.version + 1,
+          ...(input.reviewed
+            ? {
+                ':pendingReview': 'pending',
+                ':reviewedInvoice': input.reviewed.invoiceId,
+                ':reviewedAmount': input.reviewed.amountCents,
+              }
+            : {}),
         }),
       }),
     );
@@ -312,6 +341,18 @@ function releaseOperation(record: ConversionRecord): string {
 
 function releaseReady(record: ConversionRecord): boolean {
   return record.state === 'succeeded' && record.firstInvoice?.waitingForRelease === true;
+}
+
+function reviewedStillPending(
+  record: ConversionRecord,
+  reviewed: { invoiceId: string; amountCents: string },
+): boolean {
+  const mismatch = record.invoiceMismatch;
+  return (
+    mismatch?.review === 'pending' &&
+    mismatch.invoiceId === reviewed.invoiceId &&
+    mismatch.amountCents === reviewed.amountCents
+  );
 }
 
 function recordKey(orgId: string, conversionId: string) {

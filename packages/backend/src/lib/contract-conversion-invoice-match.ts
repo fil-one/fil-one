@@ -1,7 +1,7 @@
 // The live invoice has to be the approved first invoice.
 //
-// A fee line is identified by the stored price or subscription item, read from
-// pricing.price_details or the parent subscription item. A zero line is the
+// A fee line is identified by the stored invoice item, price, or subscription
+// item. A zero line is the
 // metered item only when it carries that price or item. Currency, amount_due,
 // total, and the fee line's service period still have to match. An unidentified
 // fee line is refused. Stripe's own wording is not compared.
@@ -39,20 +39,34 @@ export async function loadInvoiceLines(
 ): Promise<Stripe.InvoiceLineItem[]> {
   const lines = [...(invoice.lines?.data ?? [])];
   if (!invoice.lines?.has_more) return lines;
-  let startingAfter = lineId(lines.at(-1));
+  const seen = new Set<string>();
+  let startingAfter = requiredLineCursor(lines.at(-1));
+  seen.add(startingAfter);
   let more = true;
   while (more) {
     const page = await deps.stripe.invoices.listLineItems(invoice.id, {
       limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
+      starting_after: startingAfter,
     });
+    if (page.data.length === 0) refuseLines();
     lines.push(...page.data);
     more = page.has_more;
-    const next = lineId(page.data.at(-1));
-    if (!next || next === startingAfter) break;
+    const next = requiredLineCursor(page.data.at(-1));
+    if (seen.has(next)) refuseLines();
+    seen.add(next);
     startingAfter = next;
   }
   return lines;
+}
+
+function refuseLines(): never {
+  refuseConversion('invoice_mismatch', 'The invoice lines could not be read.');
+}
+
+function requiredLineCursor(line: Stripe.InvoiceLineItem | undefined): string {
+  const id = lineId(line);
+  if (!id) refuseLines();
+  return id;
 }
 
 export function liveInvoiceLines(
@@ -92,7 +106,7 @@ function headerMismatch(
 }
 
 function totalDiffers(total: number | null | undefined, amountCents: string): boolean {
-  return typeof total === 'number' && String(total) !== amountCents;
+  return typeof total !== 'number' || String(total) !== amountCents;
 }
 
 function feeMismatch(
@@ -120,6 +134,8 @@ function extraLineMismatch(
 }
 
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
+  const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
+  if (record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId) return true;
   const priceId = linePriceId(line);
   const itemId = lineItemId(line);
   if (record.feePriceId && priceId === record.feePriceId) return true;

@@ -36,6 +36,22 @@ function auditItemKey(item: ConversionAudit): { pk: string; sk: string } {
   return { pk: `ORG#${item.orgId}`, sk: auditKey(item) };
 }
 
+export async function storedAuditMatches(
+  client: DynamoDBClient,
+  tableName: string,
+  item: ConversionAudit,
+): Promise<boolean> {
+  const existing = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall(auditItemKey(item)),
+      ConsistentRead: true,
+    }),
+  );
+  if (!existing.Item) return false;
+  return sameAudit(unmarshall(existing.Item), item);
+}
+
 export async function writeAudit(
   client: DynamoDBClient,
   tableName: string,

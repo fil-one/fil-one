@@ -19,9 +19,13 @@ export const APPROVED_STOP_METADATA_KEY = 'filone_approved_stop';
 export function isApprovedContractStop(subscription: {
   metadata?: { [key: string]: string } | null;
   cancel_at?: number | null;
+  ended_at?: number | null;
+  status?: string;
 }): boolean {
   const marker = subscription.metadata?.[APPROVED_STOP_METADATA_KEY];
-  return typeof subscription.cancel_at === 'number' && marker === String(subscription.cancel_at);
+  const ended = subscription.status === 'canceled' || typeof subscription.ended_at === 'number';
+  const instant = ended ? subscription.ended_at : subscription.cancel_at;
+  return typeof instant === 'number' && marker === String(instant);
 }
 
 /**

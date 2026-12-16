@@ -56,13 +56,12 @@ function cardSetupEnabled(): boolean {
 }
 
 function cardSetupReady(secret: string | undefined): boolean {
-  return cardSetupEnabled() && Boolean(secret) && Boolean(conversionSecret());
+  return cardSetupEnabled() && Boolean(secret) && conversionConfigured();
 }
 
-function conversionSecret(): string | undefined {
-  const value = Resource.ContractConversionStripeKey.value?.trim();
-  if (!value || value === 'unset') return undefined;
-  return value;
+/** A non-secret flag. The conversion key is not linked on this route. */
+function conversionConfigured(): boolean {
+  return process.env.CONTRACT_CONVERSION_CONFIGURED === 'true';
 }
 
 function cardSetupSecret(): string | undefined {

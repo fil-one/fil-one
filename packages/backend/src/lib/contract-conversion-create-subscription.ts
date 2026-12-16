@@ -36,6 +36,7 @@ export async function createSubscription(
   if (ours) {
     record.stripeSubscriptionId = ours.id;
     rememberItemIds(record, ours, prices);
+    await assertCreatedSubscription(record, deps);
     await assertStripeDidNotInvoice(ours.id, deps);
     return;
   }
@@ -46,7 +47,54 @@ export async function createSubscription(
   );
   record.stripeSubscriptionId = created.id;
   rememberItemIds(record, created, prices);
+  await assertCreatedSubscription(record, deps);
   await assertStripeDidNotInvoice(created.id, deps);
+}
+
+/** The subscription Stripe stored has to be the one the approval described. */
+export async function assertCreatedSubscription(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const subscriptionId = record.stripeSubscriptionId;
+  if (!subscriptionId) {
+    refuseConversion('subscription_missing', 'The conversion has no contract subscription yet.');
+  }
+  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  const problem = createdShapeProblem(subscription, record);
+  if (problem) {
+    refuseConversion(
+      'subscription_changed',
+      `The new subscription does not match the approval (${problem}).`,
+    );
+  }
+}
+
+function createdShapeProblem(
+  subscription: Stripe.Subscription,
+  record: ConversionRecord,
+): string | undefined {
+  const terms = record.material.terms;
+  const interval = terms.billingCadence === 'annual' ? 'year' : 'month';
+  const fee = (subscription.items?.data ?? []).find(
+    (item) => item.price?.recurring?.usage_type === 'licensed',
+  );
+  if (!fee || fee.price?.recurring?.interval !== interval) return 'interval';
+  if ((fee.price?.recurring?.interval_count ?? 1) !== 1) return 'interval_count';
+  if ((fee.quantity ?? 1) !== 1) return 'quantity';
+  const anchor = unix(
+    subscriptionBillingAnchor(
+      record.material.anchorAt,
+      terms.billingCadence,
+      record.material.charges.nextAutomatic?.at ?? null,
+    ),
+  );
+  if (subscription.billing_cycle_anchor !== anchor) return 'anchor';
+  const expectedCancel = record.material.charges.cancelAt
+    ? unix(record.material.charges.cancelAt)
+    : null;
+  if ((subscription.cancel_at ?? null) !== expectedCancel) return 'cancel_at';
+  return undefined;
 }
 
 function rememberItemIds(

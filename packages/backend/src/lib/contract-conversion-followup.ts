@@ -8,6 +8,12 @@
 
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import { holdContractInvoice } from './contract-conversion-hold-invoice.ts';
+import {
+  isClearFailure,
+  repairRejected,
+  repairReleaseAudit,
+  writeRejectedAudit,
+} from './contract-conversion-release-repair.ts';
 import { invoiceMatchesApproved, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import { collectInvoiceForRelease, type ReviewedInvoice } from './contract-conversion-release.ts';
 import {
@@ -44,17 +50,22 @@ export async function releaseFirstInvoice(
   const rejected = await decideMismatchReview(record, input, deps);
   if (rejected) return rejected;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
+  const reviewed = reviewedBinding(input);
   const begun = await store.beginRelease({
     orgId: record.orgId,
     conversionId: record.conversionId,
     actorId: input.actor.id,
     now: deps.now,
+    ...(reviewed ? { reviewed } : {}),
   });
-  if (begun === 'already') return releasedView(record);
+  if (begun === 'already') {
+    await repairReleaseAudit(record, deps);
+    const fresh = await store.get(record.orgId, record.conversionId);
+    return releasedView(fresh ?? record);
+  }
   if (begun !== 'claimed') {
     refuseConversion('release_not_ready', 'Release needs a succeeded apply and a waiting invoice.');
   }
-  const reviewed = reviewedBinding(input);
   return finishClaimedRelease(record, input.actor.id, deps, reviewed);
 }
 
@@ -95,6 +106,9 @@ async function decideMismatchReview(
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
   const mismatch = record.invoiceMismatch;
+  if (mismatch?.review === 'rejected' && input.review === 'reject') {
+    return repairRejected(record, input.actor.id, deps);
+  }
   if (!mismatch || mismatch.review !== 'pending') {
     if (input.review) {
       refuseConversion('review_not_needed', 'This invoice is not waiting for a review.');
@@ -143,14 +157,7 @@ async function rejectMismatch(
       'The invoice review changed before it could be rejected.',
     );
   }
-  await writeAudit(record, deps, {
-    kind: 'release',
-    actorId,
-    at: deps.now.toISOString(),
-    outcome: 'rejected',
-    attempt: record.attempt,
-    operationId: `reject-${mismatch.invoiceId}-${record.version}`,
-  });
+  await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
   return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
 }
 
@@ -186,13 +193,13 @@ async function finishClaimedRelease(
   try {
     return await finishCollectedRelease(claimed, actorId, deps, reviewed);
   } catch (error) {
-    const recorded =
+    const paymentFailure =
       error instanceof ContractConversionRefused &&
       (error.code === 'invoice_unpaid' || error.code === 'invoice_payment_uncertain');
     const fresh = await store.get(claimed.orgId, claimed.conversionId);
-    const declineHeld =
-      fresh?.firstInvoice?.paymentStatus === 'unpaid' && fresh.releasingBy !== undefined;
-    if (!recorded && !declineHeld) {
+    // A payment failure whose claim-clear crashed keeps the same pay. Any other
+    // error, including a non-payment error after a prior decline, releases the claim.
+    if (!paymentFailure && !isClearFailure(error)) {
       await store.clearReleaseClaim({
         orgId: claimed.orgId,
         conversionId: claimed.conversionId,
@@ -214,7 +221,10 @@ async function finishCollectedRelease(
   const collected = await collectInvoiceForRelease(claimed, deps, { reviewed });
   if (!collected.ok) return refuseUncollected(claimed, collected.kind, deps);
   const at = deps.now.toISOString();
-  const invoice = releasedInvoice(claimed, actorId, at, collected.status);
+  const invoice = releasedInvoice(claimed, actorId, at, {
+    status: collected.status,
+    amountCents: reviewed?.amountCents ?? claimed.material.charges.firstInvoice.amountCents,
+  });
   const operationId = claimed.releaseOperationId;
   if (!operationId) {
     refuseConversion('release_not_ready', 'Release has no operation id.');
@@ -232,7 +242,10 @@ async function finishCollectedRelease(
     operationId,
     ...(releasedMismatch ? { invoiceMismatch: releasedMismatch } : {}),
   });
-  if (!finished) return releaseRecordedBySomeoneElse(claimed, deps);
+  if (!finished) {
+    await repairReleaseAudit(claimed, deps);
+    return releaseRecordedBySomeoneElse(claimed, deps);
+  }
   await writeAudit(claimed, deps, {
     kind: 'release',
     actorId,
@@ -249,14 +262,15 @@ function releasedInvoice(
   record: ConversionRecord,
   actorId: string,
   at: string,
-  status: string | null,
+  outcome: { status: string | null; amountCents: string },
 ): StoredInvoice {
   const current = record.firstInvoice;
   if (!current) refuseConversion('invoice_not_held', 'This conversion has no held first invoice.');
   return {
     ...current,
     waitingForRelease: false,
-    ...(status ? { paymentStatus: status } : {}),
+    releasedAmountCents: outcome.amountCents,
+    ...(outcome.status ? { paymentStatus: outcome.status } : {}),
     ...(record.material.terms.collectionMethod === 'send_invoice' ? { sentAt: at } : {}),
     releasedBy: actorId,
     releasedAt: at,
@@ -324,18 +338,22 @@ export async function closeContractConversion(
     actorId: input.actor.id,
     at: closedAt,
     requireNothingWritten: true,
+    audit: {
+      orgId: record.orgId,
+      conversionId: record.conversionId,
+      previewHash: record.previewHash,
+      requesterId: record.requesterId,
+      kind: 'close',
+      actorId: input.actor.id,
+      at: closedAt,
+      outcome: 'closed',
+      attempt: record.attempt,
+      operationId: `close-${closedAt}`,
+    },
   });
   if (!finished) {
     refuseConversion('not_safe_to_close', 'The conversion changed before it could be closed.');
   }
-  await writeAudit(record, deps, {
-    kind: 'close',
-    actorId: input.actor.id,
-    at: closedAt,
-    outcome: 'closed',
-    attempt: record.attempt,
-    operationId: `close-${closedAt}`,
-  });
   return { ok: true, action: 'close', state: 'closed' };
 }
 
@@ -409,12 +427,17 @@ async function recordUncollected(
   record.version += 1;
   record.firstInvoice = invoice;
   if (declined) {
-    await store.clearReleaseClaim({
-      orgId: record.orgId,
-      conversionId: record.conversionId,
-      actorId: record.releasingBy ?? record.approverId ?? record.requesterId,
-      version: record.version,
-    });
+    try {
+      await store.clearReleaseClaim({
+        orgId: record.orgId,
+        conversionId: record.conversionId,
+        actorId: record.releasingBy ?? record.approverId ?? record.requesterId,
+        version: record.version,
+      });
+    } catch (error) {
+      if (error instanceof Error) throw Object.assign(error, { releaseClaimClearFailed: true });
+      throw error;
+    }
   }
   await writeAudit(record, deps, {
     kind: 'release',

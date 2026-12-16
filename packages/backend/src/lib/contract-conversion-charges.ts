@@ -42,6 +42,11 @@ export interface ContractCharges {
    * bills one year on each anniversary, never the whole term up front.
    */
   termInvoices: { at: string; amountCents: string }[];
+  /**
+   * Days before the anchor, inside the signing month, that a comp waives.
+   * Null when this is not a comp. The count is part of the preview hash.
+   */
+  comped: { from: string; through: string; days: number } | null;
   /** Stub when the signing month is prorated. Full period when the fee is not. */
   firstInvoiceKind: 'stub' | 'full_period';
   firstInvoice: {
@@ -108,6 +113,7 @@ export function contractCharges(
     termEndAt: term.termEndAt,
     renewalNoticeAt: term.renewalNoticeAt,
     termInvoices: term.termInvoices,
+    comped: compedInterval(extras.firstPeriod, anchor),
     firstInvoiceKind: stubFeeCents === '0' ? 'full_period' : 'stub',
     ...invoicePlan({
       terms,
@@ -204,7 +210,13 @@ function termPlan(
   termInvoices: { at: string; amountCents: string }[];
 } {
   const termEndAt = addUtcMonths(anchor.anchorAt, termYears * 12);
+  if (terms.contractEndDate !== termEndAt.slice(0, 10)) {
+    refuseConversion('invalid_input', 'contractEndDate must be the billing anchor plus the term.');
+  }
   const stopAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
+  if (stopAt !== null && stopAt < anchor.anchorAt) {
+    refuseConversion('invalid_input', 'stopDate must be on or after the billing anchor.');
+  }
   if (stopAt !== null && stopAt > termEndAt) {
     refuseConversion('invalid_input', 'stopDate must fall on or before the term end.');
   }
@@ -214,16 +226,28 @@ function termPlan(
   }
   const months = terms.billingCadence === 'annual' ? 12 : 1;
   const count = terms.billingCadence === 'annual' ? termYears : termYears * 12;
+  const termInvoices = Array.from({ length: count }, (_, index) => ({
+    at: addUtcMonths(anchor.anchorAt, index * months),
+    amountCents: terms.amountCents,
+  })).filter((invoice) => stopAt === null || invoice.at < stopAt);
   return {
     cancelAt,
     termYears,
     termEndAt,
     renewalNoticeAt: new Date(Date.parse(termEndAt) - 90 * 24 * 60 * 60 * 1000).toISOString(),
-    termInvoices: Array.from({ length: count }, (_, index) => ({
-      at: addUtcMonths(anchor.anchorAt, index * months),
-      amountCents: terms.amountCents,
-    })),
+    termInvoices,
   };
+}
+
+/** The signing-month days before the anchor. A comp waives only that interval. */
+function compedInterval(
+  firstPeriod: ContractConversionExtras['firstPeriod'],
+  anchor: ContractAnchor,
+): { from: string; through: string; days: number } | null {
+  if (firstPeriod !== 'comp' || anchor.stubDays <= 0) return null;
+  const [year, month] = anchor.signingDate.split('-').map(Number);
+  const through = `${anchor.signingDate.slice(0, 8)}${String(daysInMonth(year ?? 0, month ?? 1)).padStart(2, '0')}`;
+  return { from: anchor.signingDate, through, days: anchor.stubDays };
 }
 
 function addUtcMonths(iso: string, months: number): string {

@@ -110,7 +110,7 @@ export function closeOutBlock(
 ): string | undefined {
   if (ended(subscription)) return undefined;
   const stop = approvedStop(subscription);
-  if (subscription.metadata?.billing_mode === 'contract' && !stop) {
+  if (subscription.metadata?.billing_mode === 'contract') {
     return 'contract_subscription_protected';
   }
   if (

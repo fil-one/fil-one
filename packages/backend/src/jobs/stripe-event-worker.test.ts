@@ -1319,6 +1319,7 @@ describe('stripe-event-worker handler', () => {
         mockSubscription({
           status: 'canceled',
           cancel_at: cancelAt,
+          ended_at: cancelAt,
           metadata: {
             userId: MOCK_USER_ID,
             orgId: MOCK_ORG_ID,
@@ -1335,6 +1336,33 @@ describe('stripe-event-worker handler', () => {
       expect(warn).not.toHaveBeenCalledWith(
         '[contract-billing] alert',
         expect.objectContaining({ kind: 'subscription_canceled' }),
+      );
+      warn.mockRestore();
+    });
+
+    it('alerts a deletion whose actual end is not the approved stop', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cancelAt = 1_800_000_000;
+      setupStripeEvent(
+        'customer.subscription.deleted',
+        mockSubscription({
+          status: 'canceled',
+          cancel_at: cancelAt,
+          ended_at: cancelAt + 60,
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            billing_mode: 'contract',
+            filone_approved_stop: String(cancelAt),
+          },
+        }),
+      );
+
+      await deliver();
+
+      expect(warn).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({ kind: 'subscription_canceled', orgId: MOCK_ORG_ID }),
       );
       warn.mockRestore();
     });

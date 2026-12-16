@@ -12,6 +12,7 @@ import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
 import {
   approvedStopMetadata,
+  assertCreatedSubscription,
   createSubscription,
   findConversionSubscription,
 } from './contract-conversion-create-subscription.ts';
@@ -196,6 +197,7 @@ async function verifyNewSubscription(
       'The new subscription is not the one this conversion created.',
     );
   }
+  await assertCreatedSubscription(record, deps);
   if (subscription.metadata?.billing_mode === 'contract') {
     refuseConversion(
       'outcome_uncertain',
@@ -257,6 +259,7 @@ async function listSubscriptionItems(
 }
 
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
+  if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
   await assertApprovedShape(record, deps);
   const subscriptionId = requiredSubscription(record);
   const verified = await verifyOwned(record, subscriptionId, deps);
@@ -277,6 +280,7 @@ async function commitRow(record: ConversionRecord, deps: ContractConversionDeps)
       ? { billingMode: snapshot.billingMode }
       : { billingMode: undefined }),
   };
+  const charges = record.material.charges;
   const written = await commitContractBillingRow(
     expected,
     {
@@ -286,6 +290,12 @@ async function commitRow(record: ConversionRecord, deps: ContractConversionDeps)
       meterEventName: deps.meterEventName,
     },
     deps,
+    {
+      termEndAt: charges.termEndAt,
+      renewalNoticeAt: charges.renewalNoticeAt,
+      termYears: charges.termYears,
+      autoRenew: record.material.terms.autoRenew,
+    },
   );
   if (written.ok) return;
   if (

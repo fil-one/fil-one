@@ -45,6 +45,8 @@ export interface StoredInvoice {
   dueDate: string | null;
   lines: { description: string; amountCents: string }[];
   waitingForRelease: boolean;
+  /** The amount release checked, in cents. Set when the invoice is released. */
+  releasedAmountCents?: string;
   /** Set once a card invoice is paid, or an emailed invoice is sent. */
   paymentStatus?: string;
   sentAt?: string;
@@ -78,6 +80,8 @@ export interface ConversionRecord {
   releasedAt?: string;
   closedBy?: string;
   closedAt?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
   completedSteps: string[];
   lastFailedStep?: string;
   lastErrorCode?: string;
@@ -93,6 +97,8 @@ export interface ConversionRecord {
   /** The licensed price and item the fee line has to match. */
   feePriceId?: string;
   feeSubscriptionItemId?: string;
+  /** The invoice item created for a stub fee. The stub line matches this id. */
+  feeInvoiceItemId?: string;
   /** The metered price and item a zero usage line has to match. */
   meteredPriceId?: string;
   meteredSubscriptionItemId?: string;
@@ -171,6 +177,8 @@ export interface ConversionStore {
     conversionId: string;
     actorId: string;
     now: Date;
+    /** When set, the claim requires this pending mismatch, so reject cannot win too. */
+    reviewed?: { invoiceId: string; amountCents: string };
   }): Promise<'claimed' | 'already' | 'unavailable'>;
   finishRelease(input: {
     orgId: string;

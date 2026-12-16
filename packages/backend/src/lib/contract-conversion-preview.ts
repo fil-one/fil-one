@@ -31,6 +31,7 @@ import { activeMeterId } from './contract-conversion-prices.ts';
 import { adoptShapeMismatch } from './contract-conversion-steps.ts';
 import {
   PREVIEW_TTL_MS,
+  isCompAllowlisted,
   parseConversionRequest,
   refuseConversion,
   type ParsedConversionRequest,
@@ -60,6 +61,7 @@ export interface PreviewSuccess {
   termEndAt: string;
   renewalNoticeAt: string;
   termInvoices: { at: string; amountCents: string }[];
+  comped: PreviewMaterial['charges']['comped'];
   firstPeriod: 'stub' | 'comp';
   firstInvoiceKind: 'stub' | 'full_period';
   firstInvoice: PreviewMaterial['charges']['firstInvoice'];
@@ -125,8 +127,8 @@ function assertApprovedComp(
   deps: ContractConversionDeps,
 ): void {
   if (parsed.extras.firstPeriod !== 'comp') return;
-  if (!deps.compAllowlist.includes(parsed.requester.id)) {
-    refuseConversion('comp_not_allowed', 'The requester is not on the comp allowlist.');
+  if (!isCompAllowlisted(deps.compAllowlist, parsed.orgId, parsed.terms.stripeSubscriptionId)) {
+    refuseConversion('comp_not_allowed', 'The org is not on the comp allowlist.');
   }
   const anchorDay = anchor.anchorAt.slice(0, 10);
   if (parsed.terms.contractStartDate !== anchorDay) {
@@ -366,6 +368,7 @@ export function previewView(
     termEndAt: material.charges.termEndAt,
     renewalNoticeAt: material.charges.renewalNoticeAt,
     termInvoices: material.charges.termInvoices,
+    comped: material.charges.comped,
     firstPeriod: material.extras.firstPeriod,
     firstInvoiceKind: material.charges.firstInvoiceKind,
     firstInvoice: material.charges.firstInvoice,

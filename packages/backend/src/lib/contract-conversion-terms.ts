@@ -194,8 +194,25 @@ function isWholeGbCap(capTb: string): boolean {
   // A digit past the third decimal is a fraction of a gigabyte. Do not drop it.
   if (/[1-9]/.test(frac.slice(3))) return false;
   const micros = BigInt(whole || '0') * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
-  if (micros <= 0n) return false;
-  return (micros * 1000n) % 1_000_000n === 0n;
+  if (micros <= 0n || (micros * 1000n) % 1_000_000n !== 0n) return false;
+  // Gigabytes and the byte count they stand for both have to fit in a safe
+  // integer. A larger cap would not survive as an exact number.
+  const gigabytes = micros / 1000n;
+  const bytes = gigabytes * 1_000_000_000n;
+  return gigabytes <= BigInt(Number.MAX_SAFE_INTEGER) && bytes <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
+/** An allowlist entry is an org id, or orgId:subscriptionId for one subscription. */
+export function isCompAllowlisted(
+  allowlist: readonly string[],
+  orgId: string,
+  subscriptionId: string | null,
+): boolean {
+  return allowlist.some((entry) => {
+    const trimmed = entry.trim();
+    if (trimmed === orgId) return true;
+    return subscriptionId !== null && trimmed === `${orgId}:${subscriptionId}`;
+  });
 }
 
 function parseFirstPeriod(

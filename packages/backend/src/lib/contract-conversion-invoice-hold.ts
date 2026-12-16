@@ -124,6 +124,11 @@ function completeHold(payload: Uint8Array | undefined): boolean {
     body !== null &&
     'ok' in body &&
     body.ok === true &&
+    'action' in body &&
+    body.action === 'hold_invoice' &&
+    'invoiceId' in body &&
+    typeof body.invoiceId === 'string' &&
+    body.invoiceId !== '' &&
     'held' in body &&
     typeof body.held === 'boolean'
   );

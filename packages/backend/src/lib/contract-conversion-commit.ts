@@ -70,9 +70,21 @@ export interface ContractRowWriteInput {
  * condition names the exact status, customer, subscription id, and billing
  * mode from the check the preview showed.
  */
+/**
+ * Written on the billing row so the #1810 daily check can find the term.
+ * This conversion does not send the renewal notice or the decision-26 reminder.
+ */
+export interface ContractRenewalFields {
+  termEndAt: string;
+  renewalNoticeAt: string;
+  termYears: 1 | 2 | 3;
+  autoRenew: boolean;
+}
+
 export function buildContractBillingRowUpdate(
   verified: ContractRowWriteInput,
   now: Date,
+  renewal?: ContractRenewalFields,
 ): ContractBillingRowUpdate {
   const settingStatus = verified.subscriptionStatus !== SubscriptionStatus.Manual;
   const values: Record<string, AttributeValue> = {
@@ -82,6 +94,15 @@ export function buildContractBillingRowUpdate(
     ':stripeCustomerId': { S: verified.storedStripeCustomerId },
   };
   if (settingStatus) values[':to'] = { S: SubscriptionStatus.Manual };
+  const renewalSet = renewal
+    ? ', termEndAt = :termEndAt, renewalNoticeAt = :renewalNoticeAt, termYears = :termYears, autoRenew = :autoRenew'
+    : '';
+  if (renewal) {
+    values[':termEndAt'] = { S: renewal.termEndAt };
+    values[':renewalNoticeAt'] = { S: renewal.renewalNoticeAt };
+    values[':termYears'] = { N: String(renewal.termYears) };
+    values[':autoRenew'] = { BOOL: renewal.autoRenew };
+  }
   const statusSet = settingStatus ? 'subscriptionStatus = :to, ' : '';
   const statusCondition = equalsOrAbsent(
     'subscriptionStatus',
@@ -103,7 +124,7 @@ export function buildContractBillingRowUpdate(
   );
   return {
     UpdateExpression:
-      `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ` +
+      `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now${renewalSet} ` +
       'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
     ConditionExpression:
       'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND ' +
@@ -124,6 +145,7 @@ export async function commitContractBillingRow(
   earlier: VerifiedContractSubscription,
   input: VerifyContractSubscriptionInput,
   deps: ContractSubscriptionDeps & { now: Date },
+  renewal?: ContractRenewalFields,
 ): Promise<ContractCommitResult> {
   if (earlier.orgId !== input.orgId || earlier.subscriptionId !== input.subscriptionId.trim()) {
     return { ok: false, reason: ContractRowWriteRefusal.SubscriptionChanged };
@@ -133,7 +155,7 @@ export async function commitContractBillingRow(
   if (!isSameVerifiedContractSubscription(earlier, again)) {
     return { ok: false, reason: ContractRowWriteRefusal.SubscriptionChanged };
   }
-  const written = await transactContractBillingRow(earlier, deps);
+  const written = await transactContractBillingRow(earlier, deps, renewal);
   if (!written.ok) return written;
   return { ok: true, openInvoices: again.openInvoices };
 }
@@ -141,6 +163,7 @@ export async function commitContractBillingRow(
 async function transactContractBillingRow(
   earlier: VerifiedContractSubscription,
   deps: ContractSubscriptionDeps & { now: Date },
+  renewal?: ContractRenewalFields,
 ): Promise<
   { ok: true } | { ok: false; reason: ContractSubscriptionRefusal | ContractRowWriteRefusal }
 > {
@@ -153,7 +176,7 @@ async function transactContractBillingRow(
             Update: {
               TableName: deps.billingTableName,
               Key: billingKey(earlier.orgId),
-              ...buildContractBillingRowUpdate(earlier, deps.now),
+              ...buildContractBillingRowUpdate(earlier, deps.now, renewal),
             },
           },
         ],

@@ -10,7 +10,7 @@
         "currency": "usd",
         "billingCadence": "monthly",
         "contractStartDate": "2026-12-15",
-        "contractEndDate": "2027-12-15",
+        "contractEndDate": "2028-01-01",
         "autoRenew": true,
         "proration": "create_prorations",
         "overageEnabled": false,
@@ -31,7 +31,7 @@
       "ok": true,
       "action": "preview",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "643709d90d705ece48aaff7d24b91834bead4aa8c4f239b4fc8ea426cb857215",
+      "backendPreviewHash": "54a62895927f66bcdad829ff8d05c57a2b49e03fe5937e88d04745fcda226b27",
       "backendPreviewExpiresAt": "2026-12-16T18:00:00.000Z",
       "heldForCard": false,
       "invoiceEffects": {
@@ -101,6 +101,7 @@
       "openInvoices": [],
       "customerChanges": { "email": null, "automaticTax": null, "taxId": null },
       "cardOnFile": true,
+      "comped": null,
       "firstPeriod": "stub",
       "firstInvoiceKind": "stub"
     }
@@ -110,7 +111,7 @@
       "action": "apply",
       "orgId": "any-org",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "643709d90d705ece48aaff7d24b91834bead4aa8c4f239b4fc8ea426cb857215",
+      "backendPreviewHash": "54a62895927f66bcdad829ff8d05c57a2b49e03fe5937e88d04745fcda226b27",
       "requester": { "id": "requester-1" },
       "approver": { "id": "approver-1" },
       "attempt": 1

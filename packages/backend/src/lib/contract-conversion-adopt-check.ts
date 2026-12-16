@@ -150,7 +150,11 @@ function approvedTargetMismatch(
 
 function hasDiscount(subscription: Stripe.Subscription): boolean {
   const discounts = subscription.discounts;
-  return Array.isArray(discounts) && discounts.length > 0;
+  if (Array.isArray(discounts) && discounts.length > 0) return true;
+  return (subscription.items?.data ?? []).some((item) => {
+    const itemDiscounts = item.discounts;
+    return Array.isArray(itemDiscounts) && itemDiscounts.length > 0;
+  });
 }
 
 function unix(iso: string): number {

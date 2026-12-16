@@ -123,12 +123,13 @@ async function reusePrice(
 
 export function feePriceMatches(price: ReusablePrice, record: ConversionRecord): boolean {
   const terms = record.material.terms;
-  const interval = terms.billingCadence === 'annual' ? 'year' : 'month';
   return (
-    price.currency === terms.currency &&
-    price.unit_amount === Number(terms.amountCents) &&
-    recurringInterval(price, interval) &&
-    price.recurring?.usage_type === 'licensed'
+    priceShapeProblem(price, {
+      currency: terms.currency,
+      unitAmount: Number(terms.amountCents),
+      interval: terms.billingCadence === 'annual' ? 'year' : 'month',
+      usageType: 'licensed',
+    }) === undefined
   );
 }
 
@@ -138,28 +139,41 @@ export function overagePriceMatches(
   meterId: string,
 ): boolean {
   const rate = record.material.charges.overageCentsPerTbMonth;
-  const recurring = price.recurring;
-  if (!recurring || !recurringInterval(price, 'month') || recurring.usage_type !== 'metered') {
-    return false;
+  if (rate === '0') {
+    return (
+      priceShapeProblem(price, {
+        currency: record.material.terms.currency,
+        unitAmount: 0,
+        interval: 'month',
+        usageType: 'metered',
+        meterId,
+      }) === undefined
+    );
   }
-  if (recurring.meter !== meterId) return false;
-  if (price.currency !== record.material.terms.currency) return false;
-  if (rate === '0') return price.unit_amount === 0;
-  return tieredOverageMatches(price, record, rate);
+  return tieredOverageMatches(price, record, rate, meterId);
 }
 
 function tieredOverageMatches(
   price: ReusablePrice,
   record: ConversionRecord,
   rate: string,
+  meterId: string,
 ): boolean {
-  const included = price.tiers?.[0];
-  const over = price.tiers?.[1];
   if (price.billing_scheme !== 'tiered' || price.tiers_mode !== 'graduated') return false;
-  if (included?.up_to !== includedUnits(record.material.extras.capTb)) return false;
-  if (included.unit_amount !== 0 || !flatAmountClear(included)) return false;
-  if (over?.up_to !== null && over?.up_to !== undefined) return false;
-  return over?.unit_amount_decimal === overageUnitAmount(rate) && flatAmountClear(over);
+  const includedUnitsForCap = includedUnits(record.material.extras.capTb);
+  const problem = priceShapeProblem(price, {
+    currency: record.material.terms.currency,
+    unitAmount: null,
+    interval: 'month',
+    usageType: 'metered',
+    meterId,
+    tiers: [
+      { upTo: includedUnitsForCap, unitAmount: 0, unitAmountDecimal: null, flatAmount: 0 },
+      { upTo: null, unitAmount: null, unitAmountDecimal: overageUnitAmount(rate), flatAmount: 0 },
+    ],
+  });
+  if (problem) return false;
+  return flatAmountClear(price.tiers?.[0]) && flatAmountClear(price.tiers?.[1]);
 }
 
 /**
@@ -168,11 +182,11 @@ function tieredOverageMatches(
  * A live-mode price is never a match. A mismatch names the field and leaves
  * the existing price unchanged.
  */
-export function foundPriceProblem(
+/** The shape both the conversion and the ensure script check. Live mode is separate. */
+export function priceShapeProblem(
   price: ReusablePrice,
   spec: ContractPriceSpec,
 ): string | undefined {
-  if (price.livemode !== false) return 'livemode is not false';
   if (price.currency !== spec.currency) return 'currency';
   if ((price.recurring?.interval_count ?? 1) !== 1) return 'interval_count';
   if (price.recurring?.interval !== spec.interval) return 'interval';
@@ -181,6 +195,14 @@ export function foundPriceProblem(
   if (spec.tiers) return tierProblem(price, spec.tiers);
   if (price.unit_amount !== spec.unitAmount) return 'amount';
   return undefined;
+}
+
+export function foundPriceProblem(
+  price: ReusablePrice,
+  spec: ContractPriceSpec,
+): string | undefined {
+  if (price.livemode !== false) return 'livemode is not false';
+  return priceShapeProblem(price, spec);
 }
 
 function tierProblem(
@@ -203,10 +225,6 @@ function tierProblem(
     }
   }
   return undefined;
-}
-
-function recurringInterval(price: ReusablePrice, interval: string): boolean {
-  return price.recurring?.interval === interval && (price.recurring.interval_count ?? 1) === 1;
 }
 
 function flatAmountClear(

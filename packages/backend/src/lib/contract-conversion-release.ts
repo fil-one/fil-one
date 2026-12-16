@@ -71,17 +71,14 @@ async function collectCardInvoice(
   deps: ContractConversionDeps,
   reviewed: ReviewedInvoice | undefined,
 ): Promise<ReleaseCollection> {
-  if (invoice.status === 'paid') return reconcilePaidInvoice(record, invoice, deps);
+  if (invoice.status === 'paid') return reconcilePaidInvoice(record, invoice, deps, reviewed);
   let current = invoice;
   try {
     current = await finalizeHeldDraft(await stillReviewed(current, deps, reviewed), deps);
-    if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps);
+    current = await recheckAfterFinalize(record, current, deps, reviewed);
+    if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
     if (current.status === 'open') {
-      current = await payWithApprovedMethod(
-        record,
-        await stillReviewed(current, deps, reviewed),
-        deps,
-      );
+      current = await payWithApprovedMethod(record, current, deps);
     }
   } catch (error) {
     const kind = paymentFailureKind(error);
@@ -89,7 +86,7 @@ async function collectCardInvoice(
     return { ok: false, kind, invoiceId: invoice.id };
   }
   if (current.status !== 'paid') return { ok: false, kind: 'unpaid', invoiceId: current.id };
-  return reconcilePaidInvoice(record, current, deps);
+  return reconcilePaidInvoice(record, current, deps, reviewed);
 }
 
 async function finalizeHeldDraft(
@@ -121,41 +118,52 @@ async function reconcilePaidInvoice(
   record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
+  reviewed: ReviewedInvoice | undefined,
 ): Promise<ReleaseCollection> {
-  const expanded = await withSucceededPayments(invoice, deps);
-  const paid = succeededPayment(expanded);
-  const approved = approvedPaymentMethod(record);
-  if (!paid || paid.method !== approved) {
+  const retrieved = await deps.stripe.invoices.retrieve(invoice.id, {
+    expand: ['payments.data.payment.payment_intent', 'payments.data.payment.charge'],
+  });
+  const expanded = await expandPaymentIntents(retrieved, deps);
+  const paid = succeededPayments(expanded);
+  if (paid.length !== 1) {
+    refuseConversion(
+      'invoice_amount_mismatch',
+      'The invoice was not paid by one succeeded payment for the approved amount.',
+    );
+  }
+  const [only] = paid;
+  if (!only || only.method !== approvedPaymentMethod(record)) {
     refuseConversion(
       'invoice_method_mismatch',
       'The invoice was paid with a different card than the one this conversion approved.',
     );
   }
-  const expected = expanded.amount_paid ?? expanded.amount_due;
-  if (paid.amount !== undefined && expected !== undefined && paid.amount !== expected) {
-    refuseConversion('invoice_amount_mismatch', 'The paid amount does not match the invoice.');
+  const expected = Number(
+    reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents,
+  );
+  if (only.amount !== expected) {
+    refuseConversion(
+      'invoice_amount_mismatch',
+      'The paid amount does not match the approved amount.',
+    );
   }
   return { ok: true, id: expanded.id, status: expanded.status };
 }
 
-async function withSucceededPayments(
+async function recheckAfterFinalize(
+  record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
+  reviewed: ReviewedInvoice | undefined,
 ): Promise<Stripe.Invoice> {
-  if (!paymentsNeedExpand(invoice)) return invoice;
-  const expanded = await deps.stripe.invoices.retrieve(invoice.id, {
-    expand: ['payments.data.payment.payment_intent', 'payments.data.payment.charge'],
-  });
-  if (!paymentsNeedExpand(expanded)) return expanded;
-  return expandPaymentIntents(expanded, deps);
-}
-
-function paymentsNeedExpand(invoice: Stripe.Invoice): boolean {
-  const payments = invoicePayments(invoice);
-  return payments.some((entry) => {
-    const payment = entry.payment;
-    return typeof payment?.payment_intent === 'string' || typeof payment?.charge === 'string';
-  });
+  const live = await deps.stripe.invoices.retrieve(invoice.id);
+  if (reviewed) {
+    assertReviewedSnapshot(live, reviewed);
+    return live;
+  }
+  const lines = await loadInvoiceLines(live, deps);
+  assertApprovedInvoice(live, record, lines);
+  return live;
 }
 
 async function expandPaymentIntents(
@@ -180,22 +188,18 @@ function approvedPaymentMethod(record: ConversionRecord): string | undefined {
   return record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId ?? undefined;
 }
 
-function succeededPayment(
-  invoice: Stripe.Invoice,
-): { method: string; amount?: number } | undefined {
+function succeededPayments(invoice: Stripe.Invoice): { method: string; amount: number }[] {
+  const paid = [];
   for (const entry of invoicePayments(invoice)) {
-    if (entry.status === 'canceled') continue;
-    const paid = paidFromEntry(entry);
-    if (paid) return paid;
+    const one = paidFromEntry(entry);
+    if (one) paid.push(one);
   }
-  const legacy = invoice as Stripe.Invoice & { payment_intent?: unknown; charge?: unknown };
-  const method = methodOn(legacy.payment_intent) ?? methodOn(legacy.charge);
-  return method ? { method } : undefined;
+  return paid;
 }
 
 function paidFromEntry(entry: {
   payment?: { payment_intent?: unknown; charge?: unknown };
-}): { method: string; amount?: number } | undefined {
+}): { method: string; amount: number } | undefined {
   const intent = paymentObject(entry.payment?.payment_intent);
   if (intent) return paidIntent(intent);
   return paidCharge(paymentObject(entry.payment?.charge));
@@ -204,30 +208,22 @@ function paidFromEntry(entry: {
 function paidIntent(intent: {
   status?: string;
   payment_method?: unknown;
-}): { method: string; amount?: number } | undefined {
-  if (!succeededStatus(intent.status)) return undefined;
+}): { method: string; amount: number } | undefined {
+  if (intent.status !== 'succeeded') return undefined;
   const method = methodOn(intent);
-  if (!method) return undefined;
-  return {
-    method,
-    amount: numberField(intent, 'amount_received') ?? numberField(intent, 'amount'),
-  };
+  const amount = numberField(intent, 'amount_received');
+  if (!method || amount === undefined) return undefined;
+  return { method, amount };
 }
 
 function paidCharge(
   charge: { status?: string; payment_method?: unknown } | undefined,
-): { method: string; amount?: number } | undefined {
-  if (!charge || charge.status === 'canceled' || charge.status === 'failed') return undefined;
+): { method: string; amount: number } | undefined {
+  if (!charge || charge.status !== 'succeeded') return undefined;
   const method = methodOn(charge);
-  if (!method) return undefined;
-  return {
-    method,
-    amount: numberField(charge, 'amount') ?? numberField(charge, 'amount_captured'),
-  };
-}
-
-function succeededStatus(status: string | undefined): boolean {
-  return status !== 'canceled' && (!status || status === 'succeeded');
+  const amount = numberField(charge, 'amount') ?? numberField(charge, 'amount_captured');
+  if (!method || amount === undefined) return undefined;
+  return { method, amount };
 }
 
 function invoicePayments(invoice: Stripe.Invoice): {
@@ -275,6 +271,7 @@ async function sendEmailedInvoice(
     await deps.stripe.invoices.update(current.id, { auto_advance: false });
     current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
   }
+  current = await recheckAfterFinalize(record, current, deps, reviewed);
   if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
   try {
     current = await deps.stripe.invoices.sendInvoice(current.id, {

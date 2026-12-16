@@ -428,19 +428,30 @@ describe('contract card setup', () => {
     },
   );
 
-  it('refuses the card page when the conversion secret is unset', async () => {
-    const { Resource } = await import('sst');
-    const previous = Resource.ContractConversionStripeKey.value;
-    Resource.ContractConversionStripeKey.value = 'unset';
+  it('refuses the card page when conversion is not configured', async () => {
     process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+    delete process.env.CONTRACT_CONVERSION_CONFIGURED;
+    const result = (await handler(
+      event({ token: 'any-token' }),
+    )) as APIGatewayProxyStructuredResultV2;
+    expect(result).toMatchObject({ statusCode: 400 });
+    expect(String(result.body)).toContain('Card setup is not available.');
+  });
+
+  it('serves the card page with the switch on without the conversion key', async () => {
+    const { Resource } = await import('sst');
+    // The mock is a proxy. The generated Resource type marks every key as present.
+    const bag = Resource as unknown as Record<string, unknown>;
+    const previous = bag.ContractConversionStripeKey;
+    delete bag.ContractConversionStripeKey;
+    process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+    process.env.CONTRACT_CONVERSION_CONFIGURED = 'true';
     try {
-      const result = (await handler(
-        event({ token: 'any-token' }),
-      )) as APIGatewayProxyStructuredResultV2;
+      const result = (await handler(postEvent('not-a-token'))) as APIGatewayProxyStructuredResultV2;
       expect(result).toMatchObject({ statusCode: 400 });
-      expect(String(result.body)).toContain('Card setup is not available.');
+      expect(String(result.body)).not.toContain('Card setup is not available.');
     } finally {
-      Resource.ContractConversionStripeKey.value = previous;
+      bag.ContractConversionStripeKey = previous;
     }
   });
 
@@ -470,6 +481,7 @@ describe('contract card setup', () => {
     );
 
     process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+    process.env.CONTRACT_CONVERSION_CONFIGURED = 'true';
     const shown = (await handler(event({ token: liveToken }))) as APIGatewayProxyStructuredResultV2;
     expect(shown.statusCode).toBe(200);
     expect(String(shown.body)).toContain(CARD_SETUP_CONSENT);

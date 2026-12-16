@@ -46,7 +46,11 @@ export {
   holdContractInvoice,
   releaseFirstInvoice,
 };
-import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
+import {
+  ContractConversionRefused,
+  isCompAllowlisted,
+  refuseConversion,
+} from './contract-conversion-terms.ts';
 
 export interface ApplyInput {
   orgId: string;
@@ -89,6 +93,7 @@ export async function applyContractConversion(
   let record = await requireRecord(input.orgId, input.backendConversionId, deps);
   assertApproval(input, record, deps);
   assertPreview(record, input, deps);
+  assertCompStillAllowed(record, deps);
   assertCardSwitch(record, deps);
   record = await expireStuckApply(record, input.attempt, deps);
   const decision = attemptDecision(record, input.attempt);
@@ -129,6 +134,11 @@ export async function applyContractConversion(
     record.safeToClose = false;
   }
   return runSteps(record, deps);
+}
+
+function cancelInstant(cancelAt: number | null | undefined): string | null {
+  if (!cancelAt) return null;
+  return new Date(cancelAt * 1000).toISOString();
 }
 
 function sameAttemptExpired(record: ConversionRecord, attempt: number, now: Date): boolean {
@@ -180,6 +190,16 @@ function assertPreview(
   if (firstClaim && record.previewExpiresAt <= deps.now.toISOString()) {
     refuseConversion('preview_expired', 'The stored preview has expired.');
   }
+}
+
+function assertCompStillAllowed(record: ConversionRecord, deps: ContractConversionDeps): void {
+  if (record.material.extras.firstPeriod !== 'comp') return;
+  if (
+    isCompAllowlisted(deps.compAllowlist, record.orgId, record.material.terms.stripeSubscriptionId)
+  ) {
+    return;
+  }
+  refuseConversion('comp_not_allowed', 'The org is not on the comp allowlist.');
 }
 
 function assertCardSwitch(record: ConversionRecord, deps: ContractConversionDeps): void {
@@ -240,6 +260,13 @@ async function assertOldPlan(
     return;
   }
   if (ended) return;
+  const liveCancel = cancelInstant(current.cancel_at);
+  if (liveCancel !== record.material.tax.stored.cancelAt) {
+    refuseConversion(
+      'preview_drift',
+      'The stored subscription cancel date changed after the preview.',
+    );
+  }
   if (current.metadata?.billing_mode === 'contract') {
     refuseConversion(
       'contract_subscription_protected',
