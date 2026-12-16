@@ -46,6 +46,23 @@ export async function assertRecoverableHold(
   return 'draft';
 }
 
+/** The draft is read again in the moment before invoices.update. */
+export async function revalidateDraftForWrite(
+  record: ConversionRecord,
+  invoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<Stripe.Invoice> {
+  const fresh = await deps.stripe.invoices.retrieve(invoiceId);
+  const lines = await loadInvoiceLines(fresh, deps);
+  if (!draftQualifiesForHold(fresh, lines, record)) {
+    refuseConversion(
+      'invoice_not_held',
+      'The invoice no longer matches the approved first period.',
+    );
+  }
+  return fresh;
+}
+
 function customerId(invoice: Stripe.Invoice): string | undefined {
   const customer = invoice.customer;
   if (typeof customer === 'string') return customer;

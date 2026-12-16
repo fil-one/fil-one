@@ -15,7 +15,11 @@ import {
   repairReleaseAudit,
   requireReviewedDigest,
 } from './contract-conversion-release-repair.ts';
-import { invoiceMatchesApproved, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import {
+  holdReadBack,
+  invoiceMatchesApproved,
+  loadInvoiceLines,
+} from './contract-conversion-invoice-match.ts';
 import { collectInvoiceForRelease, type ReviewedInvoice } from './contract-conversion-release.ts';
 import {
   conversionStore,
@@ -58,11 +62,18 @@ export async function releaseFirstInvoice(
   if (rejected) return rejected;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const reviewed = reviewedBinding(record, input);
+  const evidence = await releaseEvidence(record, deps);
+  const matchesApproved =
+    record.invoiceMismatch?.review === 'pending' && !input.review
+      ? await pendingResolved(record, deps)
+      : false;
   const begun = await store.beginRelease({
     orgId: record.orgId,
     conversionId: record.conversionId,
     actorId: input.actor.id,
     now: deps.now,
+    ...(evidence ? { evidence } : {}),
+    ...(matchesApproved ? { matchesApproved } : {}),
     ...(reviewed ? { reviewed } : {}),
   });
   if (begun === 'already') {
@@ -74,6 +85,16 @@ export async function releaseFirstInvoice(
     refuseConversion('release_not_ready', 'Release needs a succeeded apply and a waiting invoice.');
   }
   return finishClaimedRelease(record, input.actor.id, deps, reviewed);
+}
+
+async function releaseEvidence(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<ReturnType<typeof holdReadBack> | undefined> {
+  if (!record.firstInvoice) return undefined;
+  const invoice = await deps.stripe.invoices.retrieve(record.firstInvoice.id);
+  const lines = await loadInvoiceLines(invoice, deps);
+  return holdReadBack(invoice, lines);
 }
 
 async function pendingResolved(

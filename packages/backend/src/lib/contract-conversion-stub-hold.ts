@@ -34,15 +34,16 @@ export async function confirmStubHold(
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
   const lines = await loadInvoiceLines(read, deps);
+  const snapshot = { ...holdReadBack(read, lines), readAt };
   const claimed = { ...buildStored(read, lines), waitingForRelease: false };
-  const adopted = await adoptExistingInvoice(record, read, claimed, deps);
+  const adopted = await adoptExistingInvoice({ record, read, stored: claimed, snapshot, deps });
   if (adopted) return adopted;
   const stored = { ...claimed, waitingForRelease: true };
   return confirmSnapshot({
     record,
     read,
     stored,
-    snapshot: { ...holdReadBack(read, lines), readAt },
+    snapshot,
     deps,
   });
 }
@@ -104,12 +105,14 @@ export async function retryNotedMismatch(
   }
 }
 
-async function adoptExistingInvoice(
-  record: ConversionRecord,
-  read: Stripe.Invoice,
-  stored: StoredInvoice,
-  deps: ContractConversionDeps,
-): Promise<StoredInvoice | undefined> {
+async function adoptExistingInvoice(input: {
+  record: ConversionRecord;
+  read: Stripe.Invoice;
+  stored: StoredInvoice;
+  snapshot: HoldReadBack;
+  deps: ContractConversionDeps;
+}): Promise<StoredInvoice | undefined> {
+  const { record, read, stored, snapshot, deps } = input;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   if (record.firstInvoice?.id && record.firstInvoice.id !== read.id) {
     refuseConversion(
@@ -128,7 +131,7 @@ async function adoptExistingInvoice(
     invoiceId: read.id,
     version: record.version,
   });
-  if (claimed === 'other') return winnerInvoice(record, stored, deps);
+  if (claimed === 'other') return winnerInvoice(record, stored, snapshot, deps);
   if (claimed === 'claimed') record.version += 1;
   if (claimed === 'same') await copyVersion(record, deps);
   record.firstInvoice = stored;
@@ -138,6 +141,7 @@ async function adoptExistingInvoice(
 async function winnerInvoice(
   record: ConversionRecord,
   confirming: StoredInvoice,
+  snapshot: HoldReadBack,
   deps: ContractConversionDeps,
 ): Promise<StoredInvoice> {
   const winner = await conversionStore(deps.dynamo, deps.billingTableName).get(
@@ -156,8 +160,7 @@ async function winnerInvoice(
       'A different invoice is already stored for this conversion.',
     );
   }
-  const snapshot = winner.holdSnapshot;
-  if (!snapshot || !sameHoldEvidence(winner, confirming, snapshot)) {
+  if (!sameHoldEvidence(winner, confirming, snapshot)) {
     refuseConversion('invoice_not_held', 'The stored invoice hold is not confirmed.');
   }
   record.version = winner.version;

@@ -33,12 +33,33 @@ export function sameHoldEvidence(
   const held = stored.firstInvoice;
   const recorded = stored.holdSnapshot;
   if (stored.invoiceHeld !== true || held?.waitingForRelease !== true || !recorded) return false;
+  // The hold was of a draft. A later release can read the same invoice after it was finalized.
+  if (recorded.status !== undefined && recorded.status !== null && recorded.status !== 'draft') {
+    return false;
+  }
   if (!recorded.snapshotDigest || recorded.snapshotDigest !== snapshot.snapshotDigest) return false;
+  if (!sameLines(recorded.lines, snapshot.lines)) return false;
   return (
     snapshotAgrees(recorded, invoice) &&
     snapshotAgrees(snapshot, invoice) &&
     snapshotAgrees(recorded, held)
   );
+}
+
+function sameLines(recorded: HoldReadBack['lines'], fresh: HoldReadBack['lines']): boolean {
+  if (recorded.length !== fresh.length) return false;
+  const identity = (line: HoldReadBack['lines'][number]) =>
+    [
+      line.description,
+      line.amountCents,
+      line.priceId ?? '',
+      line.itemId ?? '',
+      line.periodStart ?? '',
+      line.periodEnd ?? '',
+    ].join('\u0000');
+  const left = recorded.map(identity).sort();
+  const right = fresh.map(identity).sort();
+  return left.every((line, index) => line === right[index]);
 }
 
 function snapshotAgrees(snapshot: HoldReadBack, invoice: StoredInvoice): boolean {

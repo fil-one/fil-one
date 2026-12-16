@@ -8,8 +8,9 @@
 import type Stripe from 'stripe';
 
 import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
-import { assertCreatedSubscription } from './contract-conversion-create-subscription.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { revalidateDraftForWrite } from './contract-conversion-hold-recover.ts';
+import { recheckLiveSubscription } from './contract-conversion-recheck.ts';
 import {
   assertApprovedPeriodClear,
   assertClearExcept,
@@ -42,7 +43,7 @@ export async function holdFirstInvoice(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
+  await recheckLiveSubscription(record, deps);
   const subscriptionId = requiredSubscription(record);
   await assertInvoicesSafe(record, deps);
   if (record.material.charges.firstInvoiceKind === 'full_period') {
@@ -101,6 +102,8 @@ async function createApprovedStub(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  const again = await adoptedStubChoice(record, deps, subscriptionId);
+  if (again.refusal) refuseConversion(again.refusal.code, again.refusal.message);
   await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
   await createHeldInvoice(record, subscriptionId, deps);
 }
@@ -110,9 +113,10 @@ async function holdDraftInvoice(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Invoice> {
-  return deps.stripe.invoices.update(invoice.id, {
+  const fresh = await revalidateDraftForWrite(record, invoice.id, deps);
+  return deps.stripe.invoices.update(fresh.id, {
     auto_advance: false,
-    metadata: firstMetadata(record, invoice.metadata),
+    metadata: firstMetadata(record, fresh.metadata),
   });
 }
 

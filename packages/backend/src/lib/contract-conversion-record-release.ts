@@ -6,7 +6,7 @@
 import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import { sameHoldEvidence } from './contract-conversion-hold-snapshot.ts';
+import { sameHoldEvidence, type HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import type {
   ConversionRecord,
@@ -227,7 +227,9 @@ export async function confirmStoredHold(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
-        ConditionExpression: 'version = :seen AND firstInvoice.id = :id',
+        ConditionExpression: input.holdSnapshot
+          ? 'version = :seen AND firstInvoice.id = :id AND (attribute_not_exists(holdSnapshot.snapshotDigest) OR holdSnapshot.snapshotDigest = :digest)'
+          : 'version = :seen AND firstInvoice.id = :id',
         UpdateExpression: `SET firstInvoice = :invoice, invoiceHeld = :held, awaitingCycle = :waiting${snapshotSet}${otherSet}, version = :next`,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
@@ -236,7 +238,9 @@ export async function confirmStoredHold(
           ':held': true,
           ':waiting': false,
           ':next': input.version + 1,
-          ...(input.holdSnapshot ? { ':snapshot': input.holdSnapshot } : {}),
+          ...(input.holdSnapshot
+            ? { ':snapshot': input.holdSnapshot, ':digest': input.holdSnapshot.snapshotDigest }
+            : {}),
           ...(input.otherInvoiceId ? { ':other': input.otherInvoiceId } : {}),
         }),
       }),
@@ -259,6 +263,9 @@ export async function beginStoredRelease(
     conversionId: string;
     actorId: string;
     now: Date;
+    evidence?: HoldReadBack;
+    /** The fresh invoice now matches the approved first invoice, so the old mismatch snapshot is stale. */
+    matchesApproved?: boolean;
     reviewed?: {
       invoiceId: string;
       amountCents: string;
@@ -271,7 +278,9 @@ export async function beginStoredRelease(
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return 'unavailable';
   if (current.releasedAt) return 'already';
-  if (!releaseReady(current)) return 'unavailable';
+  if (!releaseReady(current, input.evidence, input.reviewed, input.matchesApproved)) {
+    return 'unavailable';
+  }
   if (input.reviewed && !reviewedStillPending(current, input.reviewed)) return 'unavailable';
   const until = new Date(input.now.getTime() + 2 * 60 * 1000).toISOString();
   const operationId = releaseOperation(current);
@@ -441,10 +450,22 @@ function releaseOperation(record: ConversionRecord): string {
   return `rel_${record.conversionId}_${record.version}`;
 }
 
-function releaseReady(record: ConversionRecord): boolean {
-  if (record.invoiceMismatch?.review === 'rejected') return false;
+function releaseReady(
+  record: ConversionRecord,
+  evidence: HoldReadBack | undefined,
+  reviewed: { invoiceId: string; amountCents: string; snapshotDigest: string } | undefined,
+  matchesApproved: boolean | undefined,
+): boolean {
+  if (!evidence || record.invoiceMismatch?.review === 'rejected') return false;
   if (record.state !== 'succeeded' || !record.firstInvoice || !record.holdSnapshot) return false;
-  return sameHoldEvidence(record, record.firstInvoice, record.holdSnapshot);
+  if (sameHoldEvidence(record, record.firstInvoice, evidence)) return true;
+  if (matchesApproved === true && evidence.invoiceId === record.firstInvoice.id) return true;
+  if (!reviewed) return false;
+  return (
+    evidence.invoiceId === reviewed.invoiceId &&
+    evidence.amountCents === reviewed.amountCents &&
+    evidence.snapshotDigest === reviewed.snapshotDigest
+  );
 }
 
 function reviewedStillPending(

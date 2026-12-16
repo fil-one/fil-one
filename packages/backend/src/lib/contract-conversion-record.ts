@@ -251,6 +251,10 @@ export interface ConversionStore {
     conversionId: string;
     actorId: string;
     now: Date;
+    /** A fresh read of the held invoice. The stored snapshot is not evidence of itself. */
+    evidence?: HoldReadBack;
+    /** The fresh invoice matches the approved first invoice. */
+    matchesApproved?: boolean;
     /** When set, the claim requires this pending mismatch, so reject cannot win too. */
     reviewed?: {
       invoiceId: string;

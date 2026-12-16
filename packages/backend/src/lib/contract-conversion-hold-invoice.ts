@@ -8,6 +8,7 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { freshDraftForHold, freezeBlockedClaim } from './contract-conversion-blocked-claim.ts';
+import { revalidateDraftForWrite } from './contract-conversion-hold-recover.ts';
 import {
   freezeUnmarkedDrafts,
   fullPeriodHold,
@@ -31,6 +32,7 @@ import {
   type ConversionRecord,
   type StoredInvoice,
 } from './contract-conversion-record.ts';
+import { observeChangedHold } from './contract-conversion-hold-refresh.ts';
 import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
 type HoldInvoiceResult = {
@@ -204,9 +206,10 @@ async function finishHold(
       otherInvoiceId: record.otherInvoiceId,
       version: record.version,
     });
-    if (!confirmed) throw new Error('first_invoice_not_held');
+    if (!confirmed)
+      return observeChangedHold({ record, read, stored, holdSnapshot, deps }, reportHeld);
     record.version += 1;
-    return reportHeld(record, read, deps);
+    return await reportHeld(record, read, deps);
   } catch (error) {
     if (error instanceof ContractConversionRefused) {
       if (await freezeBlockedClaim(record, invoice, error, deps)) {
@@ -330,10 +333,11 @@ async function holdDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Invoice> {
-  return deps.stripe.invoices.update(invoice.id, {
+  const fresh = await revalidateDraftForWrite(record, invoice.id, deps);
+  return deps.stripe.invoices.update(fresh.id, {
     auto_advance: false,
     metadata: {
-      ...(invoice.metadata ?? {}),
+      ...(fresh.metadata ?? {}),
       filone_conversion_id: record.conversionId,
       filone_invoice_role: 'first',
     },

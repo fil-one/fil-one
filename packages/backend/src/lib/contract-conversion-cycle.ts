@@ -11,6 +11,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { revalidateDraftForWrite } from './contract-conversion-hold-recover.ts';
 import {
   assertApprovedPeriodClear,
   classifyLoadedDraft,
@@ -112,10 +113,11 @@ async function holdPlannedCycle(
   record.draftInvoiceId = invoice.id;
   record.firstInvoice = stored;
   record.invoiceHeld = false;
-  await deps.stripe.invoices.update(invoice.id, {
+  const fresh = await revalidateDraftForWrite(record, invoice.id, deps);
+  await deps.stripe.invoices.update(fresh.id, {
     auto_advance: false,
     metadata: {
-      ...(invoice.metadata ?? {}),
+      ...(fresh.metadata ?? {}),
       filone_conversion_id: record.conversionId,
       filone_invoice_role: 'first',
     },

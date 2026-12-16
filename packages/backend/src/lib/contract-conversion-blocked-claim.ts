@@ -12,7 +12,7 @@ import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import { isFreezableRelatedLine, selectDrafts } from './contract-conversion-invoice-preflight.ts';
 import { noteBlockedReview } from './contract-conversion-protective-hold.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
-import { ContractConversionRefused } from './contract-conversion-terms.ts';
+import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
 const BLOCKING_REFUSAL = new Set([
   'invoice_already_exists',
@@ -42,9 +42,19 @@ export async function freezeBlockedClaim(
   if (!isBlockingRefusal(error) || !draftOwnedHere(invoice, record)) return false;
   const fresh = await deps.stripe.invoices.retrieve(invoice.id);
   if (!draftOwnedHere(fresh, record)) return false;
+  const owner = fresh.metadata?.filone_conversion_id;
   await deps.stripe.invoices.update(fresh.id, { auto_advance: false });
-  await noteBlockedReview(record, fresh, error.code, deps);
-  await freezeRelatedCandidates(record, fresh.id, deps);
+  const frozen = await deps.stripe.invoices.retrieve(fresh.id);
+  if (
+    frozen.status !== 'draft' ||
+    frozen.auto_advance !== false ||
+    frozen.metadata?.filone_conversion_id !== owner ||
+    !draftOwnedHere(frozen, record)
+  ) {
+    refuseConversion('invoice_not_held', 'The claimed draft was not frozen.');
+  }
+  await noteBlockedReview(record, frozen, error.code, deps);
+  await freezeRelatedCandidates(record, frozen.id, deps);
   return true;
 }
 

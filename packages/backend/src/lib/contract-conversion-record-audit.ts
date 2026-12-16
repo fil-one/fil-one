@@ -75,12 +75,13 @@ export async function writeAudit(
   tableName: string,
   item: ConversionAudit,
 ): Promise<void> {
-  const key = auditItemKey(item);
+  const writing = await replayedAudit(client, tableName, item);
+  const key = auditItemKey(writing);
   try {
     await client.send(
       new PutItemCommand({
         TableName: tableName,
-        Item: marshall({ ...key, ...item }, { removeUndefinedValues: true }),
+        Item: marshall({ ...key, ...writing }, { removeUndefinedValues: true }),
         ConditionExpression: 'attribute_not_exists(sk)',
       }),
     );
@@ -89,9 +90,28 @@ export async function writeAudit(
     const existing = await client.send(
       new GetItemCommand({ TableName: tableName, Key: marshall(key), ConsistentRead: true }),
     );
-    if (existing.Item && sameAudit(unmarshall(existing.Item), item)) return;
+    if (existing.Item && sameAudit(unmarshall(existing.Item), writing)) return;
     throw error;
   }
+}
+
+async function replayedAudit(
+  client: DynamoDBClient,
+  tableName: string,
+  item: ConversionAudit,
+): Promise<ConversionAudit> {
+  const existing = await client.send(
+    new GetItemCommand({
+      TableName: tableName,
+      Key: marshall(auditItemKey(item)),
+      ConsistentRead: true,
+    }),
+  );
+  if (!existing.Item) return item;
+  const stored = unmarshall(existing.Item);
+  if (typeof stored.at !== 'string') return item;
+  const replay = { ...item, at: stored.at };
+  return sameAudit(stored, replay) ? replay : item;
 }
 
 function auditKey(item: ConversionAudit): string {

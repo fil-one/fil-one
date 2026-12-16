@@ -19,7 +19,8 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
         stripe.customers.createTaxId(id, params as Stripe.CustomerCreateTaxIdParams),
     },
     subscriptions: {
-      retrieve: (id: string) => stripe.subscriptions.retrieve(id) as Promise<Stripe.Subscription>,
+      retrieve: (id: string, params?: { expand?: string[] }) =>
+        stripe.subscriptions.retrieve(id, params) as Promise<Stripe.Subscription>,
       list: (params) => stripe.subscriptions.list(params),
       create: (params, options) =>
         stripe.subscriptions.create(

@@ -28,6 +28,7 @@ import {
   stillReviewed,
   type ReviewedInvoice,
 } from './contract-conversion-release-review.ts';
+import { allPayments, zeroDollarSettlement } from './contract-conversion-invoice-payments.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export type { ReviewedInvoice };
@@ -97,6 +98,9 @@ async function collectCardInvoice(
     current = await finalizeHeldDraft(current, deps);
     current = await recheckAfterFinalize(record, current, deps, reviewed);
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
+    if (current.status === 'open' && approvedReleaseCents(record, reviewed) === 0) {
+      return reconcilePaidInvoice(record, current, deps, reviewed);
+    }
     if (current.status === 'open') {
       await assertOwnReleaseClaim(record, deps);
       if (record.stripeSubscriptionId) {
@@ -148,6 +152,10 @@ async function reconcilePaidInvoice(
   const retrieved = await deps.stripe.invoices.retrieve(invoice.id, {
     expand: ['payments.data.payment.payment_intent', 'payments.data.payment.charge'],
   });
+  const expected = Number(
+    reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents,
+  );
+  if (expected === 0) return zeroDollarSettlement(retrieved, deps);
   if (retrieved.status !== 'paid' || retrieved.amount_remaining !== 0) {
     refuseConversion('invoice_amount_mismatch', 'The invoice was not paid in full.');
   }
@@ -158,9 +166,6 @@ async function reconcilePaidInvoice(
   );
   const entries = invoicePayments(expanded);
   const paidEntries = entries.filter((entry) => entry.status === 'paid');
-  const expected = Number(
-    reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents,
-  );
   const [paidEntry] = paidEntries;
   if (paidEntries.length !== 1 || paidEntry?.amount_paid !== expected) {
     refuseConversion(
@@ -186,6 +191,13 @@ async function reconcilePaidInvoice(
     );
   }
   return { ok: true, id: expanded.id, status: expanded.status };
+}
+
+function approvedReleaseCents(
+  record: ConversionRecord,
+  reviewed: ReviewedInvoice | undefined,
+): number {
+  return Number(reviewed?.amountCents ?? record.material.charges.firstInvoice.amountCents);
 }
 
 async function recheckAfterFinalize(
@@ -318,10 +330,14 @@ async function sendEmailedInvoice(
     current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
   }
   current = await recheckAfterFinalize(record, current, deps, reviewed);
+  if (approvedReleaseCents(record, reviewed) === 0) {
+    await reconcilePaidInvoice(record, current, deps, reviewed);
+  }
   const operationId = await ensureSendOperation(record, current.id, deps);
   if (record.emailSendState === 'confirmed' || record.firstInvoice?.sentAt) {
     return { ok: true, id: current.id, status: current.status };
   }
+  assertSendWindow(record, deps.clock?.() ?? deps.now);
   await markSendUncertain(record, deps);
   if (record.emailSendState !== 'uncertain' || record.emailSendOperationId !== operationId) {
     refuseConversion(
@@ -363,7 +379,8 @@ async function assertOwnReleaseClaim(
     );
   }
   const until = fresh?.releasingUntil;
-  const open = typeof until === 'string' && until >= deps.now.toISOString();
+  const now = deps.clock?.() ?? deps.now;
+  const open = typeof until === 'string' && until >= now.toISOString();
   if (
     !fresh ||
     fresh.releasedAt ||
@@ -374,50 +391,6 @@ async function assertOwnReleaseClaim(
   ) {
     refuseConversion('release_not_ready', 'The release claim is no longer this attempt.');
   }
-}
-
-async function allPayments(
-  invoice: Stripe.Invoice,
-  deps: ContractConversionDeps,
-): Promise<
-  { id?: string; status?: string; payment?: { payment_intent?: unknown; charge?: unknown } }[]
-> {
-  const page = invoice.payments;
-  if (!page?.data) {
-    refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
-  }
-  const data: {
-    id?: string;
-    status?: string;
-    payment?: { payment_intent?: unknown; charge?: unknown };
-  }[] = [...page.data];
-  let hasMore = paymentsContinue(page.has_more);
-  let guard = 0;
-  while (hasMore) {
-    guard += 1;
-    const cursor = data.at(-1)?.id;
-    if (!cursor || guard > 20) {
-      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
-    }
-    const next = await deps.stripe.invoices.listPayments(invoice.id, {
-      starting_after: cursor,
-      limit: 100,
-    });
-    const first = next.data[0]?.id;
-    if (next.data.length === 0 || (first && data.some((entry) => entry.id === first))) {
-      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
-    }
-    data.push(...next.data);
-    hasMore = paymentsContinue(next.has_more);
-  }
-  return data;
-}
-
-function paymentsContinue(hasMore: unknown): boolean {
-  if (typeof hasMore !== 'boolean') {
-    refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
-  }
-  return hasMore;
 }
 
 async function clearPendingMismatch(

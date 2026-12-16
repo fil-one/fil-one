@@ -160,7 +160,7 @@ interface ListedInvoice {
  */
 export interface ContractStripeReader {
   subscriptions: {
-    retrieve: (id: string) => Promise<Stripe.Subscription>;
+    retrieve: (id: string, params?: { expand?: string[] }) => Promise<Stripe.Subscription>;
   };
   customers: {
     retrieve: (id: string) => Promise<Stripe.Customer | Stripe.DeletedCustomer>;

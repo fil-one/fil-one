@@ -326,8 +326,9 @@ function isCycleCandidate(
 }
 
 /**
- * A draft may be tagged only while it is empty, the approved fee, or already
- * owned by this conversion. A populated unrelated draft is not.
+ * A stub draft may be tagged while it is empty, the approved fee, or already
+ * owned by this conversion. A full period may be tagged only when it is the
+ * genuine exact-period cycle candidate. A populated unrelated draft is not.
  */
 export function draftQualifiesForHold(
   invoice: Stripe.Invoice,
@@ -341,6 +342,9 @@ export function draftQualifiesForHold(
     record.stripeSubscriptionId ?? record.material.terms.stripeSubscriptionId ?? undefined;
   if (subscriptionId && invoiceSubscriptionId(invoice) !== subscriptionId) return false;
   const owner = invoice.metadata?.filone_conversion_id;
+  if (record.material.charges.firstInvoiceKind === 'full_period') {
+    return isCycleCandidate(invoice, lines, record);
+  }
   if (owner === record.conversionId) return true;
   if (owner) return false;
   const kind = classifyLoadedDraft(invoice, lines, record);
@@ -437,10 +441,10 @@ function isCheckpointedOwnStub(
   if (!storedId || invoice.id !== storedId) return false;
   if (invoice.metadata?.filone_conversion_id !== record.conversionId) return false;
   const itemId = record.feeInvoiceItemId;
-  if (!itemId) return false;
-  if (!lines.some((line) => line.parent?.invoice_item_details?.invoice_item === itemId)) {
-    return false;
-  }
+  const marked = itemId
+    ? lines.some((line) => line.parent?.invoice_item_details?.invoice_item === itemId)
+    : lines.some((line) => line.metadata?.filone_conversion_id === record.conversionId);
+  if (!marked) return false;
   const approved = record.material.charges.firstInvoice;
   const start = unix(approved.periodStart);
   const end = unix(approved.periodEnd);

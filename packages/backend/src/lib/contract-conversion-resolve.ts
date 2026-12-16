@@ -115,6 +115,11 @@ export async function resolveContractConversion(
       operationId: `resolve-${record.conversionId}-${record.attempt}-${state}`,
     },
   });
+  const stored = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  if (stored?.resolveResult && stored.state === state) return stored.resolveResult;
   if (!finished) {
     refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
   }

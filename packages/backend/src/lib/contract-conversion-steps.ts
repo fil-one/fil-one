@@ -5,8 +5,6 @@
 // Tagging happens only after commitContractBillingRow has returned. Nothing
 // here voids, deletes, or marks an invoice uncollectible.
 
-import type Stripe from 'stripe';
-
 import { decideContractMeter } from './contract-billing.ts';
 import { assertUsableDefaultCard, CARD_CHANGED_NEXT } from './contract-card-guard.ts';
 import { rememberCardIntent } from './contract-conversion-card-intent.ts';
@@ -34,6 +32,8 @@ import { holdFirstInvoice } from './contract-conversion-invoice-draft.ts';
 import { assertInvoicesSafe } from './contract-conversion-invoice-preflight.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
+import { assertApprovedShape, recheckLiveSubscription } from './contract-conversion-recheck.ts';
+import { listExpandedSubscriptionItems } from './contract-conversion-subscription-items.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { CONTRACT_CONVERSION_METADATA_KEY, refuseConversion } from './contract-conversion-terms.ts';
 import {
@@ -229,7 +229,7 @@ async function verifyAdoption(
     refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
   await verifyOwned(record, subscriptionId, deps);
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const items = await listSubscriptionItems(subscriptionId, deps);
+  const items = await listExpandedSubscriptionItems(subscriptionId, deps);
   const meterId = await activeMeterId(deps);
   const mismatch = adoptShapeMismatch({
     subscription,
@@ -252,20 +252,6 @@ async function verifyAdoption(
   if (metered?.id) record.meteredSubscriptionItemId = metered.id;
   record.stripeSubscriptionId = subscriptionId;
   record.targetStripeStatus = subscription.status;
-}
-
-async function listSubscriptionItems(
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<Stripe.SubscriptionItem[]> {
-  return collectStripePages((startingAfter) =>
-    deps.stripe.subscriptionItems.list({
-      subscription: subscriptionId,
-      limit: 100,
-      expand: ['data.price.tiers'],
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
 }
 
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
@@ -318,35 +304,6 @@ async function commitRow(record: ConversionRecord, deps: ContractConversionDeps)
   refuseConversion(written.reason, 'The billing row could not be marked as a contract.');
 }
 
-async function assertApprovedShape(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-  automaticTax?: boolean | 'either',
-): Promise<void> {
-  if (record.material.mode !== 'adopt') return;
-  const subscriptionId = record.material.terms.stripeSubscriptionId;
-  if (!subscriptionId) {
-    refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
-  }
-  const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const items = await listSubscriptionItems(subscriptionId, deps);
-  const meterId = await activeMeterId(deps);
-  const mismatch = adoptShapeMismatch({
-    subscription,
-    items,
-    material: record.material,
-    meterId,
-    now: deps.now,
-    ...(automaticTax !== undefined ? { automaticTax } : {}),
-  });
-  if (mismatch) {
-    refuseConversion(
-      'adopt_shape_mismatch',
-      `The hand-built subscription does not match the terms (${mismatch}).`,
-    );
-  }
-}
-
 async function verifyOwned(
   record: ConversionRecord,
   subscriptionId: string,
@@ -397,23 +354,6 @@ async function copyTaxId(
   if (existing.some((item) => item.type === taxId.type && item.value === taxId.value)) return;
   // Stripe checks the type. The form copies the value the order form named.
   await deps.stripe.customers.createTaxId(customerId, taxId);
-}
-
-async function recheckLiveSubscription(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  if (record.material.mode === 'create') {
-    await assertCreatedSubscription(record, deps);
-    return;
-  }
-  await assertApprovedShape(record, deps, liveAutomaticTax(record));
-}
-
-function liveAutomaticTax(record: ConversionRecord): boolean | 'either' | undefined {
-  if (!record.material.customerChanges.automaticTax) return undefined;
-  if (record.completedSteps.includes('customer_updates')) return false;
-  return 'either';
 }
 
 async function closeOutAfterRecheck(
@@ -475,7 +415,8 @@ async function setCustomerCard(
   const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) return;
   await assertUsableDefaultCard(record, deps);
-  const live = await stableCustomerDefault(record, deps);
+  const approved = record.cardSetIntentId ?? record.material.snapshot.defaultPaymentMethodId;
+  const live = await stableCustomerDefault(record, deps, approved);
   if (record.cardSetIntentId === methodId && live === methodId) {
     record.provenCardPaymentMethodId = methodId;
     return;
@@ -495,28 +436,73 @@ async function setCustomerCard(
   if (intent === 'stored') record.version += 1;
   if (intent === 'present') await copyStoredVersion(record, deps);
   record.cardSetIntentId = methodId;
-  await deps.stripe.customers.update(record.material.snapshot.storedStripeCustomerId, {
+  const customerId = record.material.snapshot.storedStripeCustomerId;
+  await deps.stripe.customers.update(customerId, {
     invoice_settings: { default_payment_method: methodId },
   });
+  const confirmed = await deps.stripe.customers.retrieve(customerId);
+  assertConfirmedCard(confirmed, methodId);
   record.provenCardPaymentMethodId = methodId;
 }
 
-async function stableCustomerDefault(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<string | null> {
-  const customerId = record.material.snapshot.storedStripeCustomerId;
-  const first = await deps.stripe.customers.retrieve(customerId);
-  const second = await deps.stripe.customers.retrieve(customerId);
-  const firstId = 'deleted' in first && first.deleted ? null : defaultPaymentMethodId(first);
-  const secondId = 'deleted' in second && second.deleted ? null : defaultPaymentMethodId(second);
-  if (firstId !== secondId) {
+function assertConfirmedCard(
+  confirmed: Awaited<ReturnType<ContractConversionDeps['stripe']['customers']['retrieve']>>,
+  methodId: string,
+): void {
+  const deleted = 'deleted' in confirmed && confirmed.deleted === true;
+  const confirmedId = deleted ? null : defaultPaymentMethodId(confirmed);
+  if (confirmedId !== methodId || deleted) {
     refuseConversion(
       'card_changed',
       `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
     );
   }
-  return secondId;
+  if (!deleted && confirmed.default_source) {
+    refuseConversion(
+      'legacy_card_source',
+      'The customer has a legacy default source. Remove that source before applying this conversion.',
+    );
+  }
+}
+
+async function stableCustomerDefault(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+  approved: string | null,
+): Promise<string | null> {
+  const customerId = record.material.snapshot.storedStripeCustomerId;
+  const seen: (string | null)[] = [];
+  for (let read = 0; read < 3; read += 1) {
+    const customer = await deps.stripe.customers.retrieve(customerId);
+    if ('deleted' in customer && customer.deleted) {
+      refuseConversion(
+        'card_changed',
+        `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
+      );
+    }
+    if (customer.default_source) {
+      refuseConversion(
+        'legacy_card_source',
+        'The customer has a legacy default source. Remove that source before applying this conversion.',
+      );
+    }
+    seen.push(defaultPaymentMethodId(customer));
+  }
+  const [first, second, third] = seen;
+  if (first !== second || second !== third) {
+    refuseConversion(
+      'card_changed',
+      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
+    );
+  }
+  const live = third ?? null;
+  if (live !== approved) {
+    refuseConversion(
+      'card_changed',
+      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
+    );
+  }
+  return live;
 }
 
 async function copyStoredVersion(

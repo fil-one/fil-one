@@ -8,7 +8,8 @@ import { APPROVED_STOP_METADATA_KEY, isTaggedContractSibling } from './contract-
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { collectStripePages } from './contract-conversion-pages.ts';
+import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
+import { listExpandedSubscriptionItems } from './contract-conversion-subscription-items.ts';
 import {
   activeMeterId,
   ensureContractPrices,
@@ -72,7 +73,9 @@ export async function assertCreatedSubscription(
   if (!subscriptionId) {
     refuseConversion('subscription_missing', 'The conversion has no contract subscription yet.');
   }
-  const retrieved = await deps.stripe.subscriptions.retrieve(subscriptionId);
+  const retrieved = await deps.stripe.subscriptions.retrieve(subscriptionId, {
+    expand: ['items.data.price.tiers'],
+  });
   const subscription = await subscriptionWithItems(retrieved, deps);
   const meterId = await activeMeterId(deps);
   const problem = createdShapeProblem(subscription, record, meterId);
@@ -120,27 +123,20 @@ async function subscriptionWithItems(
   subscription: Stripe.Subscription,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Subscription> {
-  if (!subscription.items?.has_more) return subscription;
-  const items: Stripe.SubscriptionItem[] = [];
-  let startingAfter: string | undefined;
-  let more = true;
-  while (more) {
-    const page = await deps.stripe.subscriptionItems.list({
-      subscription: subscription.id,
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    if (!Array.isArray(page.data) || page.data.length === 0) return subscription;
-    items.push(...page.data);
-    const next = page.data.at(-1)?.id;
-    if (!next || next === startingAfter) return subscription;
-    startingAfter = next;
-    more = page.has_more === true;
+  const page = subscription.items;
+  if (!page || typeof page.has_more !== 'boolean') refuseItems();
+  if (!page.has_more) return subscription;
+  try {
+    const items = await listExpandedSubscriptionItems(subscription.id, deps);
+    return { ...subscription, items: { ...page, data: items, has_more: false } };
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) refuseItems();
+    throw error;
   }
-  return {
-    ...subscription,
-    items: { ...subscription.items, data: items, has_more: false },
-  };
+}
+
+function refuseItems(): never {
+  refuseConversion('subscription_changed', 'The subscription items could not be read.');
 }
 
 function createdHeaderProblem(
