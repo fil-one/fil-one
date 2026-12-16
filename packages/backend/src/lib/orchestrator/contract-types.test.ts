@@ -11,15 +11,11 @@ describe('generated contract types', () => {
     const _b: PolicyAction = 's3:PutBucketPolicy';
     // @ts-expect-error — nor s3:DeleteBucketPolicy.
     const _c: PolicyAction = 's3:DeleteBucketPolicy';
-    void _a;
-    void _b;
-    void _c;
   });
 
   it("rejects s3:* as an action in a principal's effective access", () => {
     // @ts-expect-error — the effective set is expanded before it is returned.
     const _a: PrincipalAccess['buckets'][number]['actions'][number] = 's3:*';
-    void _a;
   });
 
   it('rejects a principal key without a principal id or with permissions', () => {
@@ -28,7 +24,5 @@ describe('generated contract types', () => {
     const _a: AccessKey = { ...base, type: 'principal' };
     // @ts-expect-error — and carries no permissions of its own.
     const _b: AccessKey = { ...base, type: 'principal', principalId: 'p', permissions: [] };
-    void _a;
-    void _b;
   });
 });

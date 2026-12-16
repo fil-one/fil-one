@@ -133,7 +133,6 @@ describe('putBucketPolicy', () => {
   it('PolicyPrecondition rejects ifMatch and ifNoneMatch together', () => {
     // @ts-expect-error — a write carries If-Match or If-None-Match, never both.
     const _p: PolicyPrecondition = { ifMatch: '"e1"', ifNoneMatch: '*' };
-    void _p;
   });
 
   it('does not retry when the If-Match precondition fails', async () => {
