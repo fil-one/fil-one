@@ -461,7 +461,6 @@ export function UploadObjectPage({ bucketName, region }: UploadObjectPageProps) 
             ref={upload.folderInputRef}
             id="upload-folder-input"
             type="file"
-            // @ts-expect-error — webkitdirectory is not in React's types
             webkitdirectory=""
             className="hidden"
             onChange={upload.handleFolderSelect}
