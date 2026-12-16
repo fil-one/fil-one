@@ -22,19 +22,18 @@ import type { S3Region } from '@filone/shared';
 import { getS3Endpoint, formatBytes } from '@filone/shared';
 import { FILONE_STAGE } from '../env';
 
-import type {
-  BucketDetails,
-  GetBucketResponse,
-  ListAccessKeysResponse,
-  BucketAnalyticsResponse,
-} from '@filone/shared';
+import type { BucketDetails, BucketAnalyticsResponse } from '@filone/shared';
 import { supportsIamMethods } from '../lib/access-model.js';
-import { apiRequest } from '../lib/api.js';
 import { useObjectActions } from '../lib/use-object-actions.js';
 import { useHasPermission, usePermissions } from '../lib/use-permissions.js';
 import { usePermittedDialog } from '../lib/use-permitted-dialog.js';
 import { useKeyActionScope } from '../lib/use-key-scope.js';
-import { LIST_GC_TIME, LIST_STALE_TIME, queryKeys } from '../lib/query-client.js';
+import { queryKeys } from '../lib/query-client.js';
+import {
+  getBucketAccessKeysQueryOptions,
+  getBucketAnalyticsQueryOptions,
+  getBucketQueryOptions,
+} from '../lib/bucket-page-queries.js';
 import type { ObjectListingPage } from '../lib/object-listing.js';
 import { removeVersionFromPage } from '../lib/object-listing.js';
 import { useFolderDeleteJobs } from '../lib/use-folder-delete-jobs.js';
@@ -131,21 +130,9 @@ function useBucketQueries({
   search: string;
   mayListKeys: boolean;
 }) {
-  // Cached the way the list pages are (FIL-1078): stepping into a bucket, back
-  // out and in again repaints from cache instead of blanking to a placeholder
-  // each time. Every write to a bucket invalidates these keys, so nothing here
-  // outlives the user's own edit.
-  const bucketQuery = useQuery({
-    queryKey: queryKeys.bucket(bucketName, region),
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ region });
-      return apiRequest<GetBucketResponse>(
-        `/buckets/${encodeURIComponent(bucketName)}?${params.toString()}`,
-      );
-    },
-  });
+  // The fetches and their caching live in bucket-page-queries, which Create bucket shares
+  // to open a new bucket with this page's data already in place.
+  const bucketQuery = useQuery(getBucketQueryOptions(bucketName, region));
   const bucket = bucketQuery.data?.bucket ?? null;
 
   const objects = useObjectListing({
@@ -157,32 +144,12 @@ function useBucketQueries({
     enabled: bucketQuery.data !== undefined,
   });
 
-  const analyticsQuery = useQuery({
-    queryKey: queryKeys.bucketAnalytics(bucketName, region),
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ region });
-      return apiRequest<BucketAnalyticsResponse>(
-        `/buckets/${encodeURIComponent(bucketName)}/analytics?${params.toString()}`,
-      );
-    },
-  });
+  const analyticsQuery = useQuery(getBucketAnalyticsQueryOptions(bucketName, region));
 
-  // Access keys are region-scoped, so the region is part of the filter: a key
-  // from another region, even one scoped to all buckets, cannot operate on this
-  // bucket. The server narrows the list to the caller's own keys unless they
-  // hold `keys.manage_all`; without `keys.manage_own` it refuses the request, so
-  // it is not made.
+  // Without a permission to list keys the server refuses the request, so it is not made.
   const accessKeysQuery = useQuery({
-    queryKey: queryKeys.bucketAccessKeys(bucketName, region),
+    ...getBucketAccessKeysQueryOptions(bucketName, region),
     enabled: mayListKeys,
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ bucket: bucketName, region });
-      return apiRequest<ListAccessKeysResponse>(`/access-keys?${params.toString()}`);
-    },
   });
 
   return {

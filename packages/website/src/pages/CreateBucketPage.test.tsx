@@ -2,11 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+import { OrgRole, ROLE_PERMISSIONS, S3_REGION } from '@filone/shared';
+import type { MeResponse } from '@filone/shared';
+
 import { queryKeys } from '../lib/query-client.js';
 import { seedPermissions } from '../lib/test-permissions.js';
 import { ToastProvider } from '../components/Toast/ToastProvider.js';
 
 const mockApiRequest = vi.fn();
+const mockNavigate = vi.fn();
 
 vi.mock('../lib/api.js', async () => ({
   ...(await vi.importActual<typeof import('../lib/api.js')>('../lib/api.js')),
@@ -14,15 +18,18 @@ vi.mock('../lib/api.js', async () => ({
 }));
 
 vi.mock('@tanstack/react-router', () => ({
-  useNavigate: () => vi.fn(),
+  useNavigate: () => mockNavigate,
 }));
 
 import { CreateBucketPage } from './CreateBucketPage.js';
 
 const BUCKET = 'my-bucket';
 
-function renderPage(qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
-  seedPermissions(qc);
+function renderPage(
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  me: Partial<MeResponse> = {},
+) {
+  seedPermissions(qc, OrgRole.Owner, me);
   return render(
     <QueryClientProvider client={qc}>
       <ToastProvider>
@@ -44,6 +51,7 @@ function getBucketRequestBody() {
 }
 
 beforeEach(() => {
+  mockNavigate.mockReset();
   mockApiRequest.mockReset();
   mockApiRequest.mockResolvedValue({ bucket: { bucketName: BUCKET } });
 });
@@ -322,5 +330,199 @@ describe('CreateBucketPage — while the bucket is being created', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
 
     expect(screen.getByRole('button', { name: /^Region/ })).toBeDisabled();
+  });
+});
+
+describe('CreateBucketPage — the creating modal', () => {
+  const REGION_BUCKET_DETAILS = { bucket: { bucketName: BUCKET, versioning: false } };
+  const BUCKET_KEYS = { keys: [{ id: 'any-key' }] };
+
+  /**
+   * Answers the create after `createMs` (rejecting with `createError` when given), and the
+   * new bucket page's reads after `pageMs` more.
+   */
+  function answerRequests({
+    createMs,
+    pageMs = 0,
+    createError,
+  }: {
+    createMs: number;
+    pageMs?: number;
+    createError?: Error;
+  }) {
+    const after = <T,>(ms: number, value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+    mockApiRequest.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/buckets' && init?.method === 'POST') {
+        return createError
+          ? new Promise((_, reject) => setTimeout(() => reject(createError), createMs))
+          : after(createMs, { bucket: { bucketName: BUCKET } });
+      }
+      if (path.startsWith('/access-keys')) return after(pageMs, BUCKET_KEYS);
+      return after(pageMs, REGION_BUCKET_DETAILS);
+    });
+  }
+
+  function submitBucket() {
+    fireEvent.change(screen.getByLabelText('Bucket name'), { target: { value: BUCKET } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+  }
+
+  function getRequestedPaths() {
+    return mockApiRequest.mock.calls.map(([path]) => path as string);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('opens the new bucket without showing the modal when the create answers within 400ms', async () => {
+    answerRequests({ createMs: 300 });
+    renderPage();
+    submitBucket();
+
+    await act(() => vi.advanceTimersByTimeAsync(399));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows the creating modal when the create is still out after 400ms', async () => {
+    answerRequests({ createMs: 5_000 });
+    renderPage();
+    submitBucket();
+
+    await act(() => vi.advanceTimersByTimeAsync(400));
+
+    expect(await screen.findByRole('dialog', { name: 'Creating your bucket' })).toBeInTheDocument();
+  });
+
+  it('says the create is taking longer than usual after 4 seconds', async () => {
+    answerRequests({ createMs: 10_000 });
+    renderPage();
+    submitBucket();
+
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'This is taking a little longer than usual.',
+    );
+  });
+
+  it('sends one create request when Create bucket is pressed twice', async () => {
+    answerRequests({ createMs: 5_000 });
+    renderPage();
+    submitBucket();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create bucket' }));
+
+    expect(getRequestedPaths().filter((path) => path === '/buckets')).toHaveLength(1);
+  });
+
+  it('shows no spinner on the button while the create is out', () => {
+    answerRequests({ createMs: 5_000 });
+    renderPage();
+
+    submitBucket();
+
+    expect(screen.getByRole('button', { name: 'Create bucket' })).toHaveAttribute(
+      'aria-busy',
+      'true',
+    );
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('loads the new bucket and the keys that reach it before opening its page', async () => {
+    answerRequests({ createMs: 100, pageMs: 600 });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(qc);
+    submitBucket();
+
+    // The page's reads answer at 700ms, inside the modal that opened at 400ms
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+
+    expect({
+      bucket: qc.getQueryData(queryKeys.bucket(BUCKET, S3_REGION)),
+      keys: qc.getQueryData(queryKeys.bucketAccessKeys(BUCKET, S3_REGION)),
+    }).toStrictEqual({ bucket: REGION_BUCKET_DETAILS, keys: BUCKET_KEYS });
+  });
+
+  it('fills in the new bucket as empty without asking for its objects or usage', async () => {
+    answerRequests({ createMs: 100 });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage(qc);
+    submitBucket();
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+
+    expect({
+      usage: qc.getQueryData(queryKeys.bucketAnalytics(BUCKET, S3_REGION)),
+      objects: qc.getQueryData(
+        queryKeys.objectsPage({
+          bucketName: BUCKET,
+          region: S3_REGION,
+          prefix: '',
+          search: '',
+          cursor: null,
+        }),
+      ),
+      requested: getRequestedPaths(),
+    }).toStrictEqual({
+      usage: { objectCount: 0, bytesUsed: 0 },
+      objects: { versions: [], folders: [] },
+      requested: [
+        '/buckets',
+        `/buckets/${BUCKET}?region=${S3_REGION}`,
+        `/access-keys?bucket=${BUCKET}&region=${S3_REGION}`,
+      ],
+    });
+  });
+
+  it('opens the new bucket after 1.5 seconds when its page is still loading', async () => {
+    answerRequests({ createMs: 100, pageMs: 60_000 });
+    renderPage();
+    submitBucket();
+
+    await act(() => vi.advanceTimersByTimeAsync(1_599));
+    expect(mockNavigate).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(400));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+  });
+
+  it('does not ask for the keys of a role that may not list them', async () => {
+    answerRequests({ createMs: 100 });
+    renderPage(undefined, {
+      // Without keys.manage_own the server refuses the list
+      permissions: ROLE_PERMISSIONS[OrgRole.Owner].filter(
+        (permission) => permission !== 'keys.manage_own',
+      ),
+    });
+    submitBucket();
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+
+    expect(getRequestedPaths()).not.toContainEqual(expect.stringMatching(/^\/access-keys/));
+  });
+
+  it('puts the cursor back in the name field once the modal closes on a taken name', async () => {
+    answerRequests({
+      createMs: 1_000,
+      createError: Object.assign(new Error('any conflict message'), { status: 409 }),
+    });
+    renderPage();
+    submitBucket();
+    await act(() => vi.advanceTimersByTimeAsync(400));
+    await screen.findByRole('dialog');
+
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText('Bucket name')).toHaveFocus());
   });
 });

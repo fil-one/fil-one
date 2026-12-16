@@ -384,13 +384,19 @@ export const AllTokens: Story = {
                 use: 'fades out when dismissed or timed out (200ms ease-in), before the toast leaves the DOM.',
                 frames: 'to: opacity 0',
               },
-            ].map(({ name, use, frames }) => (
+              {
+                name: 'bucket-block-drop-1, -2, -3 and bucket-settle',
+                user: '.bucket-blocks-block, .bucket-blocks-bucket',
+                use: 'three blocks drop into a bucket one after another, squash a little as they land while the bucket gives under them, rest, then shrink into their bases and fade, looping every 1800ms while a bucket is created. Under reduced motion the blocks rest in the bucket, still.',
+                frames:
+                  'each block: falls from above (ease-in) → lands at 18%, 36% or 54% with a squash and rebound → rests → scale(0.6) and opacity 0 by 96%; the bucket dips 0.4 to 0.6px at each landing',
+              },
+            ].map(({ name, use, frames, user = '.toast-item' }) => (
               <div key={name} className="rounded-xl border border-zinc-200 p-5">
                 <p className="mb-3 font-mono text-xs text-zinc-400">{name}</p>
                 <p className="text-sm text-zinc-600">
-                  Used by{' '}
-                  <code className="rounded-md bg-zinc-100 px-1 py-0.5 text-xs">.toast-item</code>:{' '}
-                  {use}
+                  Used by <code className="rounded-md bg-zinc-100 px-1 py-0.5 text-xs">{user}</code>
+                  : {use}
                 </p>
                 <div className="mt-3 font-mono text-xs text-zinc-400">{frames}</div>
               </div>
