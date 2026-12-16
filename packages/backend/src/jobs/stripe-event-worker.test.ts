@@ -1319,7 +1319,7 @@ describe('stripe-event-worker handler', () => {
         mockSubscription({
           status: 'canceled',
           cancel_at: cancelAt,
-          ended_at: cancelAt,
+          ended_at: cancelAt + 60,
           metadata: {
             userId: MOCK_USER_ID,
             orgId: MOCK_ORG_ID,
@@ -1348,7 +1348,7 @@ describe('stripe-event-worker handler', () => {
         mockSubscription({
           status: 'canceled',
           cancel_at: cancelAt,
-          ended_at: cancelAt + 60,
+          ended_at: cancelAt + 3600,
           metadata: {
             userId: MOCK_USER_ID,
             orgId: MOCK_ORG_ID,

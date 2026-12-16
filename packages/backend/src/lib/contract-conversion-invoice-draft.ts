@@ -7,9 +7,11 @@
 
 import type Stripe from 'stripe';
 
+import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
+  invoiceLineFingerprint,
   invoiceMatchesApproved,
   invoiceMismatch,
   liveInvoiceLines,
@@ -28,6 +30,10 @@ export async function holdFirstInvoice(
   deps: ContractConversionDeps,
 ): Promise<void> {
   const subscriptionId = requiredSubscription(record);
+  if (record.material.charges.firstInvoiceKind === 'full_period') {
+    await acceptOwnedCycleInvoice(record, subscriptionId, deps);
+    return;
+  }
   const storedId = storedInvoiceId(record);
   if (storedId) {
     record.firstInvoice = await finishStoredDraft(storedId, record, deps);
@@ -135,27 +141,58 @@ async function finishDraft(
     await checkpointDraft(record, invoice.id, deps);
     const withLine = await addFeeLine(invoice.id, record, deps);
     const added = await loadInvoiceLines(withLine, deps);
-    rememberMismatch(withLine, record, added);
-    return storedInvoice(withLine, record, added);
+    await rememberMismatch(withLine, record, added, deps);
+    return confirmedInvoice(withLine, record, added);
   }
-  rememberMismatch(invoice, record, lines);
-  if (invoice.auto_advance !== false) {
+  await rememberMismatch(invoice, record, lines, deps);
+  const read = await deps.stripe.invoices.retrieve(invoice.id);
+  if (read.auto_advance !== false) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
-  return storedInvoice(invoice, record, lines);
+  return confirmedInvoice(read, record, lines);
 }
 
-function rememberMismatch(
+function confirmedInvoice(
   invoice: Stripe.Invoice,
   record: ConversionRecord,
   lines: Stripe.InvoiceLineItem[],
-): void {
+): StoredInvoice {
+  record.invoiceHeld = true;
+  return storedInvoice(invoice, record, lines);
+}
+
+async function rememberMismatch(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[],
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const store = conversionStore(deps.dynamo, deps.billingTableName);
   if (invoiceMatchesApproved(invoice, record, lines)) {
-    if (record.invoiceMismatch?.review === 'pending') delete record.invoiceMismatch;
+    if (record.invoiceMismatch?.review !== 'pending') return;
+    const cleared = await store.clearInvoiceMismatch({
+      orgId: record.orgId,
+      conversionId: record.conversionId,
+      version: record.version,
+    });
+    if (cleared) {
+      delete record.invoiceMismatch;
+      record.version += 1;
+    }
     return;
   }
+  if (record.invoiceMismatch && record.invoiceMismatch.review !== 'pending') return;
   const reason = invoiceMismatch(invoice, record, lines) ?? 'fee';
-  record.invoiceMismatch = mismatchState(invoice, record, reason);
+  const state = mismatchState(invoice, record, lines, reason);
+  const noted = await store.noteInvoiceMismatch({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    mismatch: state,
+    version: record.version,
+  });
+  if (!noted) return;
+  record.invoiceMismatch = state;
+  record.version += 1;
 }
 
 async function createHeldInvoice(
@@ -163,13 +200,9 @@ async function createHeldInvoice(
   subscriptionId: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  // Adoption's first full period is the cycle invoice Stripe opens. Create mode
-  // still makes and holds that first period, with the anchor one period later.
-  if (
-    record.material.mode === 'adopt' &&
-    record.material.charges.firstInvoiceKind === 'full_period'
-  ) {
-    await reserveCycleInvoice(record, subscriptionId, deps);
+  // A full period, including a comp, is Stripe's cycle invoice. No fee line.
+  if (record.material.charges.firstInvoiceKind === 'full_period') {
+    await acceptOwnedCycleInvoice(record, subscriptionId, deps);
     return;
   }
   await assertPeriodNotInvoiced(record, subscriptionId, deps);
@@ -268,8 +301,24 @@ async function addFeeLine(
     },
     { idempotencyKey: `contract-invoice-item-${record.conversionId}` },
   );
-  record.feeInvoiceItemId = createdItemId(created);
+  const itemId = createdItemId(created);
+  record.feeInvoiceItemId = itemId;
+  await rememberFeeItem(record, itemId, deps);
   return deps.stripe.invoices.retrieve(invoiceId);
+}
+
+async function rememberFeeItem(
+  record: ConversionRecord,
+  itemId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const saved = await conversionStore(deps.dynamo, deps.billingTableName).rememberFeeItem({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    itemId,
+    version: record.version,
+  });
+  if (saved) record.version += 1;
 }
 
 function createdItemId(created: unknown): string {
@@ -317,7 +366,12 @@ function belongsToConversion(invoice: Stripe.Invoice, record: ConversionRecord):
   );
 }
 
-function mismatchState(invoice: Stripe.Invoice, record: ConversionRecord, reason: string) {
+function mismatchState(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[],
+  reason: string,
+) {
   return {
     invoiceId: invoice.id,
     amountCents: String(invoice.amount_due ?? 0),
@@ -325,6 +379,12 @@ function mismatchState(invoice: Stripe.Invoice, record: ConversionRecord, reason
     currency: invoice.currency ?? record.material.terms.currency,
     reason,
     review: 'pending' as const,
+    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
+    lines: lines.map((line) => ({
+      description: line.description ?? '',
+      amountCents: String(line.amount ?? 0),
+    })),
+    lineFingerprint: invoiceLineFingerprint(lines),
   };
 }
 
@@ -346,36 +406,6 @@ function storedInvoice(
 /** The one candidate both apply and the invoice worker read and write. */
 export function storedInvoiceId(record: ConversionRecord): string | undefined {
   return record.draftInvoiceId;
-}
-
-/**
- * Comp reserves the cycle draft Stripe will open. A draft for another
- * conversion, or any draft that is not that cycle, is refused.
- */
-async function reserveCycleInvoice(
-  record: ConversionRecord,
-  subscriptionId: string,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const invoices = await invoicesOnSubscription(subscriptionId, deps);
-  const cycle = invoices.find((invoice) => coversApprovedPeriod(invoice, record));
-  for (const invoice of invoices) {
-    if (invoice.status !== 'draft' || invoice.id === cycle?.id) continue;
-    const owner = invoice.metadata?.filone_conversion_id;
-    if (owner && owner !== record.conversionId) {
-      refuseConversion('invoice_already_exists', 'A draft belongs to another conversion.');
-    }
-    if (!owner) {
-      refuseConversion('invoice_already_exists', 'An unrelated draft is already open.');
-    }
-  }
-  if (cycle && cycle.status !== 'draft') {
-    refuseConversion(
-      'invoice_already_exists',
-      'An invoice already covers the approved first period.',
-    );
-  }
-  if (cycle?.status === 'draft') await checkpointDraft(record, cycle.id, deps);
 }
 
 /** Draft, open, and paid invoices are read before a fee line is added. */

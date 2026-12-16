@@ -133,9 +133,25 @@ function extraLineMismatch(
   return undefined;
 }
 
+export function invoiceLineFingerprint(lines: Stripe.InvoiceLineItem[]): string {
+  return lines
+    .map(
+      (line) =>
+        `${line.amount ?? 0}|${line.period?.start ?? ''}|${line.period?.end ?? ''}|${line.description ?? ''}`,
+    )
+    .sort()
+    .join('\n');
+}
+
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
   const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
   if (record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId) return true;
+  if (
+    line.metadata?.filone_conversion_id === record.conversionId &&
+    line.parent?.type === 'invoice_item_details'
+  ) {
+    return true;
+  }
   const priceId = linePriceId(line);
   const itemId = lineItemId(line);
   if (record.feePriceId && priceId === record.feePriceId) return true;

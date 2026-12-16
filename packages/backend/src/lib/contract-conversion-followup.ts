@@ -50,7 +50,7 @@ export async function releaseFirstInvoice(
   const rejected = await decideMismatchReview(record, input, deps);
   if (rejected) return rejected;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
-  const reviewed = reviewedBinding(input);
+  const reviewed = reviewedBinding(record, input);
   const begun = await store.beginRelease({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -80,11 +80,14 @@ async function pendingResolved(
   return invoiceMatchesApproved(invoice, record, lines);
 }
 
-function reviewedBinding(input: {
-  review?: 'release' | 'reject';
-  invoiceId?: string;
-  reviewedAmountCents?: string;
-}): ReviewedInvoice | undefined {
+function reviewedBinding(
+  record: ConversionRecord,
+  input: {
+    review?: 'release' | 'reject';
+    invoiceId?: string;
+    reviewedAmountCents?: string;
+  },
+): ReviewedInvoice | undefined {
   if (input.review !== 'release') return undefined;
   if (!input.invoiceId || !input.reviewedAmountCents) {
     refuseConversion(
@@ -92,7 +95,19 @@ function reviewedBinding(input: {
       'review release needs the invoice id and the reviewed amount.',
     );
   }
-  return { invoiceId: input.invoiceId, amountCents: input.reviewedAmountCents };
+  const mismatch = record.invoiceMismatch;
+  if (!mismatch?.currency || !mismatch.lineFingerprint) {
+    refuseConversion(
+      'invoice_changed',
+      'The invoice changed after review. Review the current invoice before releasing it.',
+    );
+  }
+  return {
+    invoiceId: input.invoiceId,
+    amountCents: input.reviewedAmountCents,
+    currency: mismatch.currency,
+    lineFingerprint: mismatch.lineFingerprint,
+  };
 }
 
 async function decideMismatchReview(
@@ -106,6 +121,10 @@ async function decideMismatchReview(
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
   const mismatch = record.invoiceMismatch;
+  if (input.review === 'release' && (record.releasedAt || mismatch?.review === 'released')) {
+    await repairReleaseAudit(record, deps);
+    return undefined;
+  }
   if (mismatch?.review === 'rejected' && input.review === 'reject') {
     return repairRejected(record, input.actor.id, deps);
   }
@@ -144,12 +163,15 @@ async function rejectMismatch(
   if (!mismatch) {
     refuseConversion('invoice_not_held', 'This conversion has no held invoice to reject.');
   }
+  const at = deps.now.toISOString();
   const rejected = { ...mismatch, review: 'rejected' as const };
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
     mismatch: rejected,
     version: record.version,
+    now: at,
+    actorId,
   });
   if (!noted) {
     refuseConversion(
@@ -157,6 +179,11 @@ async function rejectMismatch(
       'The invoice review changed before it could be rejected.',
     );
   }
+  record.rejectedBy = actorId;
+  record.rejectedAt = at;
+  record.rejectOperationId = `reject-${mismatch.invoiceId}`;
+  record.invoiceMismatch = rejected;
+  record.version += 1;
   await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
   return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
 }

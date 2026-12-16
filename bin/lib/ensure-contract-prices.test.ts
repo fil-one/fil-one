@@ -59,6 +59,34 @@ describe('contract price setup', () => {
         spec,
       ),
     ).toBeUndefined();
+    expect(
+      foundPriceProblem(
+        {
+          id: 'price_volume',
+          livemode: false,
+          currency: 'usd',
+          billing_scheme: 'tiered',
+          tiers_mode: 'volume',
+          unit_amount: null,
+          recurring: { interval: 'month', interval_count: 1, usage_type: 'metered', meter: 'mtr' },
+          tiers: [
+            { up_to: 10, unit_amount: 0, flat_amount: 0, flat_amount_decimal: '0.0' },
+            { up_to: null, unit_amount_decimal: '12', flat_amount: 0 },
+          ],
+        },
+        {
+          currency: 'usd',
+          unitAmount: null,
+          interval: 'month',
+          usageType: 'metered',
+          meterId: 'mtr',
+          tiers: [
+            { upTo: 10, unitAmount: 0, unitAmountDecimal: null, flatAmount: 0 },
+            { upTo: null, unitAmount: null, unitAmountDecimal: '12', flatAmount: 0 },
+          ],
+        },
+      ),
+    ).toBe('tiers_mode');
   });
 
   it('keeps price creation out of the conversion', () => {

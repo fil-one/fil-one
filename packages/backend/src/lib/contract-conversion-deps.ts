@@ -63,6 +63,17 @@ export interface ConversionStripe extends ContractStripeReader {
       params?: { payment_method?: string },
       options?: { idempotencyKey?: string },
     ): Promise<Stripe.Invoice>;
+    listPayments(
+      id: string,
+      params?: { limit?: number; starting_after?: string },
+    ): Promise<{
+      data: {
+        id?: string;
+        status?: string;
+        payment?: { payment_intent?: unknown; charge?: unknown };
+      }[];
+      has_more: boolean;
+    }>;
   };
   invoiceItems: {
     create(

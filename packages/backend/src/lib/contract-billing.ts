@@ -23,9 +23,16 @@ export function isApprovedContractStop(subscription: {
   status?: string;
 }): boolean {
   const marker = subscription.metadata?.[APPROVED_STOP_METADATA_KEY];
+  if (!marker) return false;
   const ended = subscription.status === 'canceled' || typeof subscription.ended_at === 'number';
-  const instant = ended ? subscription.ended_at : subscription.cancel_at;
-  return typeof instant === 'number' && marker === String(instant);
+  if (!ended) {
+    return typeof subscription.cancel_at === 'number' && marker === String(subscription.cancel_at);
+  }
+  if (typeof subscription.cancel_at === 'number' && typeof subscription.ended_at === 'number') {
+    const gap = subscription.ended_at - subscription.cancel_at;
+    return gap >= 0 && gap <= 300 && marker === String(subscription.cancel_at);
+  }
+  return typeof subscription.ended_at === 'number' && marker === String(subscription.ended_at);
 }
 
 /**

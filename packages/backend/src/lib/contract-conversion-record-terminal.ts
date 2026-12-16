@@ -140,14 +140,11 @@ async function repairTerminal(
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return false;
   if (current.version !== input.version) {
-    if (!(await operationProven(client, tableName, current, input))) return false;
-    await clearLease(client, tableName, input.orgId, input.conversionId);
-    return true;
+    return proveAndClear(client, tableName, current, input);
   }
   if (current.state === input.state) {
-    await clearLease(client, tableName, input.orgId, input.conversionId);
     await writeRepairAudit(client, tableName, input.audit);
-    return true;
+    return proveAndClear(client, tableName, current, input);
   }
   if (current.state !== input.from) return false;
   if (input.requireNothingWritten && (current.anythingWritten || current.outcomeUncertain)) {
@@ -165,11 +162,27 @@ async function repairTerminal(
   } catch (error) {
     if (!isCanceled(error)) throw error;
     const again = await readRecord(client, tableName, input.orgId, input.conversionId);
-    if (again?.state !== input.state) return false;
-    await clearLease(client, tableName, input.orgId, input.conversionId);
+    if (!again || again.state !== input.state) return false;
     await writeRepairAudit(client, tableName, input.audit);
-    return true;
+    return proveAndClear(client, tableName, again, input);
   }
+}
+
+async function proveAndClear(
+  client: DynamoDBClient,
+  tableName: string,
+  current: ConversionRecord,
+  input: {
+    orgId: string;
+    conversionId: string;
+    state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
+    actorId: string;
+    audit?: ConversionAudit;
+  },
+): Promise<boolean> {
+  if (!(await operationProven(client, tableName, current, input))) return false;
+  await clearLease(client, tableName, input.orgId, input.conversionId);
+  return true;
 }
 
 async function operationProven(

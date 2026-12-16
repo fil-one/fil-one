@@ -113,7 +113,7 @@ export function contractCharges(
     termEndAt: term.termEndAt,
     renewalNoticeAt: term.renewalNoticeAt,
     termInvoices: term.termInvoices,
-    comped: compedInterval(extras.firstPeriod, anchor),
+    comped: compedInterval(extras.firstPeriod, anchor, extras.signingDate),
     firstInvoiceKind: stubFeeCents === '0' ? 'full_period' : 'stub',
     ...invoicePlan({
       terms,
@@ -138,8 +138,9 @@ function invoicePlan(input: {
 }): Pick<ContractCharges, 'firstInvoice' | 'nextAutomatic'> {
   const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now, firstPeriod } = input;
   const dueDate = dueDateFor(terms, anchor, now, firstPeriod);
-  const period = servicePeriod(terms, anchor, stubFeeCents === '0' ? 'full_period' : 'stub');
-  if (stubFeeCents === '0') {
+  const kind = stubFeeCents === '0' ? 'full_period' : 'stub';
+  const period = servicePeriod(terms, anchor, kind);
+  if (kind === 'full_period') {
     return {
       firstInvoice: {
         amountCents: periodFeeCents,
@@ -155,7 +156,12 @@ function invoicePlan(input: {
           },
         ],
       },
-      nextAutomatic: null,
+      // The first fee is Stripe's cycle invoice. The one after it is automatic.
+      nextAutomatic: {
+        at: period.end,
+        amountCents: periodFeeCents,
+        description: periodDescription(terms),
+      },
     };
   }
   return {
@@ -210,24 +216,31 @@ function termPlan(
   termInvoices: { at: string; amountCents: string }[];
 } {
   const termEndAt = addUtcMonths(anchor.anchorAt, termYears * 12);
-  if (terms.contractEndDate !== termEndAt.slice(0, 10)) {
-    refuseConversion('invalid_input', 'contractEndDate must be the billing anchor plus the term.');
+  const termEndDay = termEndAt.slice(0, 10);
+  if (
+    terms.contractEndDate !== termEndDay &&
+    terms.contractEndDate !== previousUtcDay(termEndDay)
+  ) {
+    refuseConversion(
+      'invalid_input',
+      'contractEndDate must be the billing anchor plus the term, or the day before.',
+    );
   }
   const stopAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
-  if (stopAt !== null && stopAt < anchor.anchorAt) {
-    refuseConversion('invalid_input', 'stopDate must be on or after the billing anchor.');
-  }
-  if (stopAt !== null && stopAt > termEndAt) {
-    refuseConversion('invalid_input', 'stopDate must fall on or before the term end.');
-  }
+  assertStop({
+    stopAt,
+    anchorAt: anchor.anchorAt,
+    termEndAt,
+    cadence: terms.billingCadence,
+    termYears,
+  });
   const cancelAt = terms.autoRenew ? null : (stopAt ?? termEndAt);
   if (cancelAt !== null && cancelAt <= now.toISOString()) {
     refuseConversion('invalid_input', 'stopDate is already past.');
   }
-  const months = terms.billingCadence === 'annual' ? 12 : 1;
   const count = terms.billingCadence === 'annual' ? termYears : termYears * 12;
   const termInvoices = Array.from({ length: count }, (_, index) => ({
-    at: addUtcMonths(anchor.anchorAt, index * months),
+    at: periodAt(anchor.anchorAt, index, terms.billingCadence),
     amountCents: terms.amountCents,
   })).filter((invoice) => stopAt === null || invoice.at < stopAt);
   return {
@@ -239,15 +252,68 @@ function termPlan(
   };
 }
 
-/** The signing-month days before the anchor. A comp waives only that interval. */
+function assertStop(input: {
+  stopAt: string | null;
+  anchorAt: string;
+  termEndAt: string;
+  cadence: 'monthly' | 'annual';
+  termYears: 1 | 2 | 3;
+}): void {
+  const { stopAt, anchorAt, termEndAt, cadence, termYears } = input;
+  if (stopAt === null) return;
+  if (stopAt < anchorAt) {
+    refuseConversion('invalid_input', 'stopDate must be on or after the billing anchor.');
+  }
+  if (stopAt > termEndAt) {
+    refuseConversion('invalid_input', 'stopDate must fall on or before the term end.');
+  }
+  if (stopAt <= anchorAt) {
+    refuseConversion('invalid_input', 'stopDate must be after the first paid period.');
+  }
+  const count = cadence === 'annual' ? termYears : termYears * 12;
+  const boundaries = [
+    ...Array.from({ length: count }, (_, index) => periodAt(anchorAt, index, cadence)),
+    termEndAt,
+  ];
+  if (!boundaries.includes(stopAt)) {
+    refuseConversion('invalid_input', 'stopDate must be a period boundary.');
+  }
+}
+
+/**
+ * Days a comp waives, from the approved signing date through the day before
+ * the anchor. The preview clock is not that date.
+ */
 function compedInterval(
   firstPeriod: ContractConversionExtras['firstPeriod'],
   anchor: ContractAnchor,
+  signingDate: string | undefined,
 ): { from: string; through: string; days: number } | null {
-  if (firstPeriod !== 'comp' || anchor.stubDays <= 0) return null;
-  const [year, month] = anchor.signingDate.split('-').map(Number);
-  const through = `${anchor.signingDate.slice(0, 8)}${String(daysInMonth(year ?? 0, month ?? 1)).padStart(2, '0')}`;
-  return { from: anchor.signingDate, through, days: anchor.stubDays };
+  if (firstPeriod !== 'comp') return null;
+  if (!signingDate) {
+    refuseConversion('invalid_input', 'signingDate is required when the first period is comped.');
+  }
+  const through = previousUtcDay(anchor.anchorAt.slice(0, 10));
+  if (signingDate > through || signingDate.slice(0, 7) !== through.slice(0, 7)) {
+    refuseConversion(
+      'invalid_input',
+      'signingDate must fall in the month before the billing anchor.',
+    );
+  }
+  const fromDay = Number(signingDate.slice(8, 10));
+  const throughDay = Number(through.slice(8, 10));
+  return { from: signingDate, through, days: throughDay - fromDay + 1 };
+}
+
+function previousUtcDay(day: string): string {
+  const [year, month, date] = day.split('-').map(Number);
+  const value = new Date(Date.UTC(year ?? 0, (month ?? 1) - 1, date ?? 1));
+  value.setUTCDate(value.getUTCDate() - 1);
+  return value.toISOString().slice(0, 10);
+}
+
+function periodAt(anchorAt: string, index: number, cadence: 'monthly' | 'annual'): string {
+  return addUtcMonths(anchorAt, index * (cadence === 'annual' ? 12 : 1));
 }
 
 function addUtcMonths(iso: string, months: number): string {
@@ -276,7 +342,7 @@ function servicePeriod(
   if (kind === 'full_period') {
     return {
       start: anchor.anchorAt,
-      end: subscriptionBillingAnchor(anchor.anchorAt, terms.billingCadence, null),
+      end: periodAt(anchor.anchorAt, 1, terms.billingCadence),
     };
   }
   const [year, month, day] = anchor.signingDate.split('-').map(Number);
@@ -400,12 +466,12 @@ function phoenixInstantFromDay(day: string): string {
 }
 
 /**
- * When Stripe should generate its own invoice.
+ * One period after the contract anchor.
  *
- * A subscription's first invoice is finalized immediately, and a card
- * subscription is charged then. The held invoice is one this conversion
- * creates as a draft. Stripe's anchor is the next automatic invoice, one
- * period after the contract anchor when the first invoice is that whole period.
+ * Stripe's billing_cycle_anchor is the contract anchor itself. This instant is
+ * the end of that first period, and the next automatic invoice. An anchor a
+ * further period out is past the next natural billing date once the monthly
+ * meter is on the subscription.
  */
 export function subscriptionBillingAnchor(
   anchorAt: string,

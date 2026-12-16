@@ -26,11 +26,11 @@ export async function writeRejectedAudit(
 ): Promise<void> {
   await writeAudit(record, deps, {
     kind: 'release',
-    actorId,
-    at: deps.now.toISOString(),
+    actorId: record.rejectedBy ?? actorId,
+    at: record.rejectedAt ?? deps.now.toISOString(),
     outcome: 'rejected',
     attempt: record.attempt,
-    operationId: `reject-${invoiceId}`,
+    operationId: record.rejectOperationId ?? `reject-${invoiceId}`,
   });
 }
 

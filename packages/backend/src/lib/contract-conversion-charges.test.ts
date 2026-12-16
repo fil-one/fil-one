@@ -363,5 +363,48 @@ describe('parseConversionRequest', () => {
         NOW,
       ),
     ).toThrow(expect.objectContaining({ code: 'invalid_input' }));
+    expect(() =>
+      contractCharges(
+        terms({ autoRenew: false, stopDate: '2027-01-01', contractEndDate: '2028-01-01' }),
+        extras,
+        anchor,
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ message: expect.stringContaining('first paid period') }));
+    expect(() =>
+      contractCharges(
+        terms({ autoRenew: false, stopDate: '2027-06-15', contractEndDate: '2028-01-01' }),
+        extras,
+        anchor,
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ message: expect.stringContaining('period boundary') }));
+    const dayBefore = contractCharges(
+      terms({ contractEndDate: '2027-12-31' }),
+      extras,
+      anchor,
+      NOW,
+    );
+    expect(dayBefore.termEndAt).toBe('2028-01-01T15:00:00.000Z');
+  });
+
+  it('shows the following period when the first invoice is the whole period', () => {
+    const now = new Date('2027-01-01T14:00:00.000Z');
+    const anchor = contractAnchor(now);
+    const charges = contractCharges(
+      terms({ contractStartDate: '2027-01-01' }),
+      extras,
+      anchor,
+      now,
+    );
+    expect(charges.firstInvoiceKind).toBe('full_period');
+    expect(charges.nextAutomatic).toMatchObject({
+      at: '2027-02-01T15:00:00.000Z',
+      amountCents: '120000',
+    });
+    expect(charges.termInvoices[0]).toStrictEqual({
+      at: anchor.anchorAt,
+      amountCents: '120000',
+    });
   });
 });

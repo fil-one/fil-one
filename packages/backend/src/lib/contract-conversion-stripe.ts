@@ -46,6 +46,12 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
         stripe.invoices.sendInvoice(id, {}, idempotency(options?.idempotencyKey)),
       pay: (id, params, options) =>
         stripe.invoices.pay(id, params, idempotency(options?.idempotencyKey)),
+      listPayments: (id, params) =>
+        stripe.invoicePayments.list({
+          invoice: id,
+          limit: params?.limit,
+          starting_after: params?.starting_after,
+        }),
     },
     invoiceItems: {
       create: (params, options) =>

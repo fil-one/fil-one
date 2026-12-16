@@ -159,7 +159,6 @@ function tieredOverageMatches(
   rate: string,
   meterId: string,
 ): boolean {
-  if (price.billing_scheme !== 'tiered' || price.tiers_mode !== 'graduated') return false;
   const includedUnitsForCap = includedUnits(record.material.extras.capTb);
   const problem = priceShapeProblem(price, {
     currency: record.material.terms.currency,
@@ -172,8 +171,7 @@ function tieredOverageMatches(
       { upTo: null, unitAmount: null, unitAmountDecimal: overageUnitAmount(rate), flatAmount: 0 },
     ],
   });
-  if (problem) return false;
-  return flatAmountClear(price.tiers?.[0]) && flatAmountClear(price.tiers?.[1]);
+  return problem === undefined;
 }
 
 /**
@@ -209,30 +207,37 @@ function tierProblem(
   price: ReusablePrice,
   tiers: NonNullable<ContractPriceSpec['tiers']>,
 ): string | undefined {
+  if (price.billing_scheme !== 'tiered') return 'billing_scheme';
+  if (price.tiers_mode !== 'graduated') return 'tiers_mode';
   const actual = price.tiers ?? [];
   if (actual.length !== tiers.length) return 'tiers';
   for (const [index, want] of tiers.entries()) {
-    const got = actual[index];
-    if (!got) return 'tiers';
-    if ((got.up_to ?? null) !== want.upTo) return 'tiers';
-    if ((got.flat_amount ?? 0) !== (want.flatAmount ?? 0)) return 'flat_amount';
-    if (want.unitAmount !== null && got.unit_amount !== want.unitAmount) return 'tier_amount';
-    if (
-      want.unitAmountDecimal !== null &&
-      String(got.unit_amount_decimal ?? '') !== want.unitAmountDecimal
-    ) {
-      return 'tier_amount';
-    }
+    const problem = tierEntryProblem(actual[index], want);
+    if (problem) return problem;
   }
   return undefined;
 }
 
-function flatAmountClear(
-  tier: { flat_amount?: number | null; flat_amount_decimal?: string | null } | undefined,
-): boolean {
-  if (!tier) return false;
-  if ((tier.flat_amount ?? 0) !== 0) return false;
-  return tier.flat_amount_decimal == null || tier.flat_amount_decimal === '0';
+function tierEntryProblem(
+  got: NonNullable<ReusablePrice['tiers']>[number] | undefined,
+  want: NonNullable<ContractPriceSpec['tiers']>[number],
+): string | undefined {
+  if (!got) return 'tiers';
+  if ((got.up_to ?? null) !== want.upTo) return 'tiers';
+  if ((got.flat_amount ?? 0) !== (want.flatAmount ?? 0)) return 'flat_amount';
+  if (!flatDecimalClear(got.flat_amount_decimal)) return 'flat_amount_decimal';
+  if (want.unitAmount !== null && got.unit_amount !== want.unitAmount) return 'tier_amount';
+  if (
+    want.unitAmountDecimal !== null &&
+    String(got.unit_amount_decimal ?? '') !== want.unitAmountDecimal
+  ) {
+    return 'tier_amount';
+  }
+  return undefined;
+}
+
+function flatDecimalClear(value: string | null | undefined): boolean {
+  return value == null || value === '0' || value === '0.0';
 }
 
 /**

@@ -98,6 +98,7 @@ export function holdInvokeAlert(payload: Uint8Array | undefined): string | undef
 function incompleteHold(
   functionError: string | undefined,
   payload: Uint8Array | undefined,
+  requestedInvoiceId: string,
 ): boolean {
   if (functionError) return false;
   if (!payload || payload.length === 0) return true;
@@ -108,10 +109,10 @@ function incompleteHold(
     return true;
   }
   if (typeof body === 'object' && body !== null && 'ok' in body && body.ok === false) return false;
-  return !completeHold(payload);
+  return !completeHold(payload, requestedInvoiceId);
 }
 
-function completeHold(payload: Uint8Array | undefined): boolean {
+function completeHold(payload: Uint8Array | undefined, requestedInvoiceId: string): boolean {
   if (!payload || payload.length === 0) return false;
   let body: unknown;
   try {
@@ -128,7 +129,7 @@ function completeHold(payload: Uint8Array | undefined): boolean {
     body.action === 'hold_invoice' &&
     'invoiceId' in body &&
     typeof body.invoiceId === 'string' &&
-    body.invoiceId !== '' &&
+    body.invoiceId === requestedInvoiceId &&
     'held' in body &&
     typeof body.held === 'boolean'
   );
@@ -183,13 +184,13 @@ export function conversionHoldInvoker(functionName: string | undefined): {
         }),
       );
       const failure = holdInvokeFailure(response.FunctionError, response.Payload);
-      if (failure && !incompleteHold(response.FunctionError, response.Payload)) {
+      if (failure && !incompleteHold(response.FunctionError, response.Payload, payload.invoiceId)) {
         throw new Error(`hold_invoice failed: ${failure}`);
       }
       if (failure) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);
       if (alert) return { alert };
-      if (!completeHold(response.Payload)) return { alert: 'hold_incomplete' };
+      if (!completeHold(response.Payload, payload.invoiceId)) return { alert: 'hold_incomplete' };
       return {};
     },
   };

@@ -5,6 +5,8 @@
 
 import type Stripe from 'stripe';
 
+import { alertContractBillingIssue, ContractBillingAlertKind } from './contract-billing-alert.ts';
+import { cycleDraftProblem } from './contract-conversion-cycle.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   holdUnmarkedDrafts,
@@ -12,7 +14,11 @@ import {
   unmarkedDraftCount,
 } from './contract-conversion-invoice-draft.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { invoiceMismatch, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import {
+  invoiceLineFingerprint,
+  invoiceMismatch,
+  loadInvoiceLines,
+} from './contract-conversion-invoice-match.ts';
 import {
   conversionStore,
   type ConversionAudit,
@@ -37,14 +43,11 @@ export async function holdContractInvoice(
     return holdWhileApplyIsOff(record, input.invoiceId);
   }
   const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
-  assertInvoiceOwner(record, invoice);
-  const storedId = storedInvoiceId(record);
-  if (storedId && storedId !== invoice.id) return heldResult(invoice.id, false);
-  if (record.firstInvoice && record.firstInvoice.id !== invoice.id) {
-    return heldResult(invoice.id, false);
-  }
-  if (invoice.status !== 'draft') return redeliveredDraft(record, invoice);
-  assertDraftHold(record, invoice);
+  const blocked = blockedHold(record, invoice);
+  if (blocked) return blocked;
+  const fullPeriod = await fullPeriodHold(record, invoice, deps);
+  if (fullPeriod) return fullPeriod;
+  assertDraftHold(invoice);
   const candidate = await onlyAdoptedCandidate(record, invoice, deps);
   if (candidate === 'ambiguous') {
     return heldAlert(invoice.id, 'adopted_invoice_ambiguous');
@@ -79,12 +82,37 @@ async function finishHold(
   alert?: string;
 }> {
   try {
-    const held = await holdDraft(invoice, record, deps);
-    return reportHeld(record, held, deps);
+    await holdDraft(invoice, record, deps);
+    const read = await deps.stripe.invoices.retrieve(invoice.id);
+    if (read.auto_advance !== false) {
+      throw new Error('The Stripe hold did not stick.');
+    }
+    record.invoiceHeld = true;
+    if (record.firstInvoice) record.firstInvoice.waitingForRelease = true;
+    const confirmed = await conversionStore(deps.dynamo, deps.billingTableName).confirmHold({
+      orgId: record.orgId,
+      conversionId: record.conversionId,
+      invoice: record.firstInvoice ?? storedFirst(read, record),
+      version: record.version,
+    });
+    if (confirmed) record.version += 1;
+    return reportHeld(record, read, deps);
   } catch (error) {
     if (error instanceof ContractConversionRefused) throw error;
-    return heldAlert(invoice.id, 'first_invoice_not_held');
+    await alertHoldFailed(record, invoice.id);
+    throw error;
   }
+}
+
+async function alertHoldFailed(record: ConversionRecord, invoiceId: string): Promise<void> {
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+    eventType: 'invoice.created',
+    orgId: record.orgId,
+    subscriptionId: record.stripeSubscriptionId,
+    invoiceId,
+    reason: 'first_invoice_not_held',
+  });
 }
 
 async function claimCandidate(
@@ -99,7 +127,10 @@ async function claimCandidate(
     invoiceId: invoice.id,
     version: record.version,
   });
-  if (claimed === 'claimed' || claimed === 'same') record.draftInvoiceId = invoice.id;
+  if (claimed === 'claimed' || claimed === 'same') {
+    record.draftInvoiceId = invoice.id;
+    record.firstInvoice = storedFirst(invoice, record);
+  }
   if (claimed === 'claimed') record.version += 1;
   if (claimed === 'same') {
     const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
@@ -123,6 +154,7 @@ function redeliveredDraft(
   ) {
     return heldAlert(invoice.id, 'invoice_not_draft');
   }
+  if (releasedRedelivery(record, invoice)) return heldResult(invoice.id, false);
   if (record.firstInvoice?.id === invoice.id || record.draftInvoiceId === invoice.id) {
     return heldAlert(invoice.id, 'invoice_not_draft');
   }
@@ -207,6 +239,7 @@ async function onlyAdoptedCandidate(
   deps: ContractConversionDeps,
 ): Promise<boolean | 'ambiguous'> {
   if (record.material.mode !== 'adopt' || isTaggedFirst(invoice, record)) return true;
+  if (record.material.charges.firstInvoiceKind === 'full_period') return true;
   if (!record.stripeSubscriptionId) return false;
   const count = await unmarkedDraftCount(record.stripeSubscriptionId, record, deps);
   if (count > 1) {
@@ -226,16 +259,10 @@ async function alertHeldMismatch(
   action: 'hold_invoice';
   held: true;
   invoiceId: string;
-  alert: string;
+  alert?: string;
 }> {
-  const state = {
-    invoiceId: invoice.id,
-    amountCents: String(invoice.amount_due ?? 0),
-    approvedAmountCents: record.material.charges.firstInvoice.amountCents,
-    currency: invoice.currency ?? record.material.terms.currency,
-    reason: mismatch,
-    review: 'pending' as const,
-  };
+  const lines = await loadInvoiceLines(invoice, deps);
+  const state = mismatchSnapshot(invoice, record, lines, mismatch);
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -243,6 +270,16 @@ async function alertHeldMismatch(
     version: record.version,
   });
   if (!noted) {
+    const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+      record.orgId,
+      record.conversionId,
+    );
+    if (
+      fresh?.invoiceMismatch?.review === 'rejected' ||
+      fresh?.invoiceMismatch?.review === 'released'
+    ) {
+      return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
+    }
     refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
   }
   record.invoiceMismatch = state;
@@ -268,7 +305,29 @@ function storedFirst(invoice: Stripe.Invoice, record: ConversionRecord): StoredI
       description: line.description ?? '',
       amountCents: String(line.amount ?? 0),
     })),
-    waitingForRelease: true,
+    waitingForRelease: false,
+  };
+}
+
+function mismatchSnapshot(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[],
+  reason: string,
+) {
+  return {
+    invoiceId: invoice.id,
+    amountCents: String(invoice.amount_due ?? 0),
+    approvedAmountCents: record.material.charges.firstInvoice.amountCents,
+    currency: invoice.currency ?? record.material.terms.currency,
+    reason,
+    review: 'pending' as const,
+    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
+    lines: lines.map((line) => ({
+      description: line.description ?? '',
+      amountCents: String(line.amount ?? 0),
+    })),
+    lineFingerprint: invoiceLineFingerprint(lines),
   };
 }
 
@@ -307,12 +366,53 @@ function assertInvoiceOwner(record: ConversionRecord, invoice: Stripe.Invoice): 
   }
 }
 
-function assertDraftHold(record: ConversionRecord, invoice: Stripe.Invoice): void {
+function blockedHold(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+):
+  | { ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string; alert?: string }
+  | undefined {
+  if (releasedRedelivery(record, invoice)) return heldResult(invoice.id, false);
+  assertInvoiceOwner(record, invoice);
+  const storedId = storedInvoiceId(record);
+  if (storedId && storedId !== invoice.id) return heldResult(invoice.id, false);
+  if (record.firstInvoice && record.firstInvoice.id !== invoice.id) {
+    return heldResult(invoice.id, false);
+  }
+  if (invoice.status !== 'draft') return redeliveredDraft(record, invoice);
+  return undefined;
+}
+
+async function fullPeriodHold(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<
+  { ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string; alert?: string } | undefined
+> {
+  if (record.material.charges.firstInvoiceKind !== 'full_period') return undefined;
+  const problem = await cycleDraftProblem(record, invoice, deps);
+  if (problem === 'foreign') {
+    refuseConversion('invoice_not_held', 'The invoice belongs to a different conversion.');
+  }
+  if (problem === 'empty') return heldAlert(invoice.id, 'invoice_empty');
+  if (problem === 'unrelated') return heldResult(invoice.id, false);
+  return undefined;
+}
+
+function releasedRedelivery(record: ConversionRecord, invoice: Stripe.Invoice): boolean {
+  return (
+    record.firstInvoice?.id === invoice.id &&
+    record.firstInvoice.waitingForRelease === false &&
+    (record.invoiceHeld === true ||
+      record.releasedAt !== undefined ||
+      record.firstInvoice.releasedAt !== undefined)
+  );
+}
+
+function assertDraftHold(invoice: Stripe.Invoice): void {
   if (invoice.status !== 'draft') {
     refuseConversion('invoice_not_draft', 'Only a draft invoice can be held.');
-  }
-  if (record.firstInvoice?.id === invoice.id && !record.firstInvoice.waitingForRelease) {
-    refuseConversion('invoice_already_released', 'A released invoice is not put back on hold.');
   }
 }
 

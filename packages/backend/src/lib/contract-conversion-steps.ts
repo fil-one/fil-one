@@ -357,6 +357,7 @@ async function updateCustomer(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
   const customerId = record.material.snapshot.storedStripeCustomerId;
   const changes = record.material.customerChanges;
   if (changes.email) await deps.stripe.customers.update(customerId, { email: changes.email.to });

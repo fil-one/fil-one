@@ -14,12 +14,14 @@ import {
 import {
   beginStoredRelease,
   claimStoredFirstInvoice,
+  confirmStoredHold,
   clearStoredInvoiceMismatch,
   clearStoredReleaseClaim,
   finishStoredRelease,
   markStoredReleasePayment,
   noteStoredInvoiceMismatch,
   rememberStoredDraft,
+  rememberStoredFeeItem,
 } from './contract-conversion-record-release.ts';
 import { claimRecord } from './contract-conversion-record-claim.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
@@ -62,6 +64,10 @@ export interface InvoiceMismatchState {
   currency: string;
   reason: string;
   review: 'pending' | 'rejected' | 'released';
+  /** The invoice that was compared, so a later event cannot shrink the snapshot. */
+  dueDate?: string | null;
+  lines?: { description: string; amountCents: string }[];
+  lineFingerprint?: string;
 }
 
 export interface ConversionRecord {
@@ -99,6 +105,11 @@ export interface ConversionRecord {
   feeSubscriptionItemId?: string;
   /** The invoice item created for a stub fee. The stub line matches this id. */
   feeInvoiceItemId?: string;
+  /** True only after a read-back shows the held draft has auto_advance false. */
+  invoiceHeld?: boolean;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectOperationId?: string;
   /** The metered price and item a zero usage line has to match. */
   meteredPriceId?: string;
   meteredSubscriptionItemId?: string;
@@ -150,6 +161,13 @@ export interface ConversionStore {
     invoiceId: string;
     version: number;
   }): Promise<'saved' | 'same' | 'other' | 'lost'>;
+  /** Stores the fee invoice item id as soon as Stripe returns it. */
+  rememberFeeItem(input: {
+    orgId: string;
+    conversionId: string;
+    itemId: string;
+    version: number;
+  }): Promise<boolean>;
   /** Drops a pending mismatch after a later compare matches the approved invoice. */
   clearInvoiceMismatch(input: {
     orgId: string;
@@ -162,6 +180,8 @@ export interface ConversionStore {
     conversionId: string;
     mismatch: InvoiceMismatchState;
     version: number;
+    now?: string;
+    actorId?: string;
   }): Promise<boolean>;
   /** Records the first invoice once. `other` means a different invoice already won. */
   claimFirstInvoice(input: {
@@ -171,6 +191,13 @@ export interface ConversionStore {
     invoiceId: string;
     version: number;
   }): Promise<'claimed' | 'same' | 'other'>;
+  /** Marks the claimed invoice held after Stripe read back auto_advance false. */
+  confirmHold(input: {
+    orgId: string;
+    conversionId: string;
+    invoice: StoredInvoice;
+    version: number;
+  }): Promise<boolean>;
   /** One release at a time. `already` keeps the original actor. */
   beginRelease(input: {
     orgId: string;
@@ -178,7 +205,12 @@ export interface ConversionStore {
     actorId: string;
     now: Date;
     /** When set, the claim requires this pending mismatch, so reject cannot win too. */
-    reviewed?: { invoiceId: string; amountCents: string };
+    reviewed?: {
+      invoiceId: string;
+      amountCents: string;
+      currency: string;
+      lineFingerprint: string;
+    };
   }): Promise<'claimed' | 'already' | 'unavailable'>;
   finishRelease(input: {
     orgId: string;
@@ -237,9 +269,11 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     claim: (input) => claimRecord(client, tableName, input),
     release: (orgId, conversionId) => releaseLease(client, tableName, orgId, conversionId),
     rememberDraft: (input) => rememberStoredDraft(client, tableName, input),
+    rememberFeeItem: (input) => rememberStoredFeeItem(client, tableName, input),
     noteInvoiceMismatch: (input) => noteStoredInvoiceMismatch(client, tableName, input),
     clearInvoiceMismatch: (input) => clearStoredInvoiceMismatch(client, tableName, input),
     claimFirstInvoice: (input) => claimStoredFirstInvoice(client, tableName, input),
+    confirmHold: (input) => confirmStoredHold(client, tableName, input),
     beginRelease: (input) => beginStoredRelease(client, tableName, input),
     finishRelease: (input) => finishStoredRelease(client, tableName, input),
     markReleasePayment: (input) => markStoredReleasePayment(client, tableName, input),
@@ -370,7 +404,13 @@ async function writeRecord(
   const values: Record<string, unknown> = { ':seen': seen, ':version': next };
   const sets = ['#version = :version'];
   for (const [key, value] of Object.entries(record)) {
-    if (CARD_FIELDS.has(key) || KEY_FIELDS.has(key) || key === 'version' || value === undefined) {
+    if (
+      CARD_FIELDS.has(key) ||
+      KEY_FIELDS.has(key) ||
+      key === 'version' ||
+      key === 'invoiceMismatch' ||
+      value === undefined
+    ) {
       continue;
     }
     names[`#${key}`] = key;
@@ -379,8 +419,7 @@ async function writeRecord(
   }
   const stale =
     record.state === 'succeeded' ? FAILURE_FIELDS.filter((key) => record[key] === undefined) : [];
-  const dropMismatch = record.invoiceMismatch === undefined ? ['invoiceMismatch'] : [];
-  const removed = [...stale, ...dropMismatch];
+  const removed = stale;
   const remove = removed.length > 0 ? ` REMOVE ${removed.join(', ')}` : '';
   await client.send(
     new UpdateItemCommand({

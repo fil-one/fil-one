@@ -11,6 +11,7 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
   assertApprovedInvoice,
+  invoiceLineFingerprint,
   invoiceMatchesApproved,
   loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
@@ -20,6 +21,8 @@ import { refuseConversion } from './contract-conversion-terms.ts';
 export interface ReviewedInvoice {
   invoiceId: string;
   amountCents: string;
+  currency: string;
+  lineFingerprint: string;
 }
 
 export type ReleaseCollection =
@@ -52,7 +55,7 @@ async function assertReleaseAmount(
   reviewed: ReviewedInvoice | undefined,
 ): Promise<void> {
   if (reviewed) {
-    assertReviewedSnapshot(invoice, reviewed);
+    await assertReviewedSnapshot(invoice, reviewed, deps);
     return;
   }
   const lines = await loadInvoiceLines(invoice, deps);
@@ -78,6 +81,7 @@ async function collectCardInvoice(
     current = await recheckAfterFinalize(record, current, deps, reviewed);
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
     if (current.status === 'open') {
+      await assertOwnReleaseClaim(record, deps);
       current = await payWithApprovedMethod(record, current, deps);
     }
   } catch (error) {
@@ -123,14 +127,26 @@ async function reconcilePaidInvoice(
   const retrieved = await deps.stripe.invoices.retrieve(invoice.id, {
     expand: ['payments.data.payment.payment_intent', 'payments.data.payment.charge'],
   });
-  const expanded = await expandPaymentIntents(retrieved, deps);
-  const paid = succeededPayments(expanded);
-  if (paid.length !== 1) {
+  if (retrieved.status !== 'paid' || retrieved.amount_remaining !== 0) {
+    refuseConversion('invoice_amount_mismatch', 'The invoice was not paid in full.');
+  }
+  const payments = await allPayments(retrieved, deps);
+  const expanded = await expandPaymentIntents(
+    { ...retrieved, payments: { data: payments } as Stripe.Invoice['payments'] },
+    deps,
+  );
+  const entries = invoicePayments(expanded);
+  const paidEntries = entries.filter((entry) => entry.status === 'paid');
+  if (paidEntries.length !== 1) {
     refuseConversion(
       'invoice_amount_mismatch',
       'The invoice was not paid by one succeeded payment for the approved amount.',
     );
   }
+  const paid = succeededPayments({
+    ...expanded,
+    payments: { data: paidEntries },
+  } as Stripe.Invoice);
   const [only] = paid;
   if (!only || only.method !== approvedPaymentMethod(record)) {
     refuseConversion(
@@ -158,7 +174,7 @@ async function recheckAfterFinalize(
 ): Promise<Stripe.Invoice> {
   const live = await deps.stripe.invoices.retrieve(invoice.id);
   if (reviewed) {
-    assertReviewedSnapshot(live, reviewed);
+    await assertReviewedSnapshot(live, reviewed, deps);
     return live;
   }
   const lines = await loadInvoiceLines(live, deps);
@@ -227,6 +243,7 @@ function paidCharge(
 }
 
 function invoicePayments(invoice: Stripe.Invoice): {
+  id?: string;
   status?: string;
   payment?: { payment_intent?: unknown; charge?: unknown };
 }[] {
@@ -274,6 +291,7 @@ async function sendEmailedInvoice(
   current = await recheckAfterFinalize(record, current, deps, reviewed);
   if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
   try {
+    await assertOwnReleaseClaim(record, deps);
     current = await deps.stripe.invoices.sendInvoice(current.id, {
       idempotencyKey: `contract-invoice-send-${record.conversionId}`,
     });
@@ -292,24 +310,90 @@ async function stillReviewed(
 ): Promise<Stripe.Invoice> {
   if (!reviewed) return invoice;
   const live = await deps.stripe.invoices.retrieve(invoice.id);
-  assertReviewedSnapshot(live, reviewed);
+  await assertReviewedSnapshot(live, reviewed, deps);
   return live;
 }
 
-function assertReviewedSnapshot(invoice: Stripe.Invoice, reviewed: ReviewedInvoice): void {
+async function assertReviewedSnapshot(
+  invoice: Stripe.Invoice,
+  reviewed: ReviewedInvoice,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const lines = await loadInvoiceLines(invoice, deps);
   const amount = String(invoice.amount_due ?? '');
   const total =
     invoice.total === undefined || invoice.total === null ? amount : String(invoice.total);
   if (
     invoice.id !== reviewed.invoiceId ||
     amount !== reviewed.amountCents ||
-    total !== reviewed.amountCents
+    total !== reviewed.amountCents ||
+    invoice.currency !== reviewed.currency ||
+    invoiceLineFingerprint(lines) !== reviewed.lineFingerprint
   ) {
     refuseConversion(
       'invoice_changed',
       'The invoice changed after review. Review the current invoice before releasing it.',
     );
   }
+}
+
+async function assertOwnReleaseClaim(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  const until = fresh?.releasingUntil;
+  const open = typeof until === 'string' && until >= deps.now.toISOString();
+  if (
+    !fresh ||
+    fresh.releasedAt ||
+    !open ||
+    fresh.releasingBy !== record.releasingBy ||
+    fresh.releaseOperationId !== record.releaseOperationId ||
+    fresh.firstInvoice?.waitingForRelease !== true
+  ) {
+    refuseConversion('release_not_ready', 'The release claim is no longer this attempt.');
+  }
+}
+
+async function allPayments(
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<
+  { id?: string; status?: string; payment?: { payment_intent?: unknown; charge?: unknown } }[]
+> {
+  const page = invoice.payments;
+  if (!page?.data) {
+    refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+  }
+  const data: {
+    id?: string;
+    status?: string;
+    payment?: { payment_intent?: unknown; charge?: unknown };
+  }[] = [...page.data];
+  let hasMore = page.has_more === true;
+  let guard = 0;
+  while (hasMore) {
+    guard += 1;
+    const cursor = data.at(-1)?.id;
+    if (!cursor || guard > 20) {
+      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+    }
+    const next = await deps.stripe.invoices.listPayments(invoice.id, {
+      starting_after: cursor,
+      limit: 100,
+    });
+    const first = next.data[0]?.id;
+    if (next.data.length === 0 || (first && data.some((entry) => entry.id === first))) {
+      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+    }
+    data.push(...next.data);
+    hasMore = next.has_more;
+  }
+  return data;
 }
 
 async function clearPendingMismatch(

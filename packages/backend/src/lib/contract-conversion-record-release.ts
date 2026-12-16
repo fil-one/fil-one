@@ -43,6 +43,35 @@ export async function rememberStoredDraft(
   }
 }
 
+export async function rememberStoredFeeItem(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; itemId: string; version: number },
+): Promise<boolean> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression:
+          '#version = :seen AND (attribute_not_exists(feeInvoiceItemId) OR feeInvoiceItemId = :item)',
+        UpdateExpression: 'SET feeInvoiceItemId = :item, #version = :next',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':item': input.itemId,
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    return current?.feeInvoiceItemId === input.itemId;
+  }
+}
+
 export async function noteStoredInvoiceMismatch(
   client: DynamoDBClient,
   tableName: string,
@@ -51,20 +80,38 @@ export async function noteStoredInvoiceMismatch(
     conversionId: string;
     mismatch: InvoiceMismatchState;
     version: number;
+    now?: string;
+    actorId?: string;
   },
 ): Promise<boolean> {
+  const rejecting = input.mismatch.review === 'rejected';
+  const condition = rejecting
+    ? '#version = :seen AND invoiceMismatch.#review = :pending AND (attribute_not_exists(releasingUntil) OR releasingUntil < :now)'
+    : '#version = :seen AND (attribute_not_exists(invoiceMismatch) OR invoiceMismatch.#review = :pending)';
+  const names: Record<string, string> = { '#version': 'version', '#review': 'review' };
   try {
     await client.send(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
-        ConditionExpression: '#version = :seen',
-        UpdateExpression: 'SET invoiceMismatch = :mismatch, #version = :next',
-        ExpressionAttributeNames: { '#version': 'version' },
+        ConditionExpression: condition,
+        UpdateExpression: rejecting
+          ? 'SET invoiceMismatch = :mismatch, rejectedBy = :actor, rejectedAt = :at, rejectOperationId = :op, #version = :next'
+          : 'SET invoiceMismatch = :mismatch, #version = :next',
+        ExpressionAttributeNames: names,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':mismatch': input.mismatch,
           ':next': input.version + 1,
+          ':pending': 'pending',
+          ...(rejecting
+            ? {
+                ':now': input.now,
+                ':actor': input.actorId,
+                ':at': input.now,
+                ':op': `reject-${input.mismatch.invoiceId}`,
+              }
+            : {}),
         }),
       }),
     );
@@ -162,6 +209,36 @@ export async function claimStoredFirstInvoice(
   }
 }
 
+export async function confirmStoredHold(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; invoice: StoredInvoice; version: number },
+): Promise<boolean> {
+  const invoice = { ...input.invoice, waitingForRelease: true };
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression: 'version = :seen AND firstInvoice.id = :id',
+        UpdateExpression: 'SET firstInvoice = :invoice, invoiceHeld = :held, version = :next',
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':id': invoice.id,
+          ':invoice': invoice,
+          ':held': true,
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    return current?.invoiceHeld === true && current.firstInvoice?.id === invoice.id;
+  }
+}
+
 export async function beginStoredRelease(
   client: DynamoDBClient,
   tableName: string,
@@ -170,7 +247,12 @@ export async function beginStoredRelease(
     conversionId: string;
     actorId: string;
     now: Date;
-    reviewed?: { invoiceId: string; amountCents: string };
+    reviewed?: {
+      invoiceId: string;
+      amountCents: string;
+      currency: string;
+      lineFingerprint: string;
+    };
   },
 ): Promise<'claimed' | 'already' | 'unavailable'> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
@@ -181,7 +263,7 @@ export async function beginStoredRelease(
   const until = new Date(input.now.getTime() + 2 * 60 * 1000).toISOString();
   const operationId = releaseOperation(current);
   const reviewCondition = input.reviewed
-    ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount'
+    ? ' AND invoiceMismatch.#review = :pendingReview AND invoiceMismatch.invoiceId = :reviewedInvoice AND invoiceMismatch.amountCents = :reviewedAmount AND invoiceMismatch.currency = :reviewedCurrency AND invoiceMismatch.lineFingerprint = :reviewedFingerprint'
     : '';
   try {
     await client.send(
@@ -211,6 +293,8 @@ export async function beginStoredRelease(
                 ':pendingReview': 'pending',
                 ':reviewedInvoice': input.reviewed.invoiceId,
                 ':reviewedAmount': input.reviewed.amountCents,
+                ':reviewedCurrency': input.reviewed.currency,
+                ':reviewedFingerprint': input.reviewed.lineFingerprint,
               }
             : {}),
         }),
@@ -345,13 +429,20 @@ function releaseReady(record: ConversionRecord): boolean {
 
 function reviewedStillPending(
   record: ConversionRecord,
-  reviewed: { invoiceId: string; amountCents: string },
+  reviewed: {
+    invoiceId: string;
+    amountCents: string;
+    currency: string;
+    lineFingerprint: string;
+  },
 ): boolean {
   const mismatch = record.invoiceMismatch;
   return (
     mismatch?.review === 'pending' &&
     mismatch.invoiceId === reviewed.invoiceId &&
-    mismatch.amountCents === reviewed.amountCents
+    mismatch.amountCents === reviewed.amountCents &&
+    mismatch.currency === reviewed.currency &&
+    mismatch.lineFingerprint === reviewed.lineFingerprint
   );
 }
 

@@ -1,12 +1,11 @@
 // Creates the contract subscription, or finds the one this conversion already
-// created. A second run does not create another. Stripe must not already have
-// invoiced it: this conversion writes its own first draft.
+// created. A second run does not create another. A stub month writes its own
+// first draft. A full first period holds Stripe's cycle invoice instead.
 
 import type Stripe from 'stripe';
 
 import { APPROVED_STOP_METADATA_KEY, isTaggedContractSibling } from './contract-billing.ts';
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
-import { subscriptionBillingAnchor } from './contract-conversion-charges.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
@@ -37,9 +36,10 @@ export async function createSubscription(
     record.stripeSubscriptionId = ours.id;
     rememberItemIds(record, ours, prices);
     await assertCreatedSubscription(record, deps);
-    await assertStripeDidNotInvoice(ours.id, deps);
+    await assertStripeDidNotInvoice(record, ours.id, deps);
     return;
   }
+  assertAnchorReachable(record, deps.now);
   const customer = await deps.stripe.customers.retrieve(customerId);
   const created = await deps.stripe.subscriptions.create(
     subscriptionParams(record, prices, userIdOf(customer)),
@@ -48,7 +48,7 @@ export async function createSubscription(
   record.stripeSubscriptionId = created.id;
   rememberItemIds(record, created, prices);
   await assertCreatedSubscription(record, deps);
-  await assertStripeDidNotInvoice(created.id, deps);
+  await assertStripeDidNotInvoice(record, created.id, deps);
 }
 
 /** The subscription Stripe stored has to be the one the approval described. */
@@ -74,26 +74,81 @@ function createdShapeProblem(
   subscription: Stripe.Subscription,
   record: ConversionRecord,
 ): string | undefined {
+  return createdHeaderProblem(subscription, record) ?? createdItemProblem(subscription, record);
+}
+
+function createdHeaderProblem(
+  subscription: Stripe.Subscription,
+  record: ConversionRecord,
+): string | undefined {
   const terms = record.material.terms;
-  const interval = terms.billingCadence === 'annual' ? 'year' : 'month';
-  const fee = (subscription.items?.data ?? []).find(
-    (item) => item.price?.recurring?.usage_type === 'licensed',
-  );
-  if (!fee || fee.price?.recurring?.interval !== interval) return 'interval';
-  if ((fee.price?.recurring?.interval_count ?? 1) !== 1) return 'interval_count';
-  if ((fee.quantity ?? 1) !== 1) return 'quantity';
-  const anchor = unix(
-    subscriptionBillingAnchor(
-      record.material.anchorAt,
-      terms.billingCadence,
-      record.material.charges.nextAutomatic?.at ?? null,
-    ),
-  );
-  if (subscription.billing_cycle_anchor !== anchor) return 'anchor';
+  if (idOf(subscription.customer) !== record.material.snapshot.storedStripeCustomerId) {
+    return 'customer';
+  }
+  if (subscription.collection_method !== terms.collectionMethod) return 'collection';
+  if (subscription.default_payment_method) return 'pinned_method';
+  if (hasDiscount(subscription)) return 'discount';
+  if (subscription.billing_cycle_anchor !== unix(record.material.anchorAt)) return 'anchor';
   const expectedCancel = record.material.charges.cancelAt
     ? unix(record.material.charges.cancelAt)
     : null;
   if ((subscription.cancel_at ?? null) !== expectedCancel) return 'cancel_at';
+  return undefined;
+}
+
+function createdItemProblem(
+  subscription: Stripe.Subscription,
+  record: ConversionRecord,
+): string | undefined {
+  const items = subscription.items?.data ?? [];
+  if (items.length !== 2) return 'items';
+  const fee = items.find((item) => item.price?.recurring?.usage_type === 'licensed');
+  const meter = items.find((item) => item.price?.recurring?.usage_type === 'metered');
+  return licensedProblem(fee, record) ?? meteredProblem(meter, record);
+}
+
+function licensedProblem(
+  fee: Stripe.SubscriptionItem | undefined,
+  record: ConversionRecord,
+): string | undefined {
+  const interval = record.material.terms.billingCadence === 'annual' ? 'year' : 'month';
+  if (!fee || fee.price?.id !== record.feePriceId) return 'fee_price';
+  if (fee.price?.unit_amount !== Number(record.material.charges.periodFeeCents))
+    return 'fee_amount';
+  if (fee.price?.recurring?.interval !== interval) return 'interval';
+  if ((fee.price?.recurring?.interval_count ?? 1) !== 1) return 'interval_count';
+  if ((fee.quantity ?? 1) !== 1) return 'quantity';
+  return undefined;
+}
+
+function meteredProblem(
+  meter: Stripe.SubscriptionItem | undefined,
+  record: ConversionRecord,
+): string | undefined {
+  if (!meter || meter.price?.id !== record.meteredPriceId) return 'meter_price';
+  if (meter.price?.recurring?.interval !== 'month') return 'meter_interval';
+  return undefined;
+}
+
+function hasDiscount(subscription: Stripe.Subscription): boolean {
+  const discounts = subscription.discounts;
+  if (Array.isArray(discounts) && discounts.length > 0) return true;
+  return (subscription.items?.data ?? []).some((item) => {
+    const itemDiscounts = item.discounts;
+    return Array.isArray(itemDiscounts) && itemDiscounts.length > 0;
+  });
+}
+
+function idOf(value: unknown): string | undefined {
+  if (typeof value === 'string' && value) return value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'id' in value &&
+    typeof value.id === 'string'
+  ) {
+    return value.id;
+  }
   return undefined;
 }
 
@@ -144,13 +199,7 @@ function subscriptionParams(
     items: [{ price: prices.feePriceId }, { price: prices.overagePriceId }],
     collection_method: terms.collectionMethod,
     ...(terms.daysUntilDue !== null ? { days_until_due: terms.daysUntilDue } : {}),
-    billing_cycle_anchor: unix(
-      subscriptionBillingAnchor(
-        record.material.anchorAt,
-        terms.billingCadence,
-        record.material.charges.nextAutomatic?.at ?? null,
-      ),
-    ),
+    billing_cycle_anchor: unix(record.material.anchorAt),
     proration_behavior: 'none',
     automatic_tax: { enabled: false },
     payment_behavior: 'allow_incomplete',
@@ -182,11 +231,13 @@ async function listSubscriptions(
 }
 
 async function assertStripeDidNotInvoice(
+  record: ConversionRecord,
   subscriptionId: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  if (subscription.latest_invoice) {
+  // A full period holds Stripe's own cycle draft. Any other invoice stops us.
+  if (subscription.latest_invoice && record.material.charges.firstInvoiceKind !== 'full_period') {
     refuseConversion(
       'stripe_already_invoiced',
       'Stripe already invoiced the new subscription. The conversion stopped before creating its own draft.',
@@ -210,6 +261,14 @@ async function assertStripeDidNotInvoice(
         );
       }
     }
+  }
+}
+
+function assertAnchorReachable(record: ConversionRecord, now: Date): void {
+  const limit = new Date(now);
+  limit.setUTCMonth(limit.getUTCMonth() + 1);
+  if (Date.parse(record.material.anchorAt) > limit.getTime()) {
+    refuseConversion('anchor_too_far', 'The billing anchor is past the next natural billing date.');
   }
 }
 

@@ -33,14 +33,17 @@ export async function assertUsableDefaultCard(
   if (record.material.card.held && !saved) refuseConversion('card_required', CARD_REQUIRED);
   const methodId = saved ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) refuseConversion('card_required', CARD_REQUIRED);
-  if (!saved) {
-    const live = defaultPaymentMethodId(customer);
-    if (live !== methodId) {
-      refuseConversion(
-        'card_required',
-        'The default card changed after the preview. It was not switched to an emailed invoice.',
-      );
-    }
+  const live = defaultPaymentMethodId(customer);
+  if (savedDefaultChanged(saved, live, record.material.snapshot.defaultPaymentMethodId)) {
+    refuseConversion(
+      'card_changed',
+      'The customer default card changed after a card was saved. The preview must be approved again.',
+    );
+  } else if (!saved && live !== methodId) {
+    refuseConversion(
+      'card_required',
+      'The default card changed after the preview. It was not switched to an emailed invoice.',
+    );
   }
   const method = await deps.stripe.paymentMethods.retrieve(methodId);
   if (method.type !== 'card' || idOf(method.customer) !== customerId) {
@@ -55,6 +58,14 @@ export async function assertUsableDefaultCard(
       'The card is expired. It was not switched to an emailed invoice.',
     );
   }
+}
+
+function savedDefaultChanged(
+  saved: string | undefined,
+  live: string | null,
+  approved: string | null,
+): boolean {
+  return Boolean(saved) && approved !== null && live !== approved;
 }
 
 function cardExpired(

@@ -70,6 +70,11 @@ export interface ContractConversionExtras {
   firstPeriod: 'stub' | 'comp';
   /** Decision 39. One, two, or three whole years from the anchor. Default 1. */
   termYears: 1 | 2 | 3;
+  /**
+   * The approved signing day. A comp hashes its waived days from this date,
+   * not from the day the preview happened to run.
+   */
+  signingDate?: string;
 }
 
 export interface ParsedConversionRequest {
@@ -115,6 +120,7 @@ export function parseConversionRequest(
     feeTiming: unknown;
     firstPeriod?: unknown;
     termYears?: unknown;
+    signingDate?: unknown;
   },
   now: Date,
 ): ParsedConversionRequest {
@@ -150,6 +156,7 @@ function parseExtras(
     feeTiming: unknown;
     firstPeriod?: unknown;
     termYears?: unknown;
+    signingDate?: unknown;
   },
   terms: CanonicalContractTerms,
   mode: 'create' | 'adopt',
@@ -170,6 +177,7 @@ function parseExtras(
     refuseConversion('invalid_input', 'capTb must be a positive whole number of gigabytes.');
   }
   const billingEmail = parseBillingEmail(input.billingEmail, terms.collectionMethod);
+  const signingDate = parseSigningDate(input.signingDate);
   return {
     billingEmail,
     taxId: parseTaxId(input.taxId),
@@ -178,7 +186,16 @@ function parseExtras(
     feeTiming: 'advance',
     firstPeriod: parseFirstPeriod(input.firstPeriod, mode, terms),
     termYears: parseTermYears(input.termYears),
+    ...(signingDate ? { signingDate } : {}),
   };
+}
+
+function parseSigningDate(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !DAY.test(value)) {
+    refuseConversion('invalid_input', 'signingDate must be a YYYY-MM-DD day.');
+  }
+  return value;
 }
 
 function parseTermYears(value: unknown): 1 | 2 | 3 {
