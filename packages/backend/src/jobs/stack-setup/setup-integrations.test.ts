@@ -279,6 +279,7 @@ describe('setup-integrations', () => {
           'customer.subscription.trial_will_end',
           'invoice.payment_succeeded',
           'invoice.payment_failed',
+          'invoice.overdue',
           'invoice.finalized',
           'invoice.finalization_failed',
         ],

@@ -68,6 +68,7 @@ describe('create-setup-intent baseHandler', () => {
   beforeEach(() => {
     ddbMock.reset();
     vi.clearAllMocks();
+    delete process.env.CONTRACT_CARD_SETUP_ENABLED;
     mockCustomersCreate.mockResolvedValue({ id: 'cus_test_123' });
     mockSetupIntentsCreate.mockResolvedValue({ client_secret: 'seti_test_secret_abc' });
   });
@@ -86,6 +87,56 @@ describe('create-setup-intent baseHandler', () => {
       statusCode: 409,
       body: expect.stringContaining(ApiErrorCode.BILLED_MANUALLY),
     });
+    expect(mockSetupIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a contract while card setup is off, without touching Stripe', async () => {
+    ddbMock.on(GetItemCommand).resolves(
+      subscriptionItem(ORG_KEY, {
+        stripeCustomerId: { S: 'cus_any' },
+        subscriptionStatus: { S: SubscriptionStatus.Manual },
+        billingMode: { S: 'contract' },
+      }),
+    );
+
+    const result = await baseHandler(setupIntentEvent());
+
+    expect(result).toMatchObject({
+      statusCode: 409,
+      body: expect.stringContaining(ApiErrorCode.BILLED_MANUALLY),
+    });
+    expect(mockSetupIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it('creates a setup intent for a contract while card setup is on', async () => {
+    process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+    ddbMock.on(GetItemCommand).resolves(
+      subscriptionItem(ORG_KEY, {
+        stripeCustomerId: { S: 'cus_any' },
+        subscriptionStatus: { S: SubscriptionStatus.Manual },
+        billingMode: { S: 'contract' },
+      }),
+    );
+
+    const result = await baseHandler(setupIntentEvent());
+
+    expect(result).toMatchObject({ statusCode: 200 });
+    expect(mockSetupIntentsCreate).toHaveBeenCalledOnce();
+    expect(mockCustomersCreate).not.toHaveBeenCalled();
+  });
+
+  it('still refuses an unmarked manual row while card setup is on', async () => {
+    process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+    ddbMock.on(GetItemCommand).resolves(
+      subscriptionItem(ORG_KEY, {
+        stripeCustomerId: { S: 'cus_any' },
+        subscriptionStatus: { S: SubscriptionStatus.Manual },
+      }),
+    );
+
+    const result = await baseHandler(setupIntentEvent());
+
+    expect(result).toMatchObject({ statusCode: 409 });
     expect(mockSetupIntentsCreate).not.toHaveBeenCalled();
   });
 

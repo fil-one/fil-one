@@ -363,7 +363,7 @@ describe('billed-usage-drift-checker handler', () => {
     });
   });
 
-  it('meters the same subscriptions the usage reporting run does', async () => {
+  it('excludes manual rows, including contracts, because their stored periods are stale', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [] });
 
     await handler();
