@@ -15,13 +15,21 @@ import {
 } from './attio-client.ts';
 
 function answer(body: unknown, status = 200): void {
-  mockFetch.mockResolvedValue(new Response(JSON.stringify(body), { status }));
+  // A new Response per call: a body can be read only once.
+  mockFetch.mockImplementation(async () => new Response(JSON.stringify(body), { status }));
 }
 
-function sentRequest(): { url: string; method: string | undefined; body: unknown } {
-  const [url, init] = mockFetch.mock.calls[0]!;
+function sentRequest(call = 0): { url: string; method: string | undefined; body: unknown } {
+  const [url, init] = mockFetch.mock.calls[call]!;
   return { url, method: init?.method, body: JSON.parse(init!.body as string) };
 }
+
+/** Attio's answer to the upsert, for a person who has a name or has none. */
+function upsertedPerson(name: unknown[]) {
+  return { data: { id: { record_id: 'any-record' }, values: { name } } };
+}
+
+const anyStoredName = [{ first_name: 'any-first', last_name: 'any-last', full_name: 'any-full' }];
 
 describe('splitName', () => {
   it.each([
@@ -38,8 +46,8 @@ describe('assertPerson', () => {
     vi.clearAllMocks();
   });
 
-  it('upserts the person by email address and returns their record id', async () => {
-    answer({ data: { id: { record_id: 'any-record' } } });
+  it('upserts the person by email address without a name and returns their record id', async () => {
+    answer(upsertedPerson(anyStoredName));
 
     const recordId = await assertPerson({
       email: 'any@example.com',
@@ -51,10 +59,29 @@ describe('assertPerson', () => {
     expect(sentRequest()).toStrictEqual({
       url: 'https://api.attio.com/v2/objects/people/records?matching_attribute=email_addresses',
       method: 'PUT',
+      body: { data: { values: { email_addresses: [{ email_address: 'any@example.com' }] } } },
+    });
+  });
+
+  it('leaves the name alone when the person already has one', async () => {
+    answer(upsertedPerson(anyStoredName));
+
+    await assertPerson({ email: 'any@example.com', name: 'Ada Lovelace', attributes: {} });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes the name when the person has none', async () => {
+    answer(upsertedPerson([]));
+
+    await assertPerson({ email: 'any@example.com', name: 'Ada Lovelace', attributes: {} });
+
+    expect(sentRequest(1)).toStrictEqual({
+      url: 'https://api.attio.com/v2/objects/people/records/any-record',
+      method: 'PATCH',
       body: {
         data: {
           values: {
-            email_addresses: [{ email_address: 'any@example.com' }],
             name: [{ first_name: 'Ada', last_name: 'Lovelace', full_name: 'Ada Lovelace' }],
           },
         },
@@ -63,7 +90,7 @@ describe('assertPerson', () => {
   });
 
   it('writes each given attribute under its Attio slug and leaves out the absent ones', async () => {
-    answer({ data: { id: { record_id: 'any-record' } } });
+    answer(upsertedPerson(anyStoredName));
 
     await assertPerson({
       email: 'any@example.com',
@@ -77,7 +104,7 @@ describe('assertPerson', () => {
   });
 
   it('sends the key as a bearer token', async () => {
-    answer({ data: { id: { record_id: 'any-record' } } });
+    answer(upsertedPerson(anyStoredName));
 
     await assertPerson({ email: 'any@example.com', name: 'any-name', attributes: {} });
 
