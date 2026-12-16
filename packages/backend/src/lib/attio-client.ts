@@ -1,9 +1,10 @@
 import { Stage } from '@filone/shared';
 
 /**
- * The Attio REST API calls the website forms make. Attio is the record of every
- * lead: a form submission becomes a person, an entry on the form's list, and a
- * note with what they wrote.
+ * The Attio REST API calls the console makes. Attio is the record of every
+ * lead and customer: a person, their entries on lists, and notes on them.
+ * filone.com's forms write to the same records from their own Vercel
+ * functions (fil-one/website, api/_lib/attio.ts).
  *
  * Every call throws an {@link AttioRequestError} on failure, carrying Attio's
  * status and message but never the request headers, which hold the key.
@@ -13,13 +14,13 @@ import { Stage } from '@filone/shared';
 
 const ATTIO_API_URL = 'https://api.attio.com';
 
-/** Each call is one step of a form submission someone is waiting on. */
+/** Each call is one step of a request someone is waiting on. */
 const REQUEST_TIMEOUT_MS = 5_000;
 
 /**
- * The custom attributes on Attio's people object that the forms write. They are
- * created by hand in Attio (sc-1825); a slug here that Attio does not have fails
- * the submission, so a rename there changes this too.
+ * The custom attributes on Attio's people object that the console writes. They
+ * are created by hand in Attio (sc-1825); a slug here that Attio does not have
+ * fails the write, so a rename there changes this too.
  */
 export const ATTIO_PERSON_ATTRIBUTES = {
   consentAt: 'form_consent_at',
@@ -73,6 +74,11 @@ export interface PersonFields {
 /**
  * Create the person with this email address, or update the one that has it.
  * Returns their record id.
+ *
+ * The name is written only when the record has none, so a form submission
+ * cannot rename someone Attio already knows. Attio's upsert has no "only if
+ * empty" option, so the name goes in a second write once the upsert shows the
+ * record has none.
  */
 export async function assertPerson(fields: PersonFields): Promise<string> {
   const values: Record<string, unknown> = {
@@ -89,13 +95,24 @@ export async function assertPerson(fields: PersonFields): Promise<string> {
     values[ATTIO_PERSON_ATTRIBUTES[key as AttioPersonAttribute]] = value;
   }
 
-  const body = await request<{ data: { id: { record_id: string } } }>(
-    'assert person',
-    'PUT',
-    '/v2/objects/people/records?matching_attribute=email_addresses',
-    { data: { values } },
-  );
-  return body.data.id.record_id;
+  const body = await request<{
+    data: { id: { record_id: string }; values: { name?: unknown[] } };
+  }>('assert person', 'PUT', '/v2/objects/people/records?matching_attribute=email_addresses', {
+    data: { values },
+  });
+  const recordId = body.data.id.record_id;
+
+  if (!body.data.values.name?.length) {
+    const { firstName, lastName } = splitName(fields.name);
+    await request('name person', 'PATCH', `/v2/objects/people/records/${recordId}`, {
+      data: {
+        values: {
+          name: [{ first_name: firstName, last_name: lastName, full_name: fields.name }],
+        },
+      },
+    });
+  }
+  return recordId;
 }
 
 export interface MarketingConsentTimes {
