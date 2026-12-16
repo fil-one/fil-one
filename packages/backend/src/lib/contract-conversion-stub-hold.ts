@@ -7,6 +7,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { heldLinesChanged } from './contract-conversion-hold-recover.ts';
 import { sameHoldEvidence } from './contract-conversion-hold-snapshot.ts';
 import {
   holdReadBack,
@@ -28,12 +29,17 @@ export async function confirmStubHold(
   deps: ContractConversionDeps,
   buildStored: (invoice: Stripe.Invoice, lines: Stripe.InvoiceLineItem[]) => StoredInvoice,
 ): Promise<StoredInvoice> {
+  const beforeLines = [...(invoice.lines?.data ?? [])];
   const read = await deps.stripe.invoices.retrieve(invoice.id);
   const readAt = stripeReadAt(deps);
-  if (read.status !== 'draft' || read.auto_advance !== false) {
+  const lines = await loadInvoiceLines(read, deps);
+  if (
+    read.status !== 'draft' ||
+    read.auto_advance !== false ||
+    heldLinesChanged(invoice, beforeLines, read, lines)
+  ) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
-  const lines = await loadInvoiceLines(read, deps);
   const snapshot = { ...holdReadBack(read, lines), readAt };
   const claimed = { ...buildStored(read, lines), waitingForRelease: false };
   const adopted = await adoptExistingInvoice({ record, read, stored: claimed, snapshot, deps });

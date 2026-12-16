@@ -33,7 +33,7 @@ export async function writeRejectedAudit(
     at: record.rejectedAt ?? deps.now.toISOString(),
     outcome: 'rejected',
     attempt: record.attempt,
-    operationId: record.rejectOperationId ?? `reject-${invoiceId}`,
+    operationId: record.rejectOperationId ?? rejectOperationId(invoiceId, undefined),
   });
 }
 
@@ -54,7 +54,14 @@ export async function repairReleaseAudit(
     record.orgId,
     record.conversionId,
   );
-  if (!fresh?.releasedAt || !fresh.releaseOperationId || !fresh.releasedBy) return;
+  const released =
+    Boolean(fresh?.releasedAt) ||
+    Boolean(fresh?.firstInvoice?.releasedAt) ||
+    fresh?.invoiceMismatch?.review === 'released';
+  if (!fresh || !released) return;
+  if (!fresh.releaseOperationId || !fresh.releasedBy || !fresh.releasedAt) {
+    refuseConversion('release_not_ready', 'The recorded release cannot be proven.');
+  }
   await writeAudit(fresh, deps, {
     kind: 'release',
     actorId: fresh.releasedBy,
@@ -101,7 +108,7 @@ export async function requireReviewedDigest(
   }
   const lines = await loadInvoiceLines(live, deps);
   const pending = pendingMismatchState(live, record, lines, mismatch.reason);
-  if (!sameReviewEvidence(mismatch, pending)) {
+  if (!sameReviewEvidence(mismatch, pending, live.status)) {
     await refreshPendingReview(record, mismatch, live, deps);
   }
   const storedDigest = record.invoiceMismatch?.snapshotDigest ?? mismatch.snapshotDigest;
@@ -141,6 +148,7 @@ export async function rejectStoredMismatch(
     );
   }
   await requireReviewedDigest(record, input.reviewedDigest, deps);
+  await assertRejectReconciled(record, mismatch.invoiceId, deps);
   if (input.reviewedAmountCents !== (record.invoiceMismatch ?? mismatch).amountCents) {
     refuseConversion(
       'invoice_changed',
@@ -161,11 +169,16 @@ export async function rejectStoredMismatch(
   if (!noted) return lostReject(record, deps);
   record.rejectedBy = actorId;
   record.rejectedAt = at;
-  record.rejectOperationId = `reject-${mismatch.invoiceId}`;
+  record.rejectOperationId = rejectOperationId(mismatch.invoiceId, mismatch.snapshotDigest);
   record.invoiceMismatch = rejected;
   record.version += 1;
   await writeRejectedAudit(record, actorId, mismatch.invoiceId, deps);
-  return { ok: true, action: 'reject', invoiceId: mismatch.invoiceId };
+  return {
+    ok: true,
+    action: 'reject',
+    invoiceId: mismatch.invoiceId,
+    operationId: record.rejectOperationId,
+  };
 }
 
 async function refreshPendingReview(
@@ -176,7 +189,7 @@ async function refreshPendingReview(
 ): Promise<void> {
   const lines = await loadInvoiceLines(live, deps);
   const pending = pendingMismatchState(live, record, lines, mismatch.reason);
-  if (sameReviewEvidence(mismatch, pending)) return;
+  if (sameReviewEvidence(mismatch, pending, live.status)) return;
   const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -213,15 +226,46 @@ async function refreshPendingReview(
 function sameReviewEvidence(
   stored: NonNullable<ConversionRecord['invoiceMismatch']>,
   pending: NonNullable<ConversionRecord['invoiceMismatch']>,
+  liveStatus: string | null | undefined,
 ): boolean {
+  // Finalize sets due_date. A review of the draft does not have to be repeated.
+  const dueAgrees =
+    liveStatus && liveStatus !== 'draft'
+      ? true
+      : (stored.dueDate ?? null) === (pending.dueDate ?? null);
   return (
     stored.amountCents === pending.amountCents &&
     stored.currency === pending.currency &&
-    (stored.dueDate ?? null) === (pending.dueDate ?? null) &&
+    dueAgrees &&
     stored.lineFingerprint === pending.lineFingerprint &&
     stored.snapshotDigest === pending.snapshotDigest &&
     JSON.stringify(stored.lines ?? []) === JSON.stringify(pending.lines ?? [])
   );
+}
+
+export function rejectOperationId(invoiceId: string, digest: string | undefined): string {
+  return digest ? `reject-${invoiceId}-${digest}` : `reject-${invoiceId}`;
+}
+
+async function assertRejectReconciled(
+  record: ConversionRecord,
+  invoiceId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.releasedAt) return;
+  const live = await deps.stripe.invoices.retrieve(invoiceId);
+  const paid = live.status === 'paid';
+  const sent =
+    Boolean(record.firstInvoice?.sentAt) ||
+    record.emailSendState === 'confirmed' ||
+    record.emailSendState === 'uncertain';
+  const openRelease = Boolean(record.releasingBy);
+  if (paid || sent || openRelease) {
+    refuseConversion(
+      'release_not_ready',
+      'Reconcile the paid or sent invoice before rejecting it.',
+    );
+  }
 }
 
 async function lostReject(

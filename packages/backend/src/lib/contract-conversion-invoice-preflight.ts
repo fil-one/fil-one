@@ -120,7 +120,14 @@ export async function adoptedStubChoice(
   subscriptionId?: string,
 ): Promise<DraftSelection> {
   const id = subscriptionId ?? record.stripeSubscriptionId;
-  if (!id) return { excludedInvoiceIds: [], freezeInvoiceIds: [], relatedInvoiceIds: [] };
+  if (!id) {
+    return {
+      excludedInvoiceIds: [],
+      freezeInvoiceIds: [],
+      relatedInvoiceIds: [],
+      taggedInvoiceIds: [],
+    };
+  }
   return selectDrafts(record, id, deps);
 }
 
@@ -144,6 +151,8 @@ export interface DraftSelection {
   freezeInvoiceIds: string[];
   /** A genuine cycle, or a draft with an identified fee overlapping the approved period. */
   relatedInvoiceIds: string[];
+  /** Drafts already tagged as this conversion's first invoice. */
+  taggedInvoiceIds: string[];
   refusal?: { code: 'invoice_already_exists' | 'adopted_invoice_ambiguous'; message: string };
 }
 
@@ -166,6 +175,7 @@ export async function selectDrafts(
       ? notes.filter((note) => isAmbiguousFreezeTarget(note)).map((note) => note.id)
       : [],
     relatedInvoiceIds: notes.filter((note) => isRelatedCandidate(note)).map((note) => note.id),
+    taggedInvoiceIds: notes.filter((note) => note.kind === 'tagged').map((note) => note.id),
     ...(refusal ? { refusal } : {}),
   };
 }

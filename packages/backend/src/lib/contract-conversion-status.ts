@@ -38,6 +38,13 @@ export interface StatusSuccess {
     amountCents: string;
     readAt: string | null;
   } | null;
+  /** A later read that did not replace the confirmed snapshot. */
+  changedHold: {
+    invoiceId: string;
+    amountCents: string;
+    snapshotDigest: string | null;
+    readAt: string | null;
+  } | null;
   firstPeriod: 'stub' | 'comp';
   firstInvoiceKind: 'stub' | 'full_period';
   termYears: 1 | 2 | 3;
@@ -85,6 +92,7 @@ export async function statusContractConversion(
     invoiceHeld: record.invoiceHeld === true,
     awaitingCycle: record.awaitingCycle === true,
     holdSnapshot: holdSummary(record.holdSnapshot),
+    changedHold: changedHoldSummary(record.changedHoldObservation),
     firstPeriod: record.material.extras.firstPeriod,
     firstInvoiceKind: record.material.charges.firstInvoiceKind,
     termYears: record.material.charges.termYears,
@@ -95,6 +103,18 @@ export async function statusContractConversion(
     emailSendPreparedAt: record.emailSendPreparedAt ?? null,
     emailSendUncertainAt: record.emailSendUncertainAt ?? null,
     emailSendConfirmedAt: record.emailSendConfirmedAt ?? null,
+  };
+}
+
+function changedHoldSummary(
+  observation: ConversionRecord['changedHoldObservation'],
+): StatusSuccess['changedHold'] {
+  if (!observation) return null;
+  return {
+    invoiceId: observation.invoice.id,
+    amountCents: observation.invoice.amountCents,
+    snapshotDigest: observation.holdSnapshot.snapshotDigest ?? null,
+    readAt: observation.holdSnapshot.readAt ?? null,
   };
 }
 

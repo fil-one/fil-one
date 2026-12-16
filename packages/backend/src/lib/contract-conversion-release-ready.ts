@@ -16,9 +16,7 @@ export function releaseReady(
   if (!evidence || record.invoiceMismatch?.review === 'rejected') return false;
   if (record.state !== 'succeeded' || !record.firstInvoice) return false;
   if (!confirmedHold(record, evidence)) return false;
-  if (record.approvedCorrection && !correctionAgrees(evidence, record.approvedCorrection)) {
-    return false;
-  }
+  // A pending review is the decision. A stored correction does not answer it.
   if (record.invoiceMismatch?.review === 'pending') {
     if (!reviewed) return false;
     return (
@@ -26,6 +24,9 @@ export function releaseReady(
       evidence.amountCents === reviewed.amountCents &&
       evidence.snapshotDigest === reviewed.snapshotDigest
     );
+  }
+  if (record.approvedCorrection && !correctionAgrees(evidence, record.approvedCorrection)) {
+    return false;
   }
   if (record.approvedCorrection) return true;
   return sameHoldEvidence(record, record.firstInvoice, evidence);

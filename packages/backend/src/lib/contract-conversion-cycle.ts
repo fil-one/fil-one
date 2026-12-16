@@ -117,22 +117,26 @@ async function holdPlannedCycle(
   record.draftInvoiceId = fresh.id;
   record.firstInvoice = stored;
   record.invoiceHeld = false;
-  await deps.stripe.invoices.update(fresh.id, {
+  // The claim can lose to another conversion that tags this draft. Read it
+  // again and build the metadata from that read, not from the pre-claim copy.
+  const ready = await revalidateDraftForWrite(record, fresh.id, deps);
+  const readyLines = await loadInvoiceLines(ready, deps);
+  await deps.stripe.invoices.update(ready.id, {
     auto_advance: false,
     metadata: {
-      ...(fresh.metadata ?? {}),
+      ...(ready.metadata ?? {}),
       filone_conversion_id: record.conversionId,
       filone_invoice_role: 'first',
     },
   });
-  const read = await deps.stripe.invoices.retrieve(fresh.id);
+  const read = await deps.stripe.invoices.retrieve(ready.id);
   const readAt = stripeReadAt(deps);
   const readLines = await loadInvoiceLines(read, deps);
   if (
     !readBackCanBeConfirmed({
       record,
-      before: fresh,
-      beforeLines: lines,
+      before: ready,
+      beforeLines: readyLines,
       after: read,
       afterLines: readLines,
     })

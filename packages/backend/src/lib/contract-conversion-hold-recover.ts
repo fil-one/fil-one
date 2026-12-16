@@ -8,7 +8,11 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { invoiceLineFingerprint, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import {
+  invoiceLineFingerprint,
+  lineIdentityKey,
+  loadInvoiceLines,
+} from './contract-conversion-invoice-match.ts';
 import {
   assertClearExcept,
   draftQualifiesForHold,
@@ -80,16 +84,19 @@ export function readBackCanBeConfirmed(input: {
   return !heldLinesChanged(before, beforeLines, after, afterLines);
 }
 
-function heldLinesChanged(
+/** Quantity, price, item, discounts, and tax count, not only the amount. */
+export function heldLinesChanged(
   before: Stripe.Invoice,
   beforeLines: Stripe.InvoiceLineItem[],
   after: Stripe.Invoice,
   afterLines: Stripe.InvoiceLineItem[],
 ): boolean {
+  if (before.id !== after.id) return true;
   if (String(before.amount_due ?? '') !== String(after.amount_due ?? '')) return true;
   if (String(before.total ?? '') !== String(after.total ?? '')) return true;
   if ((before.currency ?? '') !== (after.currency ?? '')) return true;
-  return invoiceLineFingerprint(beforeLines) !== invoiceLineFingerprint(afterLines);
+  if (invoiceLineFingerprint(beforeLines) !== invoiceLineFingerprint(afterLines)) return true;
+  return lineIdentityKey(before, beforeLines) !== lineIdentityKey(after, afterLines);
 }
 
 function customerId(invoice: Stripe.Invoice): string | undefined {

@@ -252,8 +252,11 @@ export async function reconcileEmailSend(
   }
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const record = await store.get(input.orgId, input.backendConversionId);
-  if (!record?.emailSendOperationId || record.emailSendState !== 'uncertain') {
-    refuseConversion('invoice_send_unreconciled', 'Only an uncertain send can be reconciled.');
+  if (!record || !reconcilableSend(record, deps.now)) {
+    refuseConversion(
+      'invoice_send_unreconciled',
+      'Only an uncertain send, or a prepared send whose window has expired, can be reconciled.',
+    );
   }
   const invoiceId = record.firstInvoice?.id;
   if (!invoiceId) {
@@ -335,14 +338,30 @@ async function readSendEvents(
     const read = readSendPage(page, invoiceId, gte);
     if (read === 'unknown') return 'unknown';
     if (read === 'sent') saw = true;
-    if (!page.has_more) return saw ? 'sent' : 'unsent';
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor || cursor === startingAfter) return 'unknown';
-    startingAfter = cursor;
+    const next = nextSendCursor(page, startingAfter, saw);
+    if (next.done) return next.done;
+    startingAfter = next.cursor;
   }
   // Ten pages of 100 is 1,000 events. A longer list is unknown, same as a
   // failed read: confirm and retry both stay refused.
   return 'unknown';
+}
+
+function nextSendCursor(
+  page: { data?: { id?: string }[]; has_more?: unknown },
+  startingAfter: string | undefined,
+  saw: boolean,
+):
+  | { done: 'sent' | 'unsent' | 'unknown'; cursor?: undefined }
+  | { done?: undefined; cursor: string } {
+  // An empty continuation is not "unsent". The list stopped before it ended.
+  if (startingAfter !== undefined && Array.isArray(page.data) && page.data.length === 0) {
+    return { done: 'unknown' };
+  }
+  if (!page.has_more) return { done: saw ? 'sent' : 'unsent' };
+  const cursor = page.data?.at(-1)?.id;
+  if (!cursor || cursor === startingAfter) return { done: 'unknown' };
+  return { cursor };
 }
 
 function readSendPage(
@@ -396,6 +415,7 @@ async function commitReconciledSend(
     ':seen': record.version,
     ':next': record.version + 1,
     ':uncertain': 'uncertain',
+    ':prepared': 'prepared',
     ':state': state,
     ':now': at,
     ':emailOp': record.emailSendOperationId,
@@ -437,7 +457,7 @@ async function commitReconciledSend(
               TableName: tableName,
               Key: marshall(recordKey(record.orgId, record.conversionId)),
               ConditionExpression:
-                '#version = :seen AND emailSendState = :uncertain AND emailSendOperationId = :emailOp AND (attribute_not_exists(releasingUntil) OR releasingUntil < :now)',
+                '#version = :seen AND (emailSendState = :uncertain OR emailSendState = :prepared) AND emailSendOperationId = :emailOp AND (attribute_not_exists(releasingUntil) OR releasingUntil < :now)',
               UpdateExpression: expression,
               ExpressionAttributeNames: names,
               ExpressionAttributeValues: marshall(values),
@@ -461,6 +481,13 @@ function isCanceled(error: unknown): boolean {
     'name' in error &&
     error.name === 'TransactionCanceledException'
   );
+}
+
+function reconcilableSend(record: ConversionRecord | undefined, now: Date): boolean {
+  if (!record?.emailSendOperationId) return false;
+  if (record.emailSendState === 'uncertain') return true;
+  if (record.emailSendState !== 'prepared' || !record.emailSendPreparedAt) return false;
+  return Date.parse(record.emailSendPreparedAt) + SEND_WINDOW_MS < now.getTime();
 }
 
 function refuseUnsentDisposition(disposition: 'confirmed' | 'retry', sent: boolean): void {

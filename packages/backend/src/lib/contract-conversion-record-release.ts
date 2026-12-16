@@ -100,7 +100,7 @@ export async function noteStoredInvoiceMismatch(
         ConditionExpression: condition,
         UpdateExpression: rejecting
           ? 'SET invoiceMismatch = :mismatch, rejectedBy = :actor, rejectedAt = :at, rejectOperationId = :op, #version = :next'
-          : 'SET invoiceMismatch = :mismatch, #version = :next',
+          : 'SET invoiceMismatch = :mismatch, #version = :next REMOVE approvedCorrection',
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
@@ -112,7 +112,7 @@ export async function noteStoredInvoiceMismatch(
                 ':now': input.now,
                 ':actor': input.actorId,
                 ':at': input.now,
-                ':op': `reject-${input.mismatch.invoiceId}`,
+                ':op': rejectOperationKey(input.mismatch),
               }
             : {}),
         }),
@@ -160,6 +160,15 @@ export async function clearStoredInvoiceMismatch(
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
     return current?.invoiceMismatch === undefined;
   }
+}
+
+function sameDigestHold(
+  current: ConversionRecord | undefined,
+  invoiceId: string,
+  digest: string | undefined,
+): boolean {
+  if (!current || !digest || !current.holdSnapshot?.snapshotDigest) return false;
+  return current.firstInvoice?.id === invoiceId && current.holdSnapshot.snapshotDigest === digest;
 }
 
 function sameMismatch(
@@ -215,6 +224,13 @@ export async function claimStoredFirstInvoice(
   }
 }
 
+function rejectOperationKey(mismatch: InvoiceMismatchState): string {
+  // The digest is part of the key so a later mismatch is not this rejection.
+  return mismatch.snapshotDigest
+    ? `reject-${mismatch.invoiceId}-${mismatch.snapshotDigest}`
+    : `reject-${mismatch.invoiceId}`;
+}
+
 export async function confirmStoredHold(
   client: DynamoDBClient,
   tableName: string,
@@ -228,6 +244,8 @@ export async function confirmStoredHold(
   },
 ): Promise<boolean> {
   const invoice = { ...input.invoice, waitingForRelease: true };
+  const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+  if (sameDigestHold(current, invoice.id, input.holdSnapshot?.snapshotDigest)) return true;
   const snapshotSet = input.holdSnapshot ? ', holdSnapshot = :snapshot' : '';
   const otherSet = input.otherInvoiceId ? ', otherInvoiceId = :other' : '';
   try {

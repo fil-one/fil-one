@@ -50,31 +50,72 @@ export async function allPayments(
   if (!page?.data) {
     refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
   }
+  if (page.data.length === 0) {
+    if (paymentsContinue(page.has_more)) {
+      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+    }
+    return [];
+  }
   const data: {
     id?: string;
     status?: string;
     payment?: { payment_intent?: unknown; charge?: unknown };
-  }[] = [...page.data];
+  }[] = [];
+  const seen = new Set<string>();
+  const cursors = new Set<string>();
+  acceptPaymentPage(data, seen, cursors, page.data);
   let hasMore = paymentsContinue(page.has_more);
   let guard = 0;
   while (hasMore) {
     guard += 1;
     const cursor = data.at(-1)?.id;
-    if (!cursor || guard > 20) {
+    if (!cursor || guard > 20 || !cursors.has(cursor)) {
       refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
     }
     const next = await deps.stripe.invoices.listPayments(invoice.id, {
       starting_after: cursor,
       limit: 100,
     });
-    const first = next.data[0]?.id;
-    if (next.data.length === 0 || (first && data.some((entry) => entry.id === first))) {
+    if (next.data.length === 0 || repeatsPayment(next.data, seen, cursors)) {
       refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
     }
-    data.push(...next.data);
+    acceptPaymentPage(data, seen, cursors, next.data);
     hasMore = paymentsContinue(next.has_more);
   }
   return data;
+}
+
+type PaymentRow = {
+  id?: string;
+  status?: string;
+  payment?: { payment_intent?: unknown; charge?: unknown };
+};
+
+function acceptPaymentPage(
+  data: PaymentRow[],
+  seen: Set<string>,
+  cursors: Set<string>,
+  page: PaymentRow[],
+): void {
+  for (const entry of page) {
+    if (entry.id && (seen.has(entry.id) || cursors.has(entry.id))) {
+      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+    }
+    if (entry.id) seen.add(entry.id);
+    data.push(entry);
+  }
+  const cursor = page.at(-1)?.id;
+  if (cursor) cursors.add(cursor);
+}
+
+function repeatsPayment(
+  page: { id?: string }[],
+  seen: ReadonlySet<string>,
+  cursors: ReadonlySet<string>,
+): boolean {
+  return page.some(
+    (entry) => entry.id !== undefined && (seen.has(entry.id) || cursors.has(entry.id)),
+  );
 }
 
 function paymentsContinue(hasMore: unknown): boolean {

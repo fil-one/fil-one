@@ -17,6 +17,7 @@ import {
   requireReviewedDigest,
 } from './contract-conversion-release-repair.ts';
 import {
+  genuineCycleFee,
   holdReadBack,
   invoiceLineFingerprint,
   invoiceMatchesApproved,
@@ -138,6 +139,7 @@ async function pendingResolved(
   const invoice = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
   const lines = await loadInvoiceLines(invoice, deps);
   if (!invoiceMatchesApproved(invoice, record, lines)) return undefined;
+  if (!genuineCycleFee(invoice, lines, record)) return undefined;
   const evidence = holdReadBack(invoice, lines);
   return {
     invoiceId: evidence.invoiceId,

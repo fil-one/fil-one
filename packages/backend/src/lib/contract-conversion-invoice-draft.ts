@@ -27,7 +27,7 @@ import {
   loadInvoiceLines,
   pendingMismatchState,
 } from './contract-conversion-invoice-match.ts';
-import { collectStripePages } from './contract-conversion-pages.ts';
+import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -109,6 +109,17 @@ async function createApprovedStub(
   if (again.selectedInvoiceId) {
     await adoptSelectedDraft(subscriptionId, record, deps, again.selectedInvoiceId);
     return;
+  }
+  const tagged = again.taggedInvoiceIds ?? [];
+  if (tagged.length === 1 && tagged[0]) {
+    await adoptSelectedDraft(subscriptionId, record, deps, tagged[0]);
+    return;
+  }
+  if (tagged.length > 1) {
+    refuseConversion(
+      'adopted_invoice_ambiguous',
+      'More than one draft is already tagged for this conversion.',
+    );
   }
   if (choiceGainedADraft(earlier, again)) {
     refuseConversion('invoice_already_exists', 'A draft is already open on this subscription.');
@@ -394,15 +405,23 @@ async function draftsFor(
   record: ConversionRecord,
   deps: ContractConversionDeps,
   which: 'tagged' | 'unmarked',
-): Promise<Stripe.Invoice[]> {
-  const drafts = await collectStripePages((startingAfter) =>
-    deps.stripe.invoices.list({
-      subscription: subscriptionId,
-      status: 'draft',
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+) {
+  let drafts;
+  try {
+    drafts = await collectStripePages((startingAfter) =>
+      deps.stripe.invoices.list({
+        subscription: subscriptionId,
+        status: 'draft',
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('invoice_mismatch', 'The subscription drafts could not be read.');
+    }
+    throw error;
+  }
   const matched: Stripe.Invoice[] = [];
   for (const candidate of drafts) {
     const full = await deps.stripe.invoices.retrieve(candidate.id);

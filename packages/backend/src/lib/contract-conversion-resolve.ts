@@ -14,6 +14,7 @@ import { failExpiredApplying } from './contract-conversion-record-expire.ts';
 import {
   assertStoredTerminal,
   finishStoredTerminal,
+  type TerminalProof,
 } from './contract-conversion-record-terminal.ts';
 import { findConversionSubscription } from './contract-conversion-steps.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
@@ -115,6 +116,7 @@ export async function resolveContractConversion(
       operationId: `resolve-${record.conversionId}-${record.attempt}-${state}`,
     },
   });
+  if (attemptWroteTheFinish(finished, input.actor.id, at)) return resolveResult;
   const stored = await conversionStore(deps.dynamo, deps.billingTableName).get(
     record.orgId,
     record.conversionId,
@@ -123,10 +125,17 @@ export async function resolveContractConversion(
     await assertStoredTerminal(deps.dynamo, deps.billingTableName, stored, 'resolve');
     return stored.resolveResult;
   }
-  if (!finished) {
-    refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
-  }
-  return resolveResult;
+  refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
+}
+
+function attemptWroteTheFinish(
+  finished: TerminalProof | false,
+  actorId: string,
+  at: string,
+): boolean {
+  // A repaired race keeps the other actor's proof. Only this attempt's own
+  // actor and time mean the result just written is the one to return.
+  return finished !== false && finished.actorId === actorId && finished.at === at;
 }
 
 async function failIfClaimExpired(

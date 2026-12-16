@@ -224,7 +224,8 @@
       "emailSendState": null,
       "emailSendPreparedAt": null,
       "emailSendUncertainAt": null,
-      "emailSendConfirmedAt": null
+      "emailSendConfirmedAt": null,
+      "changedHold": null
     }
   }
 }

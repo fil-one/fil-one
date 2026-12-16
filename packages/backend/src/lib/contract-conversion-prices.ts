@@ -8,7 +8,7 @@
 // Live creation is a separate step and needs Dom's OK.
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { collectStripePages } from './contract-conversion-pages.ts';
+import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -77,12 +77,20 @@ export async function ensureContractPrices(
 }
 
 export async function activeMeterId(deps: ContractConversionDeps): Promise<string> {
-  const listed = await collectStripePages((startingAfter) =>
-    deps.stripe.billing.meters.list({
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+  let listed;
+  try {
+    listed = await collectStripePages((startingAfter) =>
+      deps.stripe.billing.meters.list({
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('stripe_page_incomplete', 'The usage meter could not be read.');
+    }
+    throw error;
+  }
   const meter = listed.find(
     (item) => item.event_name === deps.meterEventName && item.status === 'active',
   );

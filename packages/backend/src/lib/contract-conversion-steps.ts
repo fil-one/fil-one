@@ -28,7 +28,7 @@ import {
 } from './contract-conversion-recover.ts';
 import { holdFirstInvoice } from './contract-conversion-invoice-draft.ts';
 import { assertInvoicesSafe } from './contract-conversion-invoice-preflight.ts';
-import { collectStripePages } from './contract-conversion-pages.ts';
+import { collectStripePages, UnreadableStripePage } from './contract-conversion-pages.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
 import { assertApprovedShape, recheckLiveSubscription } from './contract-conversion-recheck.ts';
 import { listExpandedSubscriptionItems } from './contract-conversion-subscription-items.ts';
@@ -227,7 +227,7 @@ async function verifyAdoption(
     refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
   await verifyOwned(record, subscriptionId, deps);
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const items = await listExpandedSubscriptionItems(subscriptionId, deps);
+  const items = await readAdoptionItems(subscriptionId, deps);
   const meterId = await activeMeterId(deps);
   const mismatch = adoptShapeMismatch({
     subscription,
@@ -250,6 +250,17 @@ async function verifyAdoption(
   if (metered?.id) record.meteredSubscriptionItemId = metered.id;
   record.stripeSubscriptionId = subscriptionId;
   record.targetStripeStatus = subscription.status;
+}
+
+async function readAdoptionItems(subscriptionId: string, deps: ContractConversionDeps) {
+  try {
+    return await listExpandedSubscriptionItems(subscriptionId, deps);
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('adopt_shape_mismatch', 'The subscription items could not be read.');
+    }
+    throw error;
+  }
 }
 
 async function commitRow(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
@@ -343,12 +354,20 @@ async function copyTaxId(
   deps: ContractConversionDeps,
 ): Promise<void> {
   if (!taxId) return;
-  const existing = await collectStripePages((startingAfter) =>
-    deps.stripe.customers.listTaxIds(customerId, {
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+  let existing;
+  try {
+    existing = await collectStripePages((startingAfter) =>
+      deps.stripe.customers.listTaxIds(customerId, {
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('stripe_page_incomplete', 'The customer tax ids could not be read.');
+    }
+    throw error;
+  }
   if (existing.some((item) => item.type === taxId.type && item.value === taxId.value)) return;
   // Stripe checks the type. The form copies the value the order form named.
   await deps.stripe.customers.createTaxId(customerId, taxId);

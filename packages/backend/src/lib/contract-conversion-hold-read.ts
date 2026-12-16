@@ -3,7 +3,12 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { loadInvoiceLines, pendingMismatchState } from './contract-conversion-invoice-match.ts';
+import {
+  holdReadBack,
+  invoiceMismatch,
+  loadInvoiceLines,
+  pendingMismatchState,
+} from './contract-conversion-invoice-match.ts';
 import {
   conversionStore,
   type ConversionAudit,
@@ -48,6 +53,30 @@ export function storedFirstInvoice(
     })),
     waitingForRelease: false,
   };
+}
+
+/** A changed hold whose amount still matches still needs a person to review it. */
+export async function noteChangedHoldReview(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  if (record.invoiceMismatch) return;
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (invoiceMismatch(invoice, record, lines)) return;
+  const confirmed = record.holdSnapshot?.snapshotDigest;
+  const fresh = holdReadBack(invoice, lines).snapshotDigest;
+  if (!confirmed || fresh === confirmed) return;
+  const state = pendingMismatchState(invoice, record, lines, 'changed');
+  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    mismatch: state,
+    version: record.version,
+  });
+  if (!noted) return;
+  record.invoiceMismatch = state;
+  record.version += 1;
 }
 
 export async function alertHeldMismatch(

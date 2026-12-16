@@ -294,14 +294,21 @@ async function reportHeld(
   deps: ContractConversionDeps,
 ): Promise<HoldInvoiceResult> {
   const lines = await loadInvoiceLines(invoice, deps);
-  if (lines.length === 0) {
-    if (record.state === 'applying' && storedInvoiceId(record) === invoice.id) {
-      return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
-    }
-    return heldAlert(invoice.id, 'invoice_empty');
-  }
+  if (lines.length === 0) return heldAlert(invoice.id, 'invoice_empty');
   const mismatch = invoiceMismatch(invoice, record, lines);
   if (!mismatch) {
+    if (
+      record.invoiceMismatch?.reason === 'changed' &&
+      record.invoiceMismatch.review === 'pending'
+    ) {
+      return {
+        ok: true,
+        action: 'hold_invoice',
+        held: true,
+        invoiceId: invoice.id,
+        alert: 'changed',
+      };
+    }
     return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
   }
   return alertHeldMismatch(record, invoice, mismatch, deps);

@@ -8,6 +8,7 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { noteChangedHoldReview } from './contract-conversion-hold-read.ts';
 import {
   conversionStore,
   type ConversionRecord,
@@ -45,7 +46,8 @@ export async function refreshStoredHold(
         ConditionExpression:
           'version = :seen AND invoiceHeld = :held AND firstInvoice.id = :id AND ' +
           'attribute_not_exists(releasedAt) AND firstInvoice.waitingForRelease = :waiting AND ' +
-          '(attribute_not_exists(invoiceMismatch) OR invoiceMismatch.#review = :pending)',
+          '(attribute_not_exists(invoiceMismatch) OR invoiceMismatch.#review = :pending) AND ' +
+          '(attribute_not_exists(changedHoldObservation) OR changedHoldObservation.holdSnapshot.readAt < :readAt)',
         UpdateExpression: 'SET changedHoldObservation = :observation, version = :next',
         ExpressionAttributeNames: { '#review': 'review' },
         ExpressionAttributeValues: marshall({
@@ -55,6 +57,7 @@ export async function refreshStoredHold(
           ':waiting': true,
           ':pending': 'pending',
           ':observation': observation,
+          ':readAt': input.holdSnapshot.readAt ?? '',
           ':next': input.version + 1,
         }),
       }),
@@ -98,16 +101,35 @@ export async function observeChangedHold<T>(
     holdSnapshot: input.holdSnapshot,
     version: current.version,
   });
-  if (!saved) throw new Error('first_invoice_not_held');
-  input.record.version = current.version + 1;
-  input.record.changedHoldObservation = {
-    invoice: { ...input.stored, waitingForRelease: true },
-    holdSnapshot: input.holdSnapshot,
-    version: current.version,
-  };
+  if (saved) {
+    input.record.version = current.version + 1;
+    input.record.changedHoldObservation = {
+      invoice: { ...input.stored, waitingForRelease: true },
+      holdSnapshot: input.holdSnapshot,
+      version: current.version,
+    };
+  } else if (!(await sameObservationRead(input))) {
+    throw new Error('first_invoice_not_held');
+  }
   input.record.invoiceHeld = true;
   input.record.awaitingCycle = false;
+  await noteChangedHoldReview(input.record, input.read, input.deps);
   return await report(input.record, input.read, input.deps);
+}
+
+async function sameObservationRead(input: {
+  record: ConversionRecord;
+  holdSnapshot: NonNullable<ConversionRecord['holdSnapshot']>;
+  deps: ContractConversionDeps;
+}): Promise<boolean> {
+  const kept = await conversionStore(input.deps.dynamo, input.deps.billingTableName).get(
+    input.record.orgId,
+    input.record.conversionId,
+  );
+  const existing = kept?.changedHoldObservation?.holdSnapshot.readAt;
+  const incoming = input.holdSnapshot.readAt ?? '';
+  // The same read may still refresh the pending review. An older read must not.
+  return typeof existing === 'string' && existing === incoming && existing !== '';
 }
 
 function recordKey(orgId: string, conversionId: string) {

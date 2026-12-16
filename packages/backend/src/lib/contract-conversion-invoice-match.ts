@@ -147,7 +147,8 @@ export function holdReadBack(
   return {
     invoiceId: invoice.id,
     status: invoice.status ?? null,
-    autoAdvance: invoice.auto_advance === true,
+    // Missing is not off. A hold needs the explicit false Stripe stored.
+    autoAdvance: invoice.auto_advance !== false,
     amountCents: String(invoice.amount_due ?? 0),
     currency: invoice.currency ?? '',
     dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
@@ -242,7 +243,7 @@ export function pendingMismatchState(
       amountCents: String(line.amount ?? 0),
     })),
     lineFingerprint: invoiceLineFingerprint(lines),
-    snapshotDigest: invoiceSnapshotDigest(invoice, lines),
+    snapshotDigest: invoiceSnapshotDigest(digestInvoice(invoice), lines),
   };
 }
 
@@ -298,19 +299,92 @@ export function priorLineCovers(
 }
 
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
-  const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
-  if (record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId) return true;
-  if (
-    line.metadata?.filone_conversion_id === record.conversionId &&
-    line.parent?.type === 'invoice_item_details'
-  ) {
-    return true;
-  }
+  const invoiceItem = manualInvoiceItemId(line);
+  if (invoiceItem) return manualFeeIsOurs(line, invoiceItem, record);
   const priceId = linePriceId(line);
   const itemId = lineItemId(line);
   if (record.feePriceId && priceId === record.feePriceId) return true;
   if (record.feeSubscriptionItemId && itemId === record.feeSubscriptionItemId) return true;
   return false;
+}
+
+function manualFeeIsOurs(
+  line: Stripe.InvoiceLineItem,
+  invoiceItem: string,
+  record: ConversionRecord,
+): boolean {
+  if (record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId) return true;
+  // A cycle fee is a subscription line. A manual item on the fee price is not it.
+  if (record.material.charges.firstInvoiceKind === 'full_period') return false;
+  return (
+    line.metadata?.filone_conversion_id === record.conversionId &&
+    line.parent?.type === 'invoice_item_details'
+  );
+}
+
+/** A full-period correction still has to be Stripe's own cycle, not a manual item. */
+export function genuineCycleFee(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (record.material.charges.firstInvoiceKind !== 'full_period') return true;
+  if (invoice.billing_reason !== 'subscription_cycle') return false;
+  const start = record.material.charges.firstInvoice.periodStart;
+  const end = record.material.charges.firstInvoice.periodEnd;
+  return lines.some(
+    (line) =>
+      !manualInvoiceItemId(line) && isFeeLine(line, record) && periodMatches(line, start, end),
+  );
+}
+
+function manualInvoiceItemId(line: Stripe.InvoiceLineItem): string | undefined {
+  const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
+  return typeof invoiceItem === 'string' && invoiceItem.length > 0 ? invoiceItem : undefined;
+}
+
+/** Invoice id plus each line's price, item, quantity, discounts, and tax. */
+export function lineIdentityKey(invoice: Stripe.Invoice, lines: Stripe.InvoiceLineItem[]): string {
+  const rows = lines.map((line) =>
+    [
+      line.id ?? '',
+      linePriceId(line) ?? legacyPriceId(line),
+      lineItemId(line) ?? '',
+      manualInvoiceItemId(line) ?? '',
+      String(line.quantity ?? ''),
+      joinedReferences(line.discounts),
+      joinedTax(line.taxes),
+    ].join('~'),
+  );
+  rows.sort();
+  return [invoice.id, discountDigest(invoice), taxDigest(invoice), rows.join('\n')].join('|');
+}
+
+function legacyPriceId(line: Stripe.InvoiceLineItem): string {
+  const price = (line as { price?: string | { id?: string } }).price;
+  if (typeof price === 'string') return price;
+  return price?.id ?? '';
+}
+
+function joinedReferences(
+  values: readonly (string | { id?: string } | null)[] | null | undefined,
+): string {
+  return (values ?? [])
+    .map((value) => referenceId(value))
+    .sort()
+    .join(',');
+}
+
+function joinedTax(
+  taxes:
+    | readonly { amount?: number; tax_rate_details?: { tax_rate?: string } | null }[]
+    | null
+    | undefined,
+): string {
+  return (taxes ?? [])
+    .map((entry) => `${entry.tax_rate_details?.tax_rate ?? ''}:${entry.amount ?? ''}`)
+    .sort()
+    .join(',');
 }
 
 function isZeroMetered(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {

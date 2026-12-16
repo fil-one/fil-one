@@ -95,6 +95,9 @@ async function collectCardInvoice(
     if (current.status === 'draft' && record.stripeSubscriptionId) {
       await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
     }
+    if (approvedReleaseCents(record, reviewed) === 0) {
+      await assertOwnReleaseClaim(record, deps);
+    }
     current = await finalizeHeldDraft(current, deps);
     current = await recheckAfterFinalize(record, current, deps, reviewed);
     if (current.status === 'paid') return reconcilePaidInvoice(record, current, deps, reviewed);
@@ -324,6 +327,9 @@ async function sendEmailedInvoice(
   let current = await stillReviewed(invoice, deps, reviewed);
   if (current.status === 'draft' && record.stripeSubscriptionId) {
     await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
+  }
+  if (approvedReleaseCents(record, reviewed) === 0) {
+    await assertOwnReleaseClaim(record, deps);
   }
   if (current.status === 'draft') {
     await deps.stripe.invoices.update(current.id, { auto_advance: false });

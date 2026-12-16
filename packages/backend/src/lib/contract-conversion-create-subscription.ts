@@ -318,14 +318,21 @@ async function listSubscriptions(
   customerId: string,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Subscription[]> {
-  return collectStripePages((startingAfter) =>
-    deps.stripe.subscriptions.list({
-      customer: customerId,
-      status: 'all',
-      limit: 100,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }),
-  );
+  try {
+    return await collectStripePages((startingAfter) =>
+      deps.stripe.subscriptions.list({
+        customer: customerId,
+        status: 'all',
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('stripe_page_incomplete', 'The customer subscriptions could not be read.');
+    }
+    throw error;
+  }
 }
 
 async function assertStripeDidNotInvoice(
