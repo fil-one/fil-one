@@ -33,7 +33,11 @@ function bucket(over: Partial<RagBucket> = {}): RagBucket {
   };
 }
 
-function renderTab(buckets: RagBucket[], role: OrgRole = OrgRole.Owner) {
+function renderTab(
+  buckets: RagBucket[],
+  role: OrgRole = OrgRole.Owner,
+  { isLoading = false }: { isLoading?: boolean } = {},
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // Index / Stop-indexing are gated on the bucket permissions, so the caller's
   // role has to be in the cache before the rows render.
@@ -48,7 +52,7 @@ function renderTab(buckets: RagBucket[], role: OrgRole = OrgRole.Owner) {
         <ToastProvider>
           <BucketsTab
             buckets={buckets}
-            isLoading={false}
+            isLoading={isLoading}
             isError={false}
             errorMessage={undefined}
             togglingBucket={null}
@@ -59,6 +63,30 @@ function renderTab(buckets: RagBucket[], role: OrgRole = OrgRole.Owner) {
     ),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Tests: loading
+// ---------------------------------------------------------------------------
+
+describe('BucketsTab: loading', () => {
+  it('keeps the tab heading while the buckets load', () => {
+    renderTab([], OrgRole.Owner, { isLoading: true });
+
+    expect(screen.getByRole('heading', { name: 'Buckets' })).toBeVisible();
+  });
+
+  it('announces the bucket list as loading while the buckets load', () => {
+    renderTab([], OrgRole.Owner, { isLoading: true });
+
+    expect(screen.getByRole('status', { name: 'Loading buckets' })).toBeInTheDocument();
+  });
+
+  it('does not say there are no buckets while the buckets load', () => {
+    renderTab([], OrgRole.Owner, { isLoading: true });
+
+    expect(screen.queryByText("You don't have any buckets yet.")).not.toBeInTheDocument();
+  });
+});
 
 // ---------------------------------------------------------------------------
 // Tests — sync telemetry display (FIL-556)

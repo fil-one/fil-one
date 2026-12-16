@@ -40,6 +40,24 @@ export function getStripeClient(): Stripe {
   return cachedStripe;
 }
 
+/**
+ * The SDK default is an 80s timeout and 2 retries, which cannot finish inside
+ * the trial-change Lambda's 30s limit. Two calls at this timeout, with no
+ * retry, stay under that limit and leave time for the billing transaction.
+ */
+export const TRIAL_CHANGE_STRIPE_TIMEOUT_MS = 8_000;
+
+let cachedTrialChangeStripe: Stripe | null = null;
+
+export function getTrialChangeStripeClient(): Stripe {
+  if (cachedTrialChangeStripe) return cachedTrialChangeStripe;
+  cachedTrialChangeStripe = new Stripe(Resource.StripeSecretKey.value, {
+    timeout: TRIAL_CHANGE_STRIPE_TIMEOUT_MS,
+    maxNetworkRetries: 0,
+  });
+  return cachedTrialChangeStripe;
+}
+
 export async function updateCustomerMetadata(
   customerId: string,
   metadata: Record<string, string>,

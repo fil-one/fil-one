@@ -33,7 +33,7 @@ const SIZES: Record<InputSize, { control: string; caret: { inset: string; size: 
   },
 };
 
-/** The regions one network serves, read as a list: "eu-central-3, us-east-9". */
+/** The regions one network serves, read as a list: "eu-central-3, eu-central-4". */
 function networkRegions(regions: readonly S3Region[]): string {
   return regions.join(', ');
 }
@@ -86,7 +86,7 @@ export function NetworkRegionSelect({
       <ListboxButton
         id={id}
         aria-label={`Regions, ${selected ? networkRegions(selected.regions) : formatRegion(value)}`}
-        className={`group relative flex w-full flex-col justify-center gap-3 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 ${className ?? ''}`}
+        className={`group relative flex w-full flex-col justify-center gap-3 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
       >
         <SelectedNetwork regions={selected?.regions ?? [value]} />
         <span

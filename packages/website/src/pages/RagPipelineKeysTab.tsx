@@ -326,21 +326,25 @@ function RagKeysTable({
           <Table.Head>Last used</Table.Head>
           {/* Same predicate as the cells below: a column of empty cells is
               whitespace with a screen-reader label attached to nothing. */}
-          {showActions && <Table.Head aria-label="Actions" />}
+          {showActions && (
+            <Table.Head>
+              <span className="sr-only">Actions</span>
+            </Table.Head>
+          )}
         </Table.Row>
       </Table.Header>
       <Table.Body>
         {keys.map((k) => (
           <Table.Row key={k.id}>
-            <Table.Cell className="text-sm font-medium text-zinc-900">{k.keyName}</Table.Cell>
+            <Table.Cell className="font-medium text-zinc-900">{k.keyName}</Table.Cell>
             <Table.Cell>
               <span className="font-mono text-xs text-zinc-600">{k.keyPrefix}…</span>
             </Table.Cell>
             <Table.Cell>
               <ScopeCell apiKey={k} />
             </Table.Cell>
-            <Table.Cell className="text-sm text-zinc-500">{formatDate(k.createdAt)}</Table.Cell>
-            <Table.Cell className="text-sm text-zinc-500">
+            <Table.Cell className="text-zinc-500">{formatDate(k.createdAt)}</Table.Cell>
+            <Table.Cell className="text-zinc-500">
               {k.lastUsedAt ? formatDate(k.lastUsedAt) : 'Never'}
             </Table.Cell>
             {showActions && (

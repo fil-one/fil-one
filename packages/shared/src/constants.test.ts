@@ -4,6 +4,7 @@ import {
   TRIAL_STORAGE_LIMIT,
   TRIAL_EGRESS_LIMIT,
   UNLIMITED,
+  getTrialCapLimits,
   getUsageLimits,
   getS3Endpoint,
   getAuth0Domain,
@@ -79,6 +80,92 @@ describe('getUsageLimits', () => {
   });
 });
 
+describe('getTrialCapLimits', () => {
+  it('returns the default caps when the account has no overrides', () => {
+    expect(getTrialCapLimits()).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('returns the default caps when the override object is empty', () => {
+    expect(getTrialCapLimits({})).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('uses both stored caps when the account overrides each', () => {
+    expect(
+      getTrialCapLimits({
+        trialStorageLimitBytes: 5 * TB_BYTES,
+        trialEgressLimitBytes: 500 * TB_BYTES,
+      }),
+    ).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: 500 * TB_BYTES,
+    });
+  });
+
+  it('uses a stored storage cap and the default egress cap', () => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes: 5 * TB_BYTES })).toStrictEqual({
+      storageLimitBytes: 5 * TB_BYTES,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('uses a stored egress cap and the default storage cap', () => {
+    expect(getTrialCapLimits({ trialEgressLimitBytes: 500 * TB_BYTES })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: 500 * TB_BYTES,
+    });
+  });
+
+  it('keeps a zero cap, which is a stored byte count', () => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes: 0 })).toStrictEqual({
+      storageLimitBytes: 0,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it('treats -1 as the default, not as unlimited', () => {
+    expect(
+      getTrialCapLimits({ trialStorageLimitBytes: -1, trialEgressLimitBytes: -1 }),
+    ).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a finite number', Number.NaN],
+    ['infinite', Number.POSITIVE_INFINITY],
+    ['negative', -5],
+    ['not an integer', 1.5],
+    ['larger than a safe integer', Number.MAX_SAFE_INTEGER + 1],
+  ])('uses the default storage cap when the override is %s', (_label, trialStorageLimitBytes) => {
+    expect(getTrialCapLimits({ trialStorageLimitBytes })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a finite number', Number.NaN],
+    ['infinite', Number.NEGATIVE_INFINITY],
+    ['negative', -5],
+    ['not an integer', 1.5],
+    ['larger than a safe integer', Number.MAX_SAFE_INTEGER + 1],
+  ])('uses the default egress cap when the override is %s', (_label, trialEgressLimitBytes) => {
+    expect(getTrialCapLimits({ trialEgressLimitBytes })).toStrictEqual({
+      storageLimitBytes: TRIAL_STORAGE_LIMIT,
+      egressLimitBytes: TRIAL_EGRESS_LIMIT,
+    });
+  });
+});
+
 describe('getS3Endpoint', () => {
   it('returns the dev URL for staging', () => {
     expect(getS3Endpoint(S3Region.EuWest1, Stage.Staging)).toBe('https://s3.dev.aur.lu');
@@ -91,12 +178,6 @@ describe('getS3Endpoint', () => {
   it('returns the eu-central-3 staging gateway', () => {
     expect(getS3Endpoint(S3Region.EuCentral3, Stage.Staging)).toBe(
       'https://s3.eu-central-3.staging.filonecontent.com',
-    );
-  });
-
-  it('returns the us-east-9 dev sandbox gateway', () => {
-    expect(getS3Endpoint(S3Region.UsEast9, Stage.Staging)).toBe(
-      'https://s3.us-east-9.latest.dev.filonecontent.com',
     );
   });
 
@@ -261,23 +342,20 @@ describe('getAvailableRegions', () => {
       S3Region.EuWest1,
       S3Region.EuCentral3,
       S3Region.UsEast1,
-      S3Region.UsEast9,
     ]);
   });
 
-  it('excludes the non-GA Forge regions in production', () => {
+  it('excludes the non-GA Forge region in production', () => {
     expect(getAvailableRegions(Stage.Production)).toEqual([S3Region.EuWest1, S3Region.UsEast1]);
   });
 
-  it('includes the Forge regions on non-production stages', () => {
+  it('includes the Forge region on non-production stages', () => {
     expect(getAvailableRegions(Stage.Staging)).toEqual([
       S3Region.EuWest1,
       S3Region.EuCentral3,
       S3Region.UsEast1,
-      S3Region.UsEast9,
     ]);
     expect(getAvailableRegions('dev-pr-123')).toContain(S3Region.EuCentral3);
-    expect(getAvailableRegions('dev-pr-123')).toContain(S3Region.UsEast9);
   });
 });
 
@@ -293,12 +371,6 @@ describe('isSupportedRegion', () => {
     expect(isSupportedRegion('eu-central-3', 'unknown')).toBe(true);
   });
 
-  it('gates us-east-9 to non-production stages', () => {
-    expect(isSupportedRegion('us-east-9', Stage.Production)).toBe(false);
-    expect(isSupportedRegion('us-east-9', Stage.Staging)).toBe(true);
-    expect(isSupportedRegion('us-east-9', 'unknown')).toBe(true);
-  });
-
   it('rejects unknown regions', () => {
     expect(isSupportedRegion('mars-1', Stage.Staging)).toBe(false);
   });
@@ -307,10 +379,6 @@ describe('isSupportedRegion', () => {
 describe('REGION_LABELS', () => {
   it('has a label for every region including eu-central-3', () => {
     expect(REGION_LABELS[S3Region.EuCentral3]).toBe('Europe (Amsterdam)');
-  });
-
-  it('names us-east-9 as the Forge dev sandbox', () => {
-    expect(REGION_LABELS[S3Region.UsEast9]).toBe('Forge dev sandbox (US East)');
   });
 });
 
@@ -325,7 +393,7 @@ describe('supportsBucketManagement', () => {
 });
 
 describe('getRegionAccessModel', () => {
-  it('answers iam for the Forge regions and service-keys for Aurora and FTH', () => {
+  it('answers iam for the Forge region and service-keys for Aurora and FTH', () => {
     const models = Object.fromEntries(
       Object.values(S3Region).map((region) => [region, getRegionAccessModel(region)]),
     );
@@ -334,7 +402,6 @@ describe('getRegionAccessModel', () => {
       [S3Region.EuWest1]: 'service-keys',
       [S3Region.UsEast1]: 'service-keys',
       [S3Region.EuCentral3]: 'iam',
-      [S3Region.UsEast9]: 'iam',
     });
     for (const region of Object.values(S3Region)) {
       expect(supportsIamMethods(region), `${region} supports IAM`).toBe(models[region] === 'iam');

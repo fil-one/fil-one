@@ -1,6 +1,6 @@
 import { ArrowSquareOutIcon } from '@phosphor-icons/react/dist/ssr';
 
-import { SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
@@ -125,6 +125,7 @@ function BillingDetails() {
   if (!billing) return null;
 
   const { status } = billing.subscription;
+  const cardActions = contractCardActions(billing.subscription.billingMode, flows);
 
   return (
     <BillingSection
@@ -163,7 +164,7 @@ function BillingDetails() {
             billing={billing}
             mayManage={mayManage}
             onManage={flows.openStripePortal}
-            onAddCard={flows.openPlan}
+            onAddCard={cardActions.onAddCard}
           />
         )}
       </div>
@@ -199,7 +200,7 @@ function BillingDetails() {
         clientSecret={flows.clientSecret}
         stripePublishableKey={flows.stripePublishableKey}
         onClose={flows.closePayment}
-        onBack={flows.backToPlan}
+        onBack={cardActions.onBack}
         onSuccess={flows.paymentSucceeded}
         onRefreshSetupIntent={flows.refreshSetupIntent}
       />
@@ -217,6 +218,17 @@ function BillingDetails() {
  * Admin without `billing.manage` still sees the state and who to ask: the
  * banner is information, and only the button is a permission.
  */
+/** A contract adds a card on its own. Every other account starts from the plan chooser. */
+function contractCardActions(
+  billingMode: BillingMode | undefined,
+  flows: ReturnType<typeof useBillingFlows>,
+): { onAddCard: () => void; onBack: () => void } {
+  if (billingMode === BillingMode.Contract) {
+    return { onAddCard: flows.startCardSetup, onBack: flows.closePayment };
+  }
+  return { onAddCard: flows.openPlan, onBack: flows.backToPlan };
+}
+
 function StatusBanner({
   status,
   mayManage,

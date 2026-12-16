@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 
-import { getUsageLimits } from '@filone/shared';
+import { getTrialCapLimits, getUsageLimits } from '@filone/shared';
 
 import { useSidebarData } from './use-sidebar-data.js';
 
@@ -40,9 +40,15 @@ vi.mock('@filone/shared', () => ({
     GracePeriod: 'grace_period',
     Inactive: 'inactive',
   },
+  getTrialCapLimits: vi.fn(
+    (overrides?: { trialStorageLimitBytes?: number; trialEgressLimitBytes?: number }) => ({
+      storageLimitBytes: overrides?.trialStorageLimitBytes ?? 1000,
+      egressLimitBytes: overrides?.trialEgressLimitBytes ?? 1000,
+    }),
+  ),
   getUsageLimits: vi.fn(() => ({
-    storageLimitBytes: 1000,
-    egressLimitBytes: 1000,
+    storageLimitBytes: -1,
+    egressLimitBytes: -1,
   })),
 }));
 
@@ -71,6 +77,7 @@ const billingReader = {
 
 describe('useSidebarData', () => {
   beforeEach(() => {
+    vi.clearAllMocks();
     setQueries({});
   });
 
@@ -195,8 +202,42 @@ describe('useSidebarData', () => {
       });
       const { result } = renderHook(() => useSidebarData());
       expect(result.current.limitsKnown).toBe(true);
-      expect(result.current.storagePct).toBe(25);
-      expect(result.current.egressPct).toBe(50);
+      expect(result.current).toMatchObject({
+        storageLimitBytes: 1000,
+        egressLimitBytes: 1000,
+        storagePct: 25,
+        egressPct: 50,
+      });
+    });
+
+    it('measures a trial against the caps the billing status carries', () => {
+      setQueries({
+        me: billingViewer,
+        billing: {
+          subscription: {
+            status: 'trialing',
+            trialStorageLimitBytes: 500,
+            trialEgressLimitBytes: 2000,
+          },
+        },
+        usage: { storage: { usedBytes: 250 }, egress: { usedBytes: 500 } },
+      });
+      const { result } = renderHook(() => useSidebarData());
+      expect(vi.mocked(getTrialCapLimits).mock.calls).toStrictEqual([
+        [
+          {
+            status: 'trialing',
+            trialStorageLimitBytes: 500,
+            trialEgressLimitBytes: 2000,
+          },
+        ],
+      ]);
+      expect(result.current).toMatchObject({
+        storageLimitBytes: 500,
+        egressLimitBytes: 2000,
+        storagePct: 50,
+        egressPct: 25,
+      });
     });
 
     it('clamps percentages at 100 when usage exceeds the limit', () => {
@@ -236,17 +277,18 @@ describe('useSidebarData', () => {
       expect(vi.mocked(getUsageLimits).mock.calls).toStrictEqual([[true]]);
     });
 
-    it('avoids divide-by-zero, returning 0% when limits are 0', () => {
-      vi.mocked(getUsageLimits).mockReturnValueOnce({
+    it('shows 100% when the trial caps are 0', () => {
+      vi.mocked(getTrialCapLimits).mockReturnValueOnce({
         storageLimitBytes: 0,
         egressLimitBytes: 0,
       });
       setQueries({
+        ...billingReader,
         usage: { storage: { usedBytes: 100 }, egress: { usedBytes: 100 } },
       });
       const { result } = renderHook(() => useSidebarData());
-      expect(result.current.storagePct).toBe(0);
-      expect(result.current.egressPct).toBe(0);
+      expect(result.current.storagePct).toBe(100);
+      expect(result.current.egressPct).toBe(100);
     });
   });
 });

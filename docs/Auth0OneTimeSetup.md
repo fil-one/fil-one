@@ -132,7 +132,9 @@ Used only by the deploy-time setup Lambda to configure Auth0 on each deploy. Not
 
 **Required scopes** (Applications > M2M app > APIs > Auth0 Management API):
 
-`read:clients`, `update:clients`, `read:email_provider`, `create:email_provider`, `update:email_provider`, `create:actions`, `read:actions`, `update:actions`, `read:triggers`, `update:triggers`, `read:connections`, `update:connections`, `update:connections_options`
+`read:clients`, `update:clients`, `read:email_provider`, `create:email_provider`, `update:email_provider`, `create:actions`, `read:actions`, `update:actions`, `read:triggers`, `update:triggers`, `read:connections`, `update:connections`, `update:connections_options`, `read:resource_servers`, `create:resource_servers`, `read:client_grants`, `create:client_grants`, `update:tenant_settings`
+
+The last five are for MCP sign-in (`setup-mcp-authorization.ts`).
 
 ```bash
 pnpx sst secret set Auth0MgmtClientId <M2M-client-id> [--stage <stage>]

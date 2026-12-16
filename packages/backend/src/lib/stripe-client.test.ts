@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockCustomersUpdate = vi.fn();
+const constructed: Array<unknown> = [];
 
 vi.mock('stripe', () => ({
   default: class {
+    constructor(_key: string, options?: unknown) {
+      constructed.push(options);
+    }
     customers = { update: mockCustomersUpdate };
   },
 }));
@@ -15,7 +19,11 @@ vi.mock('sst', () => ({
   },
 }));
 
-import { updateCustomerMetadata } from './stripe-client.ts';
+import {
+  TRIAL_CHANGE_STRIPE_TIMEOUT_MS,
+  getTrialChangeStripeClient,
+  updateCustomerMetadata,
+} from './stripe-client.ts';
 
 describe('updateCustomerMetadata', () => {
   beforeEach(() => {
@@ -29,6 +37,18 @@ describe('updateCustomerMetadata', () => {
     expect(mockCustomersUpdate).toHaveBeenCalledOnce();
     expect(mockCustomersUpdate).toHaveBeenCalledWith('cus_x', {
       metadata: { foo: 'bar' },
+    });
+  });
+});
+
+describe('getTrialChangeStripeClient', () => {
+  it('bounds each Stripe call so two of them fit in the 30 second Lambda', () => {
+    getTrialChangeStripeClient();
+
+    expect(TRIAL_CHANGE_STRIPE_TIMEOUT_MS * 2).toBeLessThan(30_000);
+    expect(constructed).toContainEqual({
+      timeout: TRIAL_CHANGE_STRIPE_TIMEOUT_MS,
+      maxNetworkRetries: 0,
     });
   });
 });

@@ -7,18 +7,22 @@ import {
   CreditCardIcon,
   DatabaseIcon,
   KeyIcon,
+  RobotIcon,
   SquaresFourIcon,
   UsersIcon,
 } from '@phosphor-icons/react/dist/ssr';
 import { Link, useMatchRoute } from '@tanstack/react-router';
+import { useState } from 'react';
 
 import { DOCS_URL } from '@filone/shared';
 import type { Permission } from '@filone/shared';
+import { MCP_ENABLED } from '../lib/mcp-connect.js';
 import { usePermissions } from '../lib/use-permissions.js';
 import { useRagAccess } from '../lib/use-rag-access.js';
 import { useSidebarData } from './use-sidebar-data.js';
 
 import { BaseLink } from './BaseLink.js';
+import { McpConnectDialog } from './McpConnectDialog.js';
 import { OrgSwitcherMenu } from './OrgSwitcherMenu.js';
 import { ReportBugButton } from './ReportBugButton.js';
 import { StatusBanners } from './SidebarStatusBanners.js';
@@ -146,9 +150,11 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
                   aria-label={label}
                   onClick={onClose}
                   className={[
-                    'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-ui transition-colors',
+                    'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-ui transition-colors duration-150 focus-visible:brand-outline',
                     collapsed ? 'justify-center' : '',
-                    isActive ? 'bg-brand-50 text-brand-700' : 'text-zinc-600 hover:bg-zinc-100',
+                    isActive
+                      ? 'bg-brand-50 text-brand-700'
+                      : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -173,14 +179,12 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
   );
 }
 
+/** The footer's help rows: a step quieter than the page links. */
+const HELP_ROW_CLASS =
+  'flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline';
+
+// Documentation, the one row that leaves the console, comes last.
 const helpLinks = [
-  {
-    href: DOCS_URL,
-    icon: BookOpenIcon,
-    label: 'Documentation',
-    testId: 'sidebar-docs-link',
-    external: true,
-  },
   {
     href: '/support',
     icon: ChatCircleIcon,
@@ -188,12 +192,19 @@ const helpLinks = [
     testId: 'sidebar-support-link',
     external: false,
   },
+  {
+    href: DOCS_URL,
+    icon: BookOpenIcon,
+    label: 'Documentation',
+    testId: 'sidebar-docs-link',
+    external: true,
+  },
 ];
 
 type HelpLinksProps = Omit<NavLinksProps, 'matchRoute'>;
 
 /**
- * Documentation and Support, in the footer of both the sidebar and the mobile
+ * Support and Documentation, in the footer of both the sidebar and the mobile
  * drawer, so they are in view without opening a menu. A step quieter than the
  * page links (smaller grey text, no active state): they are places to get
  * help, not pages of the org.
@@ -208,10 +219,7 @@ function HelpLinks({ collapsed, onClose, showTestIds }: HelpLinksProps) {
             data-testid={showTestIds ? testId : undefined}
             aria-label={label}
             onClick={onClose}
-            className={[
-              'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline',
-              collapsed ? 'justify-center' : '',
-            ].join(' ')}
+            className={[HELP_ROW_CLASS, collapsed ? 'justify-center' : ''].join(' ')}
           >
             <Icon size={16} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
             {!collapsed && (
@@ -241,6 +249,43 @@ function HelpLinks({ collapsed, onClose, showTestIds }: HelpLinksProps) {
   );
 }
 
+/**
+ * Opens the steps for connecting an AI agent over MCP, beside Documentation and
+ * Support: setup is followed once, so it sits with the help rows rather than
+ * among the pages. Every role gets it, since an agent acts with its user's own
+ * role. Like Report a bug, it leaves the mobile drawer open under its dialog
+ * rather than calling `onClose`, so closing the dialog returns focus to the row.
+ */
+function ConnectAgentRow({ collapsed, showTestIds }: Omit<HelpLinksProps, 'onClose'>) {
+  const [open, setOpen] = useState(false);
+  const label = 'Connect an agent';
+  const button = (
+    <button
+      type="button"
+      data-testid={showTestIds ? 'sidebar-connect-agent-button' : undefined}
+      aria-label={label}
+      aria-haspopup="dialog"
+      onClick={() => setOpen(true)}
+      className={[HELP_ROW_CLASS, collapsed ? 'justify-center' : ''].join(' ')}
+    >
+      <RobotIcon size={16} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
+      {!collapsed && <span className="flex-1 text-left">{label}</span>}
+    </button>
+  );
+  return (
+    <>
+      {collapsed ? (
+        <Tooltip content={label} side="right">
+          {button}
+        </Tooltip>
+      ) : (
+        <div>{button}</div>
+      )}
+      <McpConnectDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
 export function SidebarNav({
   collapsed,
   onClose,
@@ -266,8 +311,10 @@ export function SidebarNav({
     graceEndsLabel,
     storageUsed,
     storagePct,
+    storageLimitBytes,
     egressUsed,
     egressPct,
+    egressLimitBytes,
     limitsKnown,
   } = useSidebarData();
 
@@ -311,8 +358,10 @@ export function SidebarNav({
             trialEndsLabel={trialEndsLabel}
             storageUsed={storageUsed}
             storagePct={storagePct}
+            storageLimitBytes={storageLimitBytes}
             egressUsed={egressUsed}
             egressPct={egressPct}
+            egressLimitBytes={egressLimitBytes}
             limitsKnown={limitsKnown}
             graceDays={graceDays}
             graceEndsLabel={graceEndsLabel}
@@ -321,11 +370,16 @@ export function SidebarNav({
           />
         )}
 
-        {/* Footer: Documentation and Support, then user identity. Bug report
+        {/* Footer: Connect an agent, Support and Documentation, then user identity. Bug report
             and system status sit in the content window's bottom bar on
             desktop; they appear here only in the mobile drawer, which has no
             such bar. */}
         <div className="p-2 flex flex-col gap-0.5">
+          {/* An inactive plan blocks every page, and an agent with it, so the
+              row follows the page links out. */}
+          {MCP_ENABLED && !hideNavLinks && (
+            <ConnectAgentRow collapsed={collapsed} showTestIds={showTestIds} />
+          )}
           <HelpLinks collapsed={collapsed} onClose={onClose} showTestIds={showTestIds} />
           {/* Sets the help links apart from the account and app controls below. */}
           <div className="my-1 border-t border-zinc-100" aria-hidden="true" />

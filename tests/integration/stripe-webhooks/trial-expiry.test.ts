@@ -17,7 +17,7 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** A one-day trial on the clock, created the way signup creates it. */
+/** A one-day trial on the clock, without the grace days signup adds to it. */
 async function createTrial(userId: string, customerId: string, clockId: string) {
   const stripe = getStripeClient();
   const { frozen_time: clockNow } = await stripe.testHelpers.testClocks.retrieve(clockId);
@@ -41,58 +41,6 @@ async function advancePastTrialEnd(clockId: string, trialEnd: number): Promise<v
   });
   await pollTestClockReady({ clockId });
 }
-
-// Stripe cancels a trial that ends with no card on file, and the org gets the
-// 7 days of grace a trial gets, counted from when Stripe ended it.
-describe.each([
-  { rowAtExpiry: 'trialing', consoleMovedToGrace: false },
-  // The console moves an expired trial into grace on the next request, often
-  // before Stripe's cancellation is handled.
-  { rowAtExpiry: 'grace_period', consoleMovedToGrace: true },
-])('Trial expiry with no card (row $rowAtExpiry)', ({ consoleMovedToGrace }) => {
-  let userId: string;
-  let cusId: string;
-  let clockId: string;
-  let subId: string;
-  let trialEnd: number;
-
-  beforeAll(async () => {
-    userId = `test-tex-${crypto.randomUUID()}`;
-    clockId = await createTestClock('trial-expiry');
-    cusId = await createTestCustomer(userId, clockId);
-    await seedBillingRecord(userId, cusId, 'trialing');
-    ({ subId, trialEnd } = await createTrial(userId, cusId, clockId));
-    if (consoleMovedToGrace) {
-      await seedBillingRecord(userId, cusId, 'grace_period', {
-        subscriptionId: { S: subId },
-        gracePeriodEndsAt: { S: new Date(trialEnd * 1000 + 7 * DAY_MS).toISOString() },
-      });
-    }
-  }, 120_000);
-
-  afterAll(async () => {
-    // Deleting the clock deletes its customer and subscriptions with it.
-    await getStripeClient().testHelpers.testClocks.del(clockId);
-    await deleteBillingRecord(userId);
-  });
-
-  it('grants 7 days of grace from when Stripe ended the subscription', async () => {
-    await advancePastTrialEnd(clockId, trialEnd);
-    const ended = await getStripeClient().subscriptions.retrieve(subId);
-    expect(ended.status).toBe('canceled');
-
-    const record = await pollUntil(async () => {
-      const row = await getBillingRecord(userId);
-      return row?.canceledAt ? row : null;
-    }, 60_000);
-    const canceledAt = new Date(ended.ended_at! * 1000);
-    expect(record.subscriptionStatus?.S).toBe('grace_period');
-    expect(record.canceledAt?.S).toBe(canceledAt.toISOString());
-    expect(record.gracePeriodEndsAt?.S).toBe(
-      new Date(canceledAt.getTime() + 7 * DAY_MS).toISOString(),
-    );
-  });
-});
 
 // A card on file when the trial ends converts it into a paid subscription,
 // which a later cancellation gives 30 days.

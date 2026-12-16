@@ -21,6 +21,26 @@ import {
   mapStripeStatus,
 } from '@filone/shared';
 import { resolveOrgId } from '../lib/billing-org-lookup.ts';
+import {
+  isStripeContractBillingMode,
+  subscriptionUpdateMustReadContractCustomer,
+} from '../lib/contract-billing.ts';
+import {
+  alertIfContractCancellation,
+  alertIfManualPastDueWriteRefused,
+  finishDeletedCustomerSubscription,
+  handleInvoiceOverdue,
+  handlePaymentFailed,
+  holdCustomerTaggedSubscriptionUpdate,
+  holdUpdateWhenBillingRowCouldBeContract,
+  isDeletedStripeCustomer,
+  keepAccountOnCustomerDeleted,
+  noteUnchangedContractSubscription,
+} from './contract-stripe-events.ts';
+import {
+  alertPastDueReplacementSubscription,
+  unconvertedPastDueCanRecover,
+} from './contract-account-guard.ts';
 import { startDeletionFromStripe } from '../lib/deletion-from-stripe.ts';
 import {
   assertTenantSyncSucceeded,
@@ -122,7 +142,12 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
     }
     case 'invoice.payment_failed': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
-      handlePaymentFailed(invoice);
+      await handlePaymentFailed(invoice, stripeEvent.id);
+      return;
+    }
+    case 'invoice.overdue': {
+      const invoice = stripeEvent.data.object as Stripe.Invoice;
+      await handleInvoiceOverdue(invoice);
       return;
     }
     case 'invoice.finalized': {
@@ -233,6 +258,8 @@ async function updatePaymentMethod(
 async function handleCustomerDeleted(customer: Stripe.Customer): Promise<void> {
   // The customer.deleted payload carries the full pre-deletion Customer, including metadata.
   // We do NOT retrieve from Stripe — the customer no longer exists there.
+  // A contract or manual row is an alert, not account teardown.
+  if (await keepAccountOnCustomerDeleted(customer)) return;
   const userId = customer.metadata?.userId;
   if (!userId) {
     console.error('[stripe-webhook] customer.deleted has no metadata.userId; cannot resolve it', {
@@ -268,6 +295,22 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const subscription = await stripe.subscriptions.retrieve(eventSubscription.id);
   const customerId = getCustomerIdString(subscription.customer);
 
+  // A contract stays on its manual row. Writing the Stripe status here would
+  // move it to past_due or canceled, and the access guard would lock it.
+  // past_due and unpaid alert instead of writing. A past_due row that was
+  // never converted is the exception: an active subscription means they paid,
+  // and the row has to leave past_due or the account stays read-only.
+  if (
+    isStripeContractBillingMode(subscription.metadata) &&
+    !(await unconvertedPastDueCanRecover(subscription))
+  ) {
+    // A different active subscription does not recover this row. Sales still
+    // has to hear which two ids are involved.
+    await alertPastDueReplacementSubscription(subscription);
+    await noteUnchangedContractSubscription(subscription);
+    return;
+  }
+
   // The cancellation is customer.subscription.deleted's to write. Writing
   // `canceled` here would drop canceledAt, and that event would then size a
   // paying org's grace period as a trial's.
@@ -295,9 +338,12 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
   const eventUserId = subscription.metadata?.userId || undefined;
   const eventOrgId = resolveOrgId(subscription.metadata);
 
-  // The subscription already names the org the row is keyed by, so it
-  // addresses the write on its own and the customer lookup is skipped.
+  // The subscription already names the org the row is keyed by. A manual row,
+  // a trialing update, and a self-serve row whose update would reduce access
+  // read the customer before writing. An active update with no cancel date
+  // does not: that is how a past-due row recovers when the invoice is paid.
   if (eventUserId && eventOrgId) {
+    if (await holdUpdateWhenBillingRowCouldBeContract(subscription, eventOrgId)) return;
     await updateBillingRecord({
       userId: eventUserId,
       subscription,
@@ -307,12 +353,16 @@ async function handleSubscriptionUpdate(eventSubscription: Stripe.Subscription):
     return;
   }
 
-  // Whatever the subscription is missing, the customer may still carry: a
-  // subscription created before the metadata stamped an orgId names none, and
-  // the org is the key the row is written under. Fetch the customer and resolve
-  // against both — writing with no org resolves nothing and throws
-  // MissingOrgIdError, which no retry can fix.
-  const customer = await stripe.customers.retrieve(customerId);
+  // The subscription does not name the org, so the customer has to be read
+  // for the write. An update that would reduce access applies a customer-only
+  // contract tag first, and a failed read retries instead of writing.
+  // Writing with no org resolves nothing and throws MissingOrgIdError, which
+  // no retry can fix.
+  const held = subscriptionUpdateMustReadContractCustomer(subscription)
+    ? await holdCustomerTaggedSubscriptionUpdate(subscription)
+    : { held: false as const, customer: undefined };
+  if (held.held) return;
+  const customer = held.customer ?? (await stripe.customers.retrieve(customerId));
   if ('deleted' in customer && customer.deleted) {
     console.warn('[stripe-webhook] Customer deleted, skipping subscription update', {
       customerId,
@@ -347,11 +397,18 @@ async function updateBillingRecord({
   orgId,
 }: UpdateBillingRecordParams): Promise<void> {
   const backfill = orgIdBackfill(orgId);
-  await updateSubscriptionByUser(
+  // Stripe's trial runs on through our grace period (create-billing-trial), so
+  // ours ends that much earlier. Follows a trial extended in Stripe.
+  const trialEndsAt =
+    mappedStatus === SubscriptionStatus.Trialing && subscription.trial_end
+      ? new Date((subscription.trial_end - TRIAL_GRACE_DAYS * 24 * 60 * 60) * 1000).toISOString()
+      : undefined;
+  const { refused } = await updateSubscriptionByUser(
     { userId, orgId },
     {
-      UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
+      UpdateExpression: `SET subscriptionId = :subId, subscriptionStatus = :status, currentPeriodEnd = :periodEnd, currentPeriodStart = :periodStart, updatedAt = :now${trialEndsAt ? ', trialEndsAt = :trialEndsAt' : ''}${backfill.clause} REMOVE gracePeriodEndsAt, canceledAt`,
       ExpressionAttributeValues: {
+        ...(trialEndsAt ? { ':trialEndsAt': { S: trialEndsAt } } : {}),
         ':subId': { S: subscription.id },
         ':status': { S: mappedStatus },
         ':periodEnd': {
@@ -370,76 +427,113 @@ async function updateBillingRecord({
       guardAgainstScrub: { caller: 'subscription.updated' },
     },
   );
+  await alertIfManualPastDueWriteRefused({
+    refused: refused === true,
+    subscription,
+    orgId,
+  });
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The grace period a cancellation starts, sized by the row's status: a trial
 // gets 7 days, a paying org 30. A row with canceledAt keeps its dates, since an
-// earlier delivery of this event already set them.
+// earlier delivery of this event already set them. Null when the row's grace
+// period has already ended: the enforcer cancels the subscription when it does,
+// and the deletion that follows must not start another.
 function getGraceWindow(
   subscription: Stripe.Subscription,
   stored: SubscriptionRecord | undefined,
   now: Date,
-): { canceledAt: string; gracePeriodEndsAt: string } {
+): { canceledAt: string; gracePeriodEndsAt: string } | null {
+  // The enforcer leaves the deadline on the row it cancels; a webhook that
+  // writes `canceled` removes it.
+  if (stored?.subscriptionStatus === SubscriptionStatus.Canceled && stored.gracePeriodEndsAt) {
+    return null;
+  }
   if (stored?.canceledAt && stored.gracePeriodEndsAt) {
     return { canceledAt: stored.canceledAt, gracePeriodEndsAt: stored.gracePeriodEndsAt };
   }
-
-  // With no canceledAt, a `canceled` row is a trial whose grace the enforcer
-  // already ended, met again when its deletion is redriven late.
-  const wasTrialing =
-    stored?.subscriptionStatus === SubscriptionStatus.Trialing ||
-    stored?.subscriptionStatus === SubscriptionStatus.GracePeriod ||
-    stored?.subscriptionStatus === SubscriptionStatus.Canceled;
-  const graceDays = wasTrialing ? TRIAL_GRACE_DAYS : PAID_GRACE_DAYS;
 
   // Dated from when Stripe ended the subscription, so a redelivered event
   // writes the same deadline. Stripe sets ended_at on a deleted subscription;
   // the clock covers one that arrives without it.
   const canceledAt = subscription.ended_at ? new Date(subscription.ended_at * 1000) : now;
+
+  // A `canceled` row left here has no deadline, and nothing on it says the org
+  // was paying, so it gets a trial's grace.
+  const wasTrialing =
+    stored?.subscriptionStatus === SubscriptionStatus.Trialing ||
+    stored?.subscriptionStatus === SubscriptionStatus.GracePeriod ||
+    stored?.subscriptionStatus === SubscriptionStatus.Canceled;
+  const graceDays = wasTrialing ? TRIAL_GRACE_DAYS : PAID_GRACE_DAYS;
+  const graceFromCancel = canceledAt.getTime() + graceDays * DAY_MS;
+
+  // A trial canceled before it ends gets its 7 days from the cancel.
+  const trialGraceEnd = getTrialGraceEnd(stored);
+  const gracePeriodEnd =
+    trialGraceEnd === undefined ? graceFromCancel : Math.min(trialGraceEnd, graceFromCancel);
   return {
     canceledAt: canceledAt.toISOString(),
-    gracePeriodEndsAt: new Date(
-      canceledAt.getTime() + graceDays * 24 * 60 * 60 * 1000,
-    ).toISOString(),
+    gracePeriodEndsAt: new Date(gracePeriodEnd).toISOString(),
   };
+}
+
+/**
+ * When a trial row's grace period ends: 7 days after the trial, the deadline the
+ * row already carries if the console moved it into grace. Stripe's trial runs
+ * until then, so a trial left without a card is deleted at the deadline rather
+ * than starting another grace period. The row may still read `trialing` if
+ * nobody used the console since. Undefined for a row that is not a trial's.
+ */
+function getTrialGraceEnd(stored: SubscriptionRecord | undefined): number | undefined {
+  if (
+    stored?.subscriptionStatus !== SubscriptionStatus.Trialing &&
+    stored?.subscriptionStatus !== SubscriptionStatus.GracePeriod
+  ) {
+    return undefined;
+  }
+  if (stored.gracePeriodEndsAt) return new Date(stored.gracePeriodEndsAt).getTime();
+  if (stored.trialEndsAt) return new Date(stored.trialEndsAt).getTime() + TRIAL_GRACE_DAYS * DAY_MS;
+  return undefined;
 }
 
 async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Promise<void> {
   const stripe = getStripeClient();
   const customerId = getCustomerIdString(subscription.customer);
   const customer = await stripe.customers.retrieve(customerId);
-  if ('deleted' in customer && customer.deleted) {
-    // The customer is gone (deleted before/with this cancellation), so there
-    // is no grace period to grant — close out the record the same way
-    // customer.deleted does. This is the fallback when the customer.deleted
-    // event itself was never delivered (e.g. the endpoint was not subscribed
-    // to it at the time).
-    const userId = subscription.metadata?.userId;
-    if (!userId) {
-      console.error(
-        '[stripe-webhook] subscription.deleted for a deleted customer has no metadata.userId',
-        { customerId, subscriptionId: subscription.id },
-      );
-      return;
-    }
-    // A deleted customer carries no metadata, so the subscription's is the only
-    // one there is.
-    await startDeletionFromStripe({
-      userId,
-      customerId,
-      orgId: subscription.metadata?.orgId,
-      caller: 'subscription.deleted',
-    });
-    emitDunningEscalation({ stage: 'canceled', reason: 'customer_deleted', attemptCount: 0 });
+  // The customer is gone, so there is no grace period to grant. A contract is
+  // alerted and left in place. Anything else is torn down the way
+  // customer.deleted does, which covers the case where that event was never
+  // delivered.
+  if (isDeletedStripeCustomer(customer)) {
+    await finishDeletedCustomerSubscription(subscription, customerId);
     return;
   }
 
   const userId = customer.metadata?.userId;
-  if (!userId) return;
+  if (!userId) {
+    await alertIfContractCancellation({
+      subscription,
+      customer,
+      customerId,
+      orgId: resolveOrgId(subscription.metadata, customer.metadata),
+    });
+    return;
+  }
 
   // Resolved once: the same org id keys the write below and the tenant
-  // write-lock after it.
+  // write-lock after it. Read before the superseded check so a contract tag
+  // on this subscription still alerts when the row names another id.
   const orgId = resolveOrgId(subscription.metadata, customer.metadata);
+  const stored = orgId
+    ? await getSubscription(orgId, {
+        projectionExpression: GRACE_STATE_PROJECTION,
+        consistentRead: true,
+      })
+    : undefined;
+  if (await alertIfContractCancellation({ subscription, customer, customerId, orgId, stored }))
+    return;
   if (
     await subscriptionSuperseded({
       source: 'customer.subscription.deleted',
@@ -450,15 +544,6 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   ) {
     return;
   }
-
-  // Consistent: an upgrade written a moment earlier has to be what this sees,
-  // or a paying org reads as `trialing`.
-  const stored = orgId
-    ? await getSubscription(orgId, {
-        projectionExpression: GRACE_STATE_PROJECTION,
-        consistentRead: true,
-      })
-    : undefined;
   if (stored?.subscriptionStatus === SubscriptionStatus.Manual) {
     console.warn('[stripe-webhook] Skipping a cancellation for an org billed manually', {
       userId,
@@ -469,7 +554,16 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
   }
 
   const now = new Date();
-  const { canceledAt, gracePeriodEndsAt } = getGraceWindow(subscription, stored, now);
+  const graceWindow = getGraceWindow(subscription, stored, now);
+  if (!graceWindow) {
+    console.log('[stripe-webhook] Grace period already ended, row stays canceled', {
+      userId,
+      orgId,
+      subscriptionId: subscription.id,
+    });
+    return;
+  }
+  const { canceledAt, gracePeriodEndsAt } = graceWindow;
 
   const backfill = orgIdBackfill(orgId);
   const { refused } = await updateSubscriptionByUser(
@@ -526,14 +620,4 @@ async function handleSubscriptionDeleted(subscription: Stripe.Subscription): Pro
 function handlePaymentSucceeded(invoice: Stripe.Invoice): void {
   if (!invoice.customer) return;
   emitInvoicePaid();
-}
-
-function handlePaymentFailed(invoice: Stripe.Invoice): void {
-  if (!invoice.customer) return;
-  const attemptCount = invoice.attempt_count ?? 0;
-  emitDunningEscalation({
-    stage: attemptCount <= 1 ? 'entered' : 'retry',
-    reason: invoice.last_finalization_error?.code ?? 'unknown',
-    attemptCount: attemptCount,
-  });
 }

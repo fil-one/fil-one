@@ -1,6 +1,10 @@
-import { SubscriptionStatus } from '@filone/shared';
+import { BillingMode, SubscriptionStatus } from '@filone/shared';
 import { getOrgProfile } from '../lib/org-profile.ts';
-import { scanSubscriptions } from '../lib/subscription-store.ts';
+import {
+  scanSubscriptions,
+  USAGE_REPORT_SUBSCRIPTIONS,
+  type ScannedSubscription,
+} from '../lib/subscription-store.ts';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import type { UsageReportingWorkerPayload } from './usage-reporting-worker.ts';
 
@@ -11,10 +15,33 @@ interface SubscriptionRecord {
   orgId: string;
   /** From the row, or from a legacy pk; lets the worker close out the record when self-healing. */
   userId?: string;
-  subscriptionId: string;
+  /** Absent when a contract row has not had a subscription id recorded yet. */
+  subscriptionId?: string;
   stripeCustomerId: string;
-  currentPeriodStart: string;
+  /**
+   * Absent for a contract row. Its stored period goes stale, because webhook
+   * writes skip a manual row, so the worker reads the period from Stripe.
+   */
+  currentPeriodStart?: string;
   subscriptionStatus: string;
+  /** Present only when this manual row is a contract. */
+  billingMode?: typeof BillingMode.Contract;
+  /**
+   * Copied when the billing row stores a finite number. The worker decides
+   * whether that number is a usable cap.
+   */
+  trialStorageLimitBytes?: number;
+  trialEgressLimitBytes?: number;
+}
+
+/**
+ * A finite number from the billing row, or nothing.
+ *
+ * A string, a missing attribute, or a non-finite number stays off the payload.
+ * A negative number is still copied: the worker's fallback is what rejects it.
+ */
+function storedTrialCap(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 export async function handler(): Promise<void> {
@@ -43,9 +70,16 @@ export async function handler(): Promise<void> {
       orgName,
       subscriptionId: record.subscriptionId,
       stripeCustomerId: record.stripeCustomerId,
-      currentPeriodStart: record.currentPeriodStart,
+      ...(record.currentPeriodStart ? { currentPeriodStart: record.currentPeriodStart } : {}),
       subscriptionStatus: record.subscriptionStatus,
+      ...(record.billingMode ? { billingMode: record.billingMode } : {}),
       reportDate,
+      ...(record.trialStorageLimitBytes !== undefined
+        ? { trialStorageLimitBytes: record.trialStorageLimitBytes }
+        : {}),
+      ...(record.trialEgressLimitBytes !== undefined
+        ? { trialEgressLimitBytes: record.trialEgressLimitBytes }
+        : {}),
     };
 
     if (await invokeUsageWorker(workerFunctionName, payload)) {
@@ -71,41 +105,59 @@ export async function handler(): Promise<void> {
 async function scanActiveSubscriptionRecords(): Promise<SubscriptionRecord[]> {
   return scanSubscriptions<SubscriptionRecord>({
     job: 'usage-orchestrator',
-    // attribute_not_exists(deletedAt) is redundant against the status a scrub
-    // writes, and deliberately so: either alone keeps a torn-down org out.
-    // An org billed manually is invoiced by hand, so Stripe gets none of its usage.
-    filterExpression:
-      'sk = :sk AND subscriptionStatus <> :canceled AND subscriptionStatus <> :manual ' +
-      'AND attribute_exists(subscriptionId) AND attribute_not_exists(deletedAt)',
-    expressionAttributeValues: {
-      ':sk': { S: 'SUBSCRIPTION' },
-      ':canceled': { S: SubscriptionStatus.Canceled },
-      ':manual': { S: SubscriptionStatus.Manual },
-    },
-    select: (record, owner) => {
-      if (!record.currentPeriodStart) {
-        console.warn('[usage-orchestrator] Missing currentPeriodStart, skipping', {
-          orgId: owner.orgId,
-        });
-        return undefined;
-      }
-
-      if (!record.subscriptionStatus) {
-        console.warn('[usage-orchestrator] Missing subscriptionStatus, skipping', {
-          orgId: owner.orgId,
-        });
-        return undefined;
-      }
-
-      return {
-        ...owner,
-        subscriptionId: record.subscriptionId as string,
-        stripeCustomerId: record.stripeCustomerId as string,
-        currentPeriodStart: record.currentPeriodStart as string,
-        subscriptionStatus: record.subscriptionStatus as string,
-      };
-    },
+    ...USAGE_REPORT_SUBSCRIPTIONS,
+    select: selectUsageReport,
   });
+}
+
+/**
+ * One org's usage-report payload, or nothing when the row should not be metered.
+ *
+ * An unmarked manual row is dropped even if the scan returned it. A contract
+ * row is metered without its stored period: that date goes stale, and the
+ * worker reads the open period from Stripe.
+ */
+function selectUsageReport(
+  record: Record<string, unknown>,
+  owner: ScannedSubscription,
+): SubscriptionRecord | undefined {
+  if (!record.subscriptionStatus) {
+    console.warn('[usage-orchestrator] Missing subscriptionStatus, skipping', {
+      orgId: owner.orgId,
+    });
+    return undefined;
+  }
+
+  const isContract = isContractRow(record);
+  if (record.subscriptionStatus === SubscriptionStatus.Manual && !isContract) return undefined;
+  if (!isContract && !record.currentPeriodStart) {
+    console.warn('[usage-orchestrator] Missing currentPeriodStart, skipping', {
+      orgId: owner.orgId,
+    });
+    return undefined;
+  }
+
+  const selected: SubscriptionRecord = {
+    ...owner,
+    stripeCustomerId: record.stripeCustomerId as string,
+    subscriptionStatus: record.subscriptionStatus as string,
+  };
+  if (typeof record.subscriptionId === 'string') selected.subscriptionId = record.subscriptionId;
+  if (!isContract) selected.currentPeriodStart = record.currentPeriodStart as string;
+  if (isContract) selected.billingMode = BillingMode.Contract;
+  const trialStorageLimitBytes = storedTrialCap(record.trialStorageLimitBytes);
+  const trialEgressLimitBytes = storedTrialCap(record.trialEgressLimitBytes);
+  if (trialStorageLimitBytes !== undefined)
+    selected.trialStorageLimitBytes = trialStorageLimitBytes;
+  if (trialEgressLimitBytes !== undefined) selected.trialEgressLimitBytes = trialEgressLimitBytes;
+  return selected;
+}
+
+function isContractRow(record: Record<string, unknown>): boolean {
+  return (
+    record.subscriptionStatus === SubscriptionStatus.Manual &&
+    record.billingMode === BillingMode.Contract
+  );
 }
 
 /** Best-effort org name for Stripe metadata sync; `undefined` if the org has no profile/name. */

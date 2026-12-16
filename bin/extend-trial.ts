@@ -1,217 +1,104 @@
 #!/usr/bin/env node
 
-// Usage: ./bin/extend-trial.ts <orgId> [days]
+// Usage: ./bin/extend-trial.ts --stage <name> --org-id <orgId> --reason <text>
+//          --actor <id> (--days <n> | --trial-end <iso>) [--actor-email <email>] [--execute]
 //
-// Resets a test user's subscription back to a fresh `trialing` state across all
-// stores that the grace-period transition touched:
-//   - Stripe subscription (trial_end pushed into the future, or recreated if canceled)
-//   - BillingTable subscription record (trialing + new trial dates, gracePeriodEndsAt cleared)
-//   - Aurora tenant (status → ACTIVE via backoffice API)
-//   - FTH client (status → active via the management API), when the org has an FTH tenant
-// Refuses to run against the "production" stage.
+// Extends one trialing org's user-facing trial end. That date is what the
+// billing row stores as trialEndsAt. Stripe's trial_end is the same instant
+// plus 7 days of grace, with no proration. The script sets Stripe's date; the
+// Stripe webhook then updates trialEndsAt, a few seconds later.
 //
-// You can obtain the `orgId` UUID by inspecting the response to `GET /me`
-// in browser dev tools.
+// The previous script reset a non-production account: it recreated a canceled
+// Stripe subscription and unlocked Aurora and FTH. That reset is gone.
+// Unlocking tenants is bin/unlock-tenants.ts. This script only moves a
+// trialing org's trial end forward, and it is safe to run in production.
+//
+// Dry run by default; --execute writes. The run prints the before and after
+// dates either way. It refuses an org that is not trialing, is canceled, is
+// being deleted, or is billed manually, and it refuses a shorter trial or one
+// ending more than 90 days from now.
+//
+// Table names come from `sst state export --stage`. The Stripe secret is read
+// for the call and never printed. AWS calls use your ambient credentials.
 
-import { execFileSync } from 'node:child_process';
+import { parseCli } from './lib/args.ts';
 
-const orgId = process.argv[2];
-const daysArg = process.argv[3];
-if (!orgId) {
-  console.error('Usage: ./bin/extend-trial.ts <orgId> [days]');
-  process.exit(1);
-}
-const days = daysArg ? Number(daysArg) : 30;
-if (!Number.isFinite(days) || days <= 0) {
-  console.error(`Invalid days: ${daysArg}`);
-  process.exit(1);
-}
+const cli = parseCli({
+  script: './bin/extend-trial.ts',
+  options: ['--org-id', '--reason', '--days', '--trial-end', '--actor', '--actor-email'],
+  help: [
+    '--org-id <orgId>       Required. The org whose trial to extend.',
+    '--reason <text>        Required. Recorded on the audit entry.',
+    '--actor <id>           Required. Who is making the change.',
+    '--actor-email <email>  Optional. Stored beside the actor id.',
+    '--days <n>             Extend the current user-facing trial end by n days.',
+    '--trial-end <iso>      Set the user-facing trial end. Must include a time zone.',
+    'Pass --days or --trial-end, not both. Stripe trial_end is that date plus 7 days.',
+  ],
+  runbook: 'bin/README.md',
+});
 
-// Re-exec under `sst shell` if SST resources aren't available
-if (!process.env.SST_RESOURCE_App) {
-  execFileSync(
-    'pnpm',
-    ['exec', 'sst', 'shell', 'node', import.meta.filename, ...process.argv.slice(2)],
-    {
-      stdio: 'inherit',
-    },
-  );
-  process.exit(0);
-}
-
-import { Resource } from 'sst';
-import { readFileSync } from 'node:fs';
-import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { extendTrial } from '@filone/backend/src/lib/extend-trial.ts';
 import Stripe from 'stripe';
-import { createClient, setTenantStatus } from '@filone/aurora-backoffice-client';
-import { SubscriptionKeys } from '@filone/backend/src/lib/subscription-store.ts';
 
-const PROTECTED_STAGES = ['production'];
+import { buildExtendTrialRequest, formatTrialChangeReport } from './lib/extend-trial-cli.ts';
+import { readStageSecret } from './lib/forge-network.ts';
+import { assertStageResources, awsRegionForStage, resolveStageTables } from './lib/stage.ts';
 
-const stage = readFileSync('.sst/stage', 'utf8').trim();
-if (PROTECTED_STAGES.includes(stage)) {
-  console.error(`Refusing to modify data in the "${stage}" stage.`);
-  process.exit(1);
-}
-
-// Aurora backoffice + FTH management config — non-prod only. The stage guard
-// above blocks production; we deliberately do not encode production URLs here.
-// `sst shell` does not export Lambda-scoped env vars, so we set them locally.
-const AURORA_BACKOFFICE_URL = 'https://api-backoffice.dev.aur.lu/api';
-const AURORA_PARTNER_ID = 'ff';
-const FTH_MANAGEMENT_API_URL = 'https://api.fortilyx.com';
-
-const dynamo = new DynamoDBClient({});
-const stripe = new Stripe(Resource.StripeSecretKey.value);
-const auroraClient = createClient({
-  baseUrl: AURORA_BACKOFFICE_URL,
-  headers: { 'X-Api-Key': Resource.AuroraBackofficeToken.value },
+const built = buildExtendTrialRequest({
+  orgId: cli.option('--org-id'),
+  reason: cli.option('--reason'),
+  days: cli.option('--days'),
+  trialEnd: cli.option('--trial-end'),
+  actor: cli.option('--actor'),
+  actorEmail: cli.option('--actor-email'),
+  execute: cli.execute,
 });
-
-// 1. Resolve orgId → userId + tenant ids via UserInfoTable[ORG#{orgId}/PROFILE]
-const orgRes = await dynamo.send(
-  new GetItemCommand({
-    TableName: Resource.UserInfoTable.name,
-    Key: { pk: { S: `ORG#${orgId}` }, sk: { S: 'PROFILE' } },
-    ProjectionExpression: 'createdBy, auroraTenantId, fthTenantId',
-  }),
-);
-const userId = orgRes.Item?.createdBy?.S;
-const auroraTenantId = orgRes.Item?.auroraTenantId?.S;
-const fthTenantId = orgRes.Item?.fthTenantId?.S;
-if (!userId) {
-  console.error(`No org PROFILE record (or no createdBy) for orgId="${orgId}"`);
-  process.exit(1);
-}
-if (!auroraTenantId) {
-  console.error(`No auroraTenantId on org ${orgId}; tenant setup may be incomplete`);
+if (!built.ok) {
+  console.error(`Refused: ${built.refusal}`);
   process.exit(1);
 }
 
-// 2. Read the current subscription, on the key the application reads.
-const subRes = await dynamo.send(
-  new GetItemCommand({
-    TableName: Resource.BillingTable.name,
-    Key: { pk: { S: SubscriptionKeys.orgPk(orgId) }, sk: { S: SubscriptionKeys.sk() } },
-  }),
-);
-if (!subRes.Item) {
-  console.error(`No SUBSCRIPTION record for orgId="${orgId}" (userId="${userId}")`);
-  process.exit(1);
-}
-const stripeCustomerId = subRes.Item.stripeCustomerId?.S;
-const subscriptionId = subRes.Item.subscriptionId?.S;
-if (!stripeCustomerId || !subscriptionId) {
-  console.error(`Missing stripeCustomerId or subscriptionId on subscription record`);
-  process.exit(1);
-}
-
-console.log(`Stage: ${stage}`);
-console.log(`Org:   ${orgId}`);
-console.log(`User:  ${userId}\n`);
-console.log('Before:');
-console.log(`  subscriptionStatus:   ${subRes.Item.subscriptionStatus?.S ?? '(unset)'}`);
-console.log(`  trialStartedAt:       ${subRes.Item.trialStartedAt?.S ?? '(unset)'}`);
-console.log(`  trialEndsAt:          ${subRes.Item.trialEndsAt?.S ?? '(unset)'}`);
-console.log(`  gracePeriodEndsAt:    ${subRes.Item.gracePeriodEndsAt?.S ?? '(unset)'}`);
-console.log(`  stripeSubscriptionId: ${subscriptionId}\n`);
-
-// 3. Compute new trial dates
-const now = new Date();
-const trialEndsAt = new Date(now.getTime() + days * 86_400_000);
-const trialEndsAtUnix = Math.floor(trialEndsAt.getTime() / 1000);
-
-// 4. Stripe — extend trial on the existing subscription, or recreate if it was canceled
-let activeSubscriptionId = subscriptionId;
-const currentSub = await stripe.subscriptions.retrieve(subscriptionId);
-if (currentSub.status === 'canceled') {
-  console.log(
-    `Stripe sub ${subscriptionId} is canceled — creating a fresh trialing subscription...`,
-  );
-  const fresh = await stripe.subscriptions.create({
-    customer: stripeCustomerId,
-    items: [{ price: Resource.StripePriceId.value }],
-    trial_end: trialEndsAtUnix,
-    trial_settings: { end_behavior: { missing_payment_method: 'cancel' } },
-    metadata: { userId, orgId },
-  });
-  activeSubscriptionId = fresh.id;
-} else {
-  await stripe.subscriptions.update(subscriptionId, {
-    trial_end: trialEndsAtUnix,
-    proration_behavior: 'none',
-  });
-}
-
-// 5. Reset BillingTable, on the org's row, in a single atomic write.
-await dynamo.send(
-  new UpdateItemCommand({
-    TableName: Resource.BillingTable.name,
-    Key: { pk: { S: SubscriptionKeys.orgPk(orgId) }, sk: { S: SubscriptionKeys.sk() } },
-    UpdateExpression:
-      'SET subscriptionStatus = :status, subscriptionId = :subId, trialStartedAt = :start, trialEndsAt = :end, updatedAt = :now ' +
-      'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
-    ExpressionAttributeValues: {
-      ':status': { S: 'trialing' },
-      ':subId': { S: activeSubscriptionId },
-      ':start': { S: now.toISOString() },
-      ':end': { S: trialEndsAt.toISOString() },
-      ':now': { S: now.toISOString() },
-    },
-    ConditionExpression: 'attribute_exists(pk)',
-  }),
-);
-
-// 6. Unlock Aurora tenant via backoffice API
-const { error: auroraError, response: auroraResponse } = await setTenantStatus({
-  client: auroraClient,
-  path: { partnerId: AURORA_PARTNER_ID, tenantId: auroraTenantId },
-  body: { status: 'ACTIVE' },
-  throwOnError: false,
+const tables = resolveStageTables(cli.stage, {
+  BillingTable: '::BillingTableTable',
+  UserInfoTable: '::UserInfoTableTable',
 });
-if (auroraError) {
-  console.error('Failed to unlock Aurora tenant.');
-  if (auroraResponse) {
-    console.error(`  HTTP ${auroraResponse.status} ${auroraResponse.statusText}`);
-  } else {
-    console.error('  No HTTP response — fetch failed (DNS / connection / TLS).');
-  }
-  console.error('  error:', auroraError);
-  process.exit(1);
-}
+assertStageResources(cli.stage, tables);
 
-// 7. Unlock FTH client via the management API (only if the org has an FTH tenant).
-// FTH is a peer orchestrator in non-prod stages; mirror the Aurora unlock so the
-// account is re-activated everywhere it exists.
-let fthStatusLine = '(no FTH tenant)';
-if (fthTenantId) {
-  const fthResponse = await fetch(
-    `${FTH_MANAGEMENT_API_URL}/management/v1/clients/${encodeURIComponent(fthTenantId)}`,
-    {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${Resource.FthManagementApiToken.value}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
+// Read into a local and hand it to the client. Nothing below prints it.
+const stripeKey = readStageSecret(cli.stage, 'StripeSecretKey');
+// 8s and no retries, the same bound as the trial-change Lambda, so one call
+// cannot sit for the SDK's default 80s.
+const stripe = new Stripe(stripeKey, { timeout: 8_000, maxNetworkRetries: 0 });
+
+const result = await extendTrial(
+  { ...built.request, requestId: crypto.randomUUID() },
+  {
+    stripe: {
+      subscriptions: {
+        retrieve: (id) => stripe.subscriptions.retrieve(id),
+        update: (id, params, options) => stripe.subscriptions.update(id, params, options),
       },
-      body: JSON.stringify({ status: 'active' }),
     },
-  );
-  if (!fthResponse.ok) {
-    console.error('Failed to unlock FTH client.');
-    console.error(`  HTTP ${fthResponse.status} ${fthResponse.statusText}`);
-    console.error('  body:', await fthResponse.text());
-    process.exit(1);
-  }
-  fthStatusLine = 'active (set via FTH management API)';
+    dynamo: new DynamoDBClient({ region: awsRegionForStage(cli.stage) }),
+    billingTableName: tables.BillingTable,
+    userInfoTableName: tables.UserInfoTable,
+  },
+);
+if (!result.ok) {
+  console.error(`Refused: ${result.message}`);
+  process.exit(1);
 }
-
-console.log('After:');
-console.log(`  subscriptionStatus:   trialing`);
-console.log(`  trialStartedAt:       ${now.toISOString()}`);
-console.log(`  trialEndsAt:          ${trialEndsAt.toISOString()}`);
-console.log(`  gracePeriodEndsAt:    (cleared)`);
-console.log(`  aurora tenant status: ACTIVE (set via Aurora backoffice)`);
-console.log(`  fth client status:    ${fthStatusLine}`);
-console.log(`  stripeSubscriptionId: ${activeSubscriptionId}\n`);
-console.log('Done.');
+console.log(
+  formatTrialChangeReport({
+    stage: cli.stage,
+    accountId: built.request.accountId,
+    reason: built.request.reason,
+    execute: cli.execute,
+    result,
+  }),
+);
+if (!cli.execute) {
+  console.log('Dry run only — nothing was written. Re-run with --execute to apply.');
+}
