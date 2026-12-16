@@ -1,46 +1,86 @@
 @layer components {
   .toast-container {
-    @apply fixed bottom-4 right-4 z-50 flex flex-col gap-2;
+    @apply fixed right-4 bottom-4 z-50 flex flex-col gap-2;
   }
 
+  /* Compact, so a toast reads as a note rather than a card, and one width for
+     every toast, so a stack reads as one column. */
   .toast-item {
-    @apply flex w-[360px] max-w-[calc(100vw-2rem)] items-start gap-3 rounded-lg border border-zinc-200 bg-white p-4 shadow-lg;
-    /* Slide-in animation */
-    animation: toast-slide-in 0.2s ease-out;
+    @apply flex w-80 max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-lg border border-zinc-200 bg-white py-2.5 pr-2 pl-3 shadow-lg;
+    animation: toast-enter 200ms ease-out;
+
+    /* Leaving fades out; ToastProvider removes the toast once this has played. */
+    &.toast-item--leaving {
+      animation: toast-exit 200ms ease-in forwards;
+    }
   }
 
-  .toast-item--success {
-    @apply border-l-4 border-l-green-500;
+  /* One line tall, so the dot centres on the message's first line. */
+  .toast-status {
+    @apply flex h-lh shrink-0 items-center text-ui;
   }
 
-  .toast-item--error {
-    @apply border-l-4 border-l-red-500;
-  }
-
-  .toast-item--info {
-    @apply border-l-4 border-l-brand-600;
+  .toast-status-dot {
+    @apply size-1.5 rounded-full;
   }
 
   .toast-message {
-    @apply flex-1 text-sm text-zinc-800;
+    @apply min-w-0 flex-1 text-ui font-medium text-zinc-900;
   }
 
+  /* Shown on hover or focus where the pointer can hover; always shown on touch,
+     which has no hover to reveal it. The space stays reserved, so the message
+     does not shift when it appears. */
   .toast-close {
-    @apply flex cursor-pointer items-center justify-center rounded-md p-0.5 text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700;
+    @apply flex h-lh shrink-0 cursor-pointer items-center rounded-md px-1 text-ui text-zinc-400 transition duration-150 hover:bg-zinc-100 hover:text-zinc-700 pointer-fine:opacity-0;
 
     &:focus-visible {
-      @apply brand-outline;
+      @apply brand-outline pointer-fine:opacity-100;
     }
   }
 
-  @keyframes toast-slide-in {
+  .toast-item:hover .toast-close {
+    @apply opacity-100;
+  }
+
+  @keyframes toast-enter {
     from {
       opacity: 0;
-      transform: translateX(100%);
+      transform: translateY(8px) scale(0.98);
     }
     to {
       opacity: 1;
-      transform: translateX(0);
+      transform: none;
+    }
+  }
+
+  @keyframes toast-exit {
+    to {
+      opacity: 0;
+      transform: scale(0.98);
+    }
+  }
+
+  /* Movement drops out under reduced motion; the fade stays. */
+  @keyframes toast-fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes toast-fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toast-item {
+      animation-name: toast-fade-in;
+    }
+
+    .toast-item.toast-item--leaving {
+      animation-name: toast-fade-out;
     }
   }
 }

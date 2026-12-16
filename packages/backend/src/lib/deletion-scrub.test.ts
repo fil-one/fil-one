@@ -275,6 +275,95 @@ describe('scrubOrgRecords', () => {
     expect(scrubbedKeys()).not.toContain(`BillingTable:ORG#${ORG}/USAGE_REPORT#2026-08-01`);
   });
 
+  // The row stores the actor's email and the reason. A usage report and the
+  // subscription row share the partition and stay.
+  it('removes every trial-change history row', async () => {
+    const first = 'TRIAL_CHANGE#2026-11-01T00:00:00.000Z#req-1';
+    const second = 'TRIAL_CHANGE#2026-11-02T00:00:00.000Z#req-2';
+    ddbMock.on(QueryCommand, { TableName: 'BillingTable' }).resolves({
+      Items: [
+        marshall({ pk: `ORG#${ORG}`, sk: first }),
+        marshall({ pk: `ORG#${ORG}`, sk: second }),
+        marshall({ pk: `ORG#${ORG}`, sk: 'USAGE_REPORT#2026-08-01' }),
+        marshall({ pk: `ORG#${ORG}`, sk: 'SUBSCRIPTION' }),
+      ],
+    });
+
+    await scrubOrgRecords(ORG, MEMBERS);
+
+    const queries = ddbMock
+      .commandCalls(QueryCommand)
+      .filter((call) => call.args[0].input.TableName === 'BillingTable');
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.args[0].input).toMatchObject({
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+      ExpressionAttributeValues: marshall({
+        ':pk': `ORG#${ORG}`,
+        ':prefix': 'TRIAL_CHANGE#',
+      }),
+      ConsistentRead: true,
+      ProjectionExpression: 'pk, sk',
+    });
+    const billingDeletes = ddbMock
+      .commandCalls(DeleteItemCommand)
+      .filter((call) => call.args[0].input.TableName === 'BillingTable')
+      .map((call) => call.args[0].input);
+    expect(billingDeletes).toMatchObject([
+      { Key: marshall({ pk: `ORG#${ORG}`, sk: first }) },
+      { Key: marshall({ pk: `ORG#${ORG}`, sk: second }) },
+    ]);
+    for (const input of billingDeletes) {
+      expect(input.ConditionExpression, input.Key?.sk?.S).toBeUndefined();
+    }
+    expect(deletedKeys()).not.toContain(`BillingTable:ORG#${ORG}/USAGE_REPORT#2026-08-01`);
+    expect(deletedKeys()).not.toContain(`BillingTable:ORG#${ORG}/SUBSCRIPTION`);
+    expect(scrubbedKeys()).toContain(`BillingTable:ORG#${ORG}/SUBSCRIPTION`);
+  });
+
+  // One query is capped at 1MB. A history longer than that still has to go.
+  it('removes trial-change rows that take more than one page', async () => {
+    const first = 'TRIAL_CHANGE#2026-11-01T00:00:00.000Z#req-1';
+    const second = 'TRIAL_CHANGE#2026-11-02T00:00:00.000Z#req-2';
+    const cursor = marshall({ pk: `ORG#${ORG}`, sk: first });
+    ddbMock
+      .on(QueryCommand, { TableName: 'BillingTable' })
+      .resolvesOnce({
+        Items: [marshall({ pk: `ORG#${ORG}`, sk: first })],
+        LastEvaluatedKey: cursor,
+      })
+      .resolves({ Items: [marshall({ pk: `ORG#${ORG}`, sk: second })] });
+
+    await scrubOrgRecords(ORG, MEMBERS);
+
+    const queries = ddbMock
+      .commandCalls(QueryCommand)
+      .filter((call) => call.args[0].input.TableName === 'BillingTable');
+    expect(queries).toHaveLength(2);
+    expect(queries[0]!.args[0].input.ExclusiveStartKey).toBeUndefined();
+    expect(queries[1]!.args[0].input.ExclusiveStartKey).toEqual(cursor);
+    expect(deletedKeys().filter((key) => key.startsWith('BillingTable:'))).toStrictEqual([
+      `BillingTable:ORG#${ORG}/${first}`,
+      `BillingTable:ORG#${ORG}/${second}`,
+    ]);
+  });
+
+  // DeleteItem with no condition succeeds when the row is already gone, so a
+  // re-driven pass deletes whatever is left and nothing that already went.
+  it('deletes nothing further when a retry finds the trial-change rows gone', async () => {
+    const sk = 'TRIAL_CHANGE#2026-11-01T00:00:00.000Z#req-1';
+    ddbMock
+      .on(QueryCommand, { TableName: 'BillingTable' })
+      .resolvesOnce({ Items: [marshall({ pk: `ORG#${ORG}`, sk })] })
+      .resolves({ Items: [] });
+
+    await scrubOrgRecords(ORG, MEMBERS);
+    await scrubOrgRecords(ORG, MEMBERS);
+
+    expect(deletedKeys().filter((key) => key.startsWith('BillingTable:'))).toStrictEqual([
+      `BillingTable:ORG#${ORG}/${sk}`,
+    ]);
+  });
+
   // A member who never onboarded has no billing row, and a bare UpdateItem would
   // upsert one holding nothing but a stamp.
   it('does not recreate a row that is not there', async () => {

@@ -213,7 +213,7 @@ export function PaymentForm({
           <PromotionCodeField value={promotionCode} onChange={setPromotionCode} />
 
           {/* Error */}
-          {error && <p className="text-sm text-red-500">{error}</p>}
+          {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
 
         {/* Buttons */}
@@ -224,6 +224,8 @@ export function PaymentForm({
             </Button>
 
             <Button
+              loading={loading}
+              loadingLabel="Starting subscription"
               type="submit"
               variant="primary"
               size="md"
@@ -231,7 +233,7 @@ export function PaymentForm({
               disabled={!stripe || loading}
               className="flex-1 justify-center"
             >
-              {loading ? 'Processing...' : 'Start subscription'}
+              Start subscription
             </Button>
           </div>
 

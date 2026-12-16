@@ -71,8 +71,26 @@ export default $config({
     const auth0MgmtRuntimeClientId = new sst.Secret('Auth0MgmtRuntimeClientId');
     const auth0MgmtRuntimeClientSecret = new sst.Secret('Auth0MgmtRuntimeClientSecret');
     const stripeSecretKey = new sst.Secret('StripeSecretKey');
+    // Restricted key for the conversion function only. No value in this repo.
+    // `unset` lets a stage deploy before Dom runs `sst secret set`. The
+    // conversion function treats that placeholder as missing and refuses.
+    const contractConversionStripeKey = new sst.Secret('ContractConversionStripeKey', 'unset');
+    // Signs the public Checkout setup link. No value in this repo.
+    // The same placeholder lets the stage deploy. Card setup refuses while it
+    // is still `unset`. Dom replaces it with `sst secret set`.
+    const contractCardSetupTokenKey = new sst.Secret('ContractCardSetupTokenKey', 'unset');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
+    // Contract alerts DM one Slack user while that path is in testing.
+    // The fallback is the same placeholder the Bucket Intelligence secrets use,
+    // so a stage deploys before anyone sets them. The worker treats `unset`
+    // as missing and only logs. Set a real value with `sst secret set`.
+    const slackBotToken = new sst.Secret('SlackBotToken', 'unset');
+    const slackAlertsDmUserId = new sst.Secret('SlackAlertsDmUserId', 'unset');
+    const contractAlertEnv = {
+      SLACK_BOT_TOKEN: slackBotToken.value,
+      SLACK_ALERTS_DM_USER_ID: slackAlertsDmUserId.value,
+    };
     // The Stripe meter every storage report writes to: the usage cron, its
     // orchestrator, and the account teardown's final report before it cancels.
     const stripeMeterEventName = 'gb_month_meter';
@@ -787,7 +805,7 @@ export default $config({
                 McpEnabled: String(mcpEnabled),
                 // Bump whenever the Auth0 client settings need re-registering: this
                 // custom resource only re-runs when a property changes.
-                Version: '2.15',
+                Version: '2.17',
               },
             },
           },
@@ -1085,6 +1103,26 @@ export default $config({
     // packages/website/src/lib/account-deletion.ts.
     const accountDeletionEnabled = 'false';
 
+    // Off. get-billing uses it only to show a cached card. The portal and the
+    // in-app card form refuse every manual row whether or not this is true.
+    const contractCardSetupEnabled = 'false';
+
+    // Keyed by stage. Production is a literal false and an empty allowlist,
+    // so a stage variable cannot turn apply, card conversion, or approval on.
+    // Other stages are false too until a sandbox rehearsal changes this file.
+    // Production approval and release stay empty until Dom's dashboard actor
+    // id is written into the production approver entry. Do not invent that id.
+    const contractConversionStage = isProduction
+      ? { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' }
+      : { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' };
+    const contractConversionApplyEnabled = contractConversionStage.apply;
+    const contractCardConversionEnabled = contractConversionStage.card;
+    // The public card route must not link the conversion key. This is only
+    // whether that secret is set, never the secret itself.
+    const contractConversionConfigured = contractConversionStripeKey.value.apply((value) =>
+      value.trim() !== '' && value.trim() !== 'unset' ? 'true' : 'false',
+    );
+
     // Catches payloads that exhaust Lambda's async retries. The sweeper
     // re-drives independently off the DELETION record, so this is for triage
     // rather than recovery.
@@ -1183,19 +1221,72 @@ export default $config({
       dlq: { queue: stripeEventDlq.arn, retry: 3 },
     });
 
+    // Invoke-only. No URL and not in the route manifest. The dashboard role is
+    // not granted invoke here; that stays a separate approval. Apply is off
+    // until CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
+    // linked: the actions below are the whole grant. UserInfoTable is not
+    // linked either. Tenant sync reads the profile through USER_INFO_TABLE_NAME,
+    // and the conversion's own fence is a ConditionCheck. StripeSecretKey is
+    // not linked. The restricted key is, and it stays read-only for prices
+    // and products.
+    const contractConversion = createFn('ContractConversion', {
+      handler: 'packages/backend/src/handlers/convert-contract.handler',
+      link: [
+        contractConversionStripeKey,
+        contractCardSetupTokenKey,
+        stripePriceId,
+        ...managementApiTokens,
+      ],
+      environment: {
+        ...orchestratorEnv,
+        BILLING_TABLE_NAME: billingTable.name,
+        USER_INFO_TABLE_NAME: userInfoTable.name,
+        STRIPE_METER_EVENT_NAME: stripeMeterEventName,
+        STRIPE_PRICE_ID: stripePriceId.value,
+        WEBSITE_URL: siteUrl,
+        CONTRACT_CONVERSION_APPLY_ENABLED: contractConversionApplyEnabled,
+        CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+        CONTRACT_CONVERSION_ALLOWLIST: contractConversionStage.allowlist,
+        CONTRACT_CONVERSION_APPROVER_ALLOWLIST: contractConversionStage.approvers,
+        CONTRACT_CONVERSION_COMP_ALLOWLIST: contractConversionStage.comp,
+      },
+      permissions: [
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:UpdateItem'],
+          resources: [billingTable.arn],
+        },
+        {
+          actions: ['dynamodb:GetItem', 'dynamodb:ConditionCheckItem'],
+          resources: [userInfoTable.arn],
+        },
+      ],
+      timeout: '60 seconds',
+      memory: '512 MB',
+    });
+
     const stripeEventWorker = createFn('StripeEventWorker', {
       handler: 'packages/backend/src/jobs/stripe-event-worker.handler',
       // Billing and user tables, Stripe secrets and orchestrator tokens, plus
-      // the queue it consumes.
-      link: [...allResources, stripeEventQueue],
+      // the queue it consumes. Slack secrets are the contract-alert DM only.
+      // The conversion function is invoked for invoice.created holds. That
+      // invoke does not link the restricted Stripe key to this worker.
+      link: [...allResources, stripeEventQueue, slackBotToken, slackAlertsDmUserId],
       environment: {
         ...orchestratorEnv,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        CONTRACT_CONVERSION_FUNCTION_NAME: contractConversion.name,
+        CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+        ...contractAlertEnv,
       },
       // Each region's status sync retries with 1s/2s/4s backoff on both its
       // probe and its update.
       timeout: '60 seconds',
-      permissions: [{ actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] }],
+      permissions: [
+        {
+          actions: ['lambda:InvokeFunction'],
+          resources: [accountDeletionWorker.arn, contractConversion.arn],
+        },
+      ],
     });
     // Subscribed by ARN so the worker keeps the logging and defaults createFn
     // applies. One event at a time, so a failure redelivers only that event.
@@ -1635,14 +1726,38 @@ export default $config({
       // ── Billing ────────────────────────────────────────────────────
       'get-billing': {
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
+      },
+      'create-setup-intent': {
+        extraEnv: { CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled },
       },
       'activate-subscription': {
         extraEnv: orchestratorEnv,
       },
+      'contract-card-setup': {
+        extraLink: [contractCardSetupTokenKey],
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+          CONTRACT_CONVERSION_CONFIGURED: contractConversionConfigured,
+        },
+      },
+      'contract-card-setup-submit': {
+        extraLink: [contractCardSetupTokenKey],
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
+          CONTRACT_CONVERSION_CONFIGURED: contractConversionConfigured,
+        },
+      },
       'create-portal-session': {
         // ALLOWED_REDIRECT_ORIGINS so the Stripe return_url can follow the alias
         // the user is on; resolveOrigin falls back to WEBSITE_URL without it.
-        extraEnv: { WEBSITE_URL: siteUrl, ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins },
+        extraEnv: {
+          WEBSITE_URL: siteUrl,
+          ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
+          CONTRACT_CARD_SETUP_ENABLED: contractCardSetupEnabled,
+        },
       },
 
       // ── Account deletion and webhooks ──────────────────────────────
@@ -1706,11 +1821,23 @@ export default $config({
     // ── Usage reporting (cron-based) ────────────────────────────────
     const usageWorker = createFn('UsageReportingWorker', {
       handler: 'packages/backend/src/jobs/usage-reporting-worker.handler',
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
+      // Slack secrets are the contract-alert DM only. They are created with
+      // the placeholder `unset`, so a stage deploys before anyone sets them
+      // and a missing value only logs.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
       environment: {
         ...orchestratorEnv,
         STRIPE_METER_EVENT_NAME: stripeMeterEventName,
         ACCOUNT_DELETION_WORKER_FUNCTION_NAME: accountDeletionWorker.name,
+        ...contractAlertEnv,
       },
       timeout: '60 seconds',
       memory: '256 MB',
@@ -1762,8 +1889,17 @@ export default $config({
     const gracePeriodEnforcer = createFn('GracePeriodEnforcer', {
       handler: 'packages/backend/src/jobs/grace-period-enforcer.handler',
       // Stripe: the subscription behind an expired grace period is canceled there.
-      link: [billingTable, userInfoTable, stripeSecretKey, stripePriceId, ...managementApiTokens],
-      environment: orchestratorEnv,
+      // Slack secrets are the contract-alert DM only.
+      link: [
+        billingTable,
+        userInfoTable,
+        stripeSecretKey,
+        stripePriceId,
+        slackBotToken,
+        slackAlertsDmUserId,
+        ...managementApiTokens,
+      ],
+      environment: { ...orchestratorEnv, ...contractAlertEnv },
       timeout: '300 seconds',
       memory: '256 MB',
     });

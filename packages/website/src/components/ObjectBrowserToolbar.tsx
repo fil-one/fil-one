@@ -39,13 +39,18 @@ export function PrefixBreadcrumb({
                 </span>
               )}
               {isLast ? (
-                <span className="truncate font-medium text-zinc-950" aria-current="location">
+                <span
+                  className="truncate font-medium text-zinc-950"
+                  aria-current="location"
+                  title={crumb.label}
+                >
                   {crumb.label}
                 </span>
               ) : (
                 <button
                   type="button"
                   onClick={() => onPrefixChange(crumb.prefix)}
+                  title={crumb.label}
                   className="truncate rounded-md text-zinc-500 transition-colors duration-150 hover:text-zinc-950 focus-visible:brand-outline"
                 >
                   {crumb.label}

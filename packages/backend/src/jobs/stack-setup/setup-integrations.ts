@@ -56,14 +56,17 @@ interface Auth0Trigger {
 // property in sst.config.ts. A forgotten bump means the Stripe endpoint keeps
 // its old enabled_events and new event types are silently never delivered.
 const WEBHOOK_EVENTS: Stripe.WebhookEndpointCreateParams.EnabledEvent[] = [
+  'checkout.session.completed',
   'customer.updated',
   'customer.deleted',
   'customer.subscription.created',
   'customer.subscription.updated',
   'customer.subscription.deleted',
   'customer.subscription.trial_will_end',
+  'invoice.created',
   'invoice.payment_succeeded',
   'invoice.payment_failed',
+  'invoice.overdue',
   'invoice.finalized',
   'invoice.finalization_failed',
 ];

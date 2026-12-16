@@ -45,6 +45,7 @@ describe('create-portal-session', () => {
   beforeEach(() => {
     ddbMock.reset();
     vi.clearAllMocks();
+    delete process.env.CONTRACT_CARD_SETUP_ENABLED;
     process.env.WEBSITE_URL = 'https://app.example.com';
   });
 
@@ -76,6 +77,49 @@ describe('create-portal-session', () => {
       statusCode: 409,
       body: expect.stringContaining('BILLED_MANUALLY'),
     });
+    expect(mockSessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a contract while card setup is off', async () => {
+    ddbMock.on(GetItemCommand).resolves(
+      subscriptionRow({
+        stripeCustomerId: 'cus_any',
+        subscriptionStatus: 'manual',
+        billingMode: 'contract',
+      }),
+    );
+
+    const result = await baseHandler(portalEvent());
+
+    expect(result).toMatchObject({ statusCode: 409 });
+    expect(mockSessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it('refuses a contract while card setup is on', async () => {
+    process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+    ddbMock.on(GetItemCommand).resolves(
+      subscriptionRow({
+        stripeCustomerId: 'cus_contract',
+        subscriptionStatus: 'manual',
+        billingMode: 'contract',
+      }),
+    );
+
+    const result = await baseHandler(portalEvent());
+
+    expect(result).toMatchObject({ statusCode: 409 });
+    expect(mockSessionsCreate).not.toHaveBeenCalled();
+  });
+
+  it('still refuses an unmarked manual row while card setup is on', async () => {
+    process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
+    ddbMock
+      .on(GetItemCommand)
+      .resolves(subscriptionRow({ stripeCustomerId: 'cus_any', subscriptionStatus: 'manual' }));
+
+    const result = await baseHandler(portalEvent());
+
+    expect(result).toMatchObject({ statusCode: 409 });
     expect(mockSessionsCreate).not.toHaveBeenCalled();
   });
 

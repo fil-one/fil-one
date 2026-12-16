@@ -3,13 +3,20 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { getDynamoClient } from '../lib/ddb-client.ts';
 import { Resource } from 'sst';
 import {
+  BillingMode,
   getTrialCapLimits,
   formatBytes,
   type TenantStatus,
   type TrialCapOverrides,
 } from '@filone/shared';
+import { collectSubscriptionPages, decideContractMeter } from '../lib/contract-billing.ts';
+import {
+  alertContractBillingIssue,
+  ContractBillingAlertKind,
+} from '../lib/contract-billing-alert.ts';
 import {
   getCustomerExistence,
+  getStripeClient,
   isStripeResourceMissing,
   updateCustomerMetadata,
 } from '../lib/stripe-client.ts';
@@ -31,10 +38,24 @@ export interface UsageReportingWorkerPayload {
    */
   userId?: string;
   orgName?: string;
-  subscriptionId: string;
+  /**
+   * Absent when the billing row names no Stripe subscription. A contract row
+   * in that state is not metered.
+   */
+  subscriptionId?: string;
   stripeCustomerId: string;
-  currentPeriodStart: string;
+  /**
+   * The stored period for a self-serve row. Absent for a contract: the worker
+   * reads the subscription's current period from Stripe, because the dates on
+   * a manual row go stale.
+   */
+  currentPeriodStart?: string;
   subscriptionStatus: string;
+  /**
+   * Set when the billing row is a contract. The worker then meters that
+   * subscription and does not start account deletion if its customer is gone.
+   */
+  billingMode?: typeof BillingMode.Contract;
   /**
    * Trial cap overrides copied from the billing row. Absent when that row has
    * no such attribute; enforcement then uses the product defaults.
@@ -107,10 +128,10 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
     orgName,
     subscriptionId,
     stripeCustomerId,
-    currentPeriodStart,
     subscriptionStatus,
     reportDate,
   } = event;
+  const isContract = event.billingMode === BillingMode.Contract;
 
   const meterEventName = process.env.STRIPE_METER_EVENT_NAME;
   if (!meterEventName) {
@@ -126,6 +147,15 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
 
   const now = new Date().toISOString();
   const isTrial = subscriptionStatus === 'trialing';
+  const currentPeriodStart = isContract
+    ? await resolveContractPeriodStart({
+        orgId,
+        customerId: stripeCustomerId,
+        subscriptionId,
+        meterEventName,
+      })
+    : event.currentPeriodStart;
+  if (!currentPeriodStart || !subscriptionId) return;
 
   const usage = await reportOrgUsage({
     orgId,
@@ -147,6 +177,7 @@ export async function handler(event: UsageReportingWorkerPayload): Promise<void>
     isTrial,
     aggregate,
     meterCustomerMissing: usage.customerMissing,
+    isContract,
     trialCaps: {
       trialStorageLimitBytes: event.trialStorageLimitBytes,
       trialEgressLimitBytes: event.trialEgressLimitBytes,
@@ -185,9 +216,11 @@ async function resolveOrgSyncAndLockActions(params: {
   isTrial: boolean;
   aggregate: AggregateUsage;
   meterCustomerMissing: boolean;
+  isContract: boolean;
   trialCaps: TrialCapOverrides;
 }): Promise<{ orgSyncAction: string; lockAction: string }> {
-  const { orgId, userId, orgName, stripeCustomerId, isTrial, aggregate, trialCaps } = params;
+  const { orgId, userId, orgName, stripeCustomerId, isTrial, aggregate, trialCaps, isContract } =
+    params;
 
   let customerMissing = params.meterCustomerMissing;
   let orgSyncAction: string;
@@ -220,7 +253,12 @@ async function resolveOrgSyncAndLockActions(params: {
   // The Stripe customer appears to be gone. Instead of the normal steps, try
   // to reconcile our state (billing record + tenant status) with Stripe's —
   // trial lock enforcement is moot for a tenant being disabled.
-  const reconciliation = await reconcileDeletedCustomer({ orgId, userId, stripeCustomerId });
+  const reconciliation = await reconcileDeletedCustomer({
+    orgId,
+    userId,
+    stripeCustomerId,
+    isContract,
+  });
   emitStripeCustomersOutOfSync(reconciliation.outOfSync ? 1 : 0);
   // A null lockAction means the customer is alive (transient
   // resource_missing), so this run must still enforce trial locks normally.
@@ -308,6 +346,7 @@ async function reconcileDeletedCustomer(params: {
   orgId: string;
   userId: string | undefined;
   stripeCustomerId: string;
+  isContract: boolean;
 }): Promise<{
   orgSyncAction: string;
   /** null → the customer turned out to be alive; run normal lock enforcement. */
@@ -315,7 +354,7 @@ async function reconcileDeletedCustomer(params: {
   /** true when the customer is still missing and its state was NOT reconciled this run. */
   outOfSync: boolean;
 }> {
-  const { orgId, userId, stripeCustomerId } = params;
+  const { orgId, userId, stripeCustomerId, isContract } = params;
 
   const existence = await getCustomerExistence(stripeCustomerId);
   if (existence === 'not-in-account') {
@@ -348,6 +387,21 @@ async function reconcileDeletedCustomer(params: {
     };
   }
 
+  // A contract customer who disappears is an alert for a person, not a reason
+  // to tear the account down. The webhook raises that alert; this run only
+  // records that it did not start deletion.
+  if (isContract) {
+    console.warn(
+      '[usage-worker] Contract Stripe customer is deleted; not starting account deletion',
+      { orgId, userId, stripeCustomerId },
+    );
+    return {
+      orgSyncAction: 'skipped:contract',
+      lockAction: 'skipped:contract',
+      outOfSync: false,
+    };
+  }
+
   // No userId gate. The deletion is committed against the org, which the scan
   // already names; the user id feeds the logs and nowhere else. Skipping on a missing one left the tenant enabled for a
   // customer Stripe had deleted, and the log line promised a next run that
@@ -365,6 +419,60 @@ async function reconcileDeletedCustomer(params: {
     stripeCustomerId,
   });
   return { orgSyncAction: 'reconciled:customer-deleted', lockAction: 'disabled', outOfSync: false };
+}
+
+/**
+ * The open period on the contract subscription, read from Stripe.
+ *
+ * The id on the row is checked, not trusted: a canceled, untagged, or closed
+ * subscription is skipped and alerted. A missing subscription is the same.
+ * The period comes from the one metered item. The event is still
+ * `meterEventName`. A different meter on that item is skipped and alerted.
+ * Any other Stripe error is rethrown so the Lambda retries.
+ *
+ * TODO(sc-1808): a contract with no open period yet, including one whose
+ * first period is still in the future, is not metered. The billing-modes PRD
+ * leaves that schedule open. Stored dates on the row are not a fallback.
+ */
+async function resolveContractPeriodStart(input: {
+  orgId: string;
+  customerId: string;
+  subscriptionId: string | undefined;
+  /** `STRIPE_METER_EVENT_NAME`. A contract item on another meter is not reported. */
+  meterEventName: string;
+}): Promise<string | undefined> {
+  const stripe = getStripeClient();
+  const decision = await decideContractMeter({
+    subscriptionId: input.subscriptionId,
+    stripeCustomerId: input.customerId,
+    meterEventName: input.meterEventName,
+    nowMs: Date.now(),
+    retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
+    retrieveMeter: (meterId) => stripe.billing.meters.retrieve(meterId),
+    retrieveCustomer: (id) => stripe.customers.retrieve(id),
+    listCustomerSubscriptions: (customerId) =>
+      collectSubscriptionPages((startingAfter) =>
+        stripe.subscriptions.list({
+          customer: customerId,
+          status: 'all',
+          limit: 100,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        }),
+      ),
+    isResourceMissing: isStripeResourceMissing,
+  });
+  if (!decision.ok) {
+    await alertContractBillingIssue({
+      kind: ContractBillingAlertKind.UsageSkipped,
+      eventType: 'usage-reporting-worker',
+      orgId: input.orgId,
+      customerId: input.customerId,
+      subscriptionId: input.subscriptionId,
+      reason: decision.reason,
+    });
+    return undefined;
+  }
+  return decision.periodStart;
 }
 
 async function writeUsageAuditRecord(params: {

@@ -75,7 +75,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
         <button
           type="button"
           onClick={() => void copy(code)}
-          aria-label={copied ? 'Copied!' : 'Copy code'}
+          aria-label={copied ? 'Copied' : 'Copy code'}
           // Hidden until hover only where the pointer can hover: on touch,
           // tablets included, there is no hover to reveal it, so it stays shown.
           className="absolute top-1.5 right-1.5 rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-200 hover:text-zinc-700 focus-visible:brand-outline pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100"
@@ -102,11 +102,11 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
         <button
           type="button"
           onClick={() => void copy(code)}
-          aria-label={copied ? 'Copied!' : 'Copy code'}
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 focus-visible:ring-offset-1"
+          aria-label={copied ? 'Copied' : 'Copy code'}
+          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-700 focus-visible:brand-outline"
         >
           <CopyIcon width={14} height={14} />
-          <span>{copied ? 'Copied!' : 'Copy'}</span>
+          <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
 

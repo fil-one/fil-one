@@ -39,7 +39,7 @@ export function ListingPager({
     <nav aria-label={label} className="mt-3 flex items-center justify-between gap-2">
       {/* Announced so a screen reader hears where Next or Previous landed. */}
       <p
-        className="text-ui whitespace-nowrap text-zinc-500"
+        className="text-ui whitespace-nowrap tabular-nums text-zinc-500"
         aria-live="polite"
         data-testid="listing-pager-range"
       >
