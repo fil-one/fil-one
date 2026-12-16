@@ -9,7 +9,7 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { assertRecoverableHold } from './contract-conversion-hold-recover.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
-import { isRelatedDraft, selectDrafts } from './contract-conversion-invoice-preflight.ts';
+import { isFreezableRelatedLine, selectDrafts } from './contract-conversion-invoice-preflight.ts';
 import { noteBlockedReview } from './contract-conversion-protective-hold.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { ContractConversionRefused } from './contract-conversion-terms.ts';
@@ -64,7 +64,7 @@ async function freezeRelatedCandidates(
     const related = await deps.stripe.invoices.retrieve(id);
     if (!draftOwnedHere(related, record)) continue;
     const lines = await loadInvoiceLines(related, deps);
-    if (!isRelatedDraft(related, lines, record)) continue;
+    if (!lines.some((line) => isFreezableRelatedLine(line, record))) continue;
     await deps.stripe.invoices.update(related.id, { auto_advance: false });
   }
 }

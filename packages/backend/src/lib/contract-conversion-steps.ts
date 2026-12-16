@@ -475,10 +475,7 @@ async function setCustomerCard(
   const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
   if (!methodId) return;
   await assertUsableDefaultCard(record, deps);
-  const customer = await deps.stripe.customers.retrieve(
-    record.material.snapshot.storedStripeCustomerId,
-  );
-  const live = 'deleted' in customer && customer.deleted ? null : defaultPaymentMethodId(customer);
+  const live = await stableCustomerDefault(record, deps);
   if (record.cardSetIntentId === methodId && live === methodId) {
     record.provenCardPaymentMethodId = methodId;
     return;
@@ -502,6 +499,24 @@ async function setCustomerCard(
     invoice_settings: { default_payment_method: methodId },
   });
   record.provenCardPaymentMethodId = methodId;
+}
+
+async function stableCustomerDefault(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<string | null> {
+  const customerId = record.material.snapshot.storedStripeCustomerId;
+  const first = await deps.stripe.customers.retrieve(customerId);
+  const second = await deps.stripe.customers.retrieve(customerId);
+  const firstId = 'deleted' in first && first.deleted ? null : defaultPaymentMethodId(first);
+  const secondId = 'deleted' in second && second.deleted ? null : defaultPaymentMethodId(second);
+  if (firstId !== secondId) {
+    refuseConversion(
+      'card_changed',
+      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
+    );
+  }
+  return secondId;
 }
 
 async function copyStoredVersion(

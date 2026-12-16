@@ -8,7 +8,11 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { assertClearExcept } from './contract-conversion-invoice-preflight.ts';
+import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import {
+  assertClearExcept,
+  draftQualifiesForHold,
+} from './contract-conversion-invoice-preflight.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -31,6 +35,13 @@ export async function assertRecoverableHold(
     refuseConversion('invoice_already_exists', 'The invoice belongs to another conversion.');
   }
   if (invoice.status !== 'draft') return 'not_draft';
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (!draftQualifiesForHold(invoice, lines, record)) {
+    refuseConversion(
+      'invoice_not_held',
+      'The invoice no longer matches the approved first period.',
+    );
+  }
   await assertClearExcept(record, record.stripeSubscriptionId, invoice.id, deps);
   return 'draft';
 }

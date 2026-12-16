@@ -7,6 +7,7 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { sameHoldEvidence } from './contract-conversion-hold-snapshot.ts';
 import {
   holdReadBack,
   loadInvoiceLines,
@@ -33,9 +34,10 @@ export async function confirmStubHold(
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
   const lines = await loadInvoiceLines(read, deps);
-  const stored = { ...buildStored(read, lines), waitingForRelease: true };
-  const adopted = await adoptExistingInvoice(record, read, stored, deps);
+  const claimed = { ...buildStored(read, lines), waitingForRelease: false };
+  const adopted = await adoptExistingInvoice(record, read, claimed, deps);
   if (adopted) return adopted;
+  const stored = { ...claimed, waitingForRelease: true };
   return confirmSnapshot({
     record,
     read,
@@ -155,11 +157,7 @@ async function winnerInvoice(
     );
   }
   const snapshot = winner.holdSnapshot;
-  if (
-    !snapshot ||
-    snapshot.invoiceId !== winner.firstInvoice.id ||
-    snapshot.amountCents !== winner.firstInvoice.amountCents
-  ) {
+  if (!snapshot || !sameHoldEvidence(winner, confirming, snapshot)) {
     refuseConversion('invoice_not_held', 'The stored invoice hold is not confirmed.');
   }
   record.version = winner.version;
@@ -215,13 +213,7 @@ async function retryConfirm(input: {
   const { record, read, stored, snapshot, deps } = input;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const raced = await store.get(record.orgId, record.conversionId);
-  if (
-    raced?.firstInvoice?.id === read.id &&
-    raced.invoiceHeld === true &&
-    raced.firstInvoice.amountCents === stored.amountCents &&
-    raced.holdSnapshot?.invoiceId === read.id &&
-    raced.holdSnapshot.amountCents === stored.amountCents
-  ) {
+  if (raced && sameHoldEvidence(raced, stored, snapshot) && raced.firstInvoice?.id === read.id) {
     return true;
   }
   if (raced?.firstInvoice?.id !== read.id || raced.invoiceHeld === true) return false;

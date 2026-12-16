@@ -9,7 +9,12 @@ import { assertUsableDefaultCard } from './contract-card-guard.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
-import { ensureContractPrices } from './contract-conversion-prices.ts';
+import {
+  activeMeterId,
+  ensureContractPrices,
+  overagePriceMatches,
+  type ReusablePrice,
+} from './contract-conversion-prices.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { CONTRACT_CONVERSION_METADATA_KEY, refuseConversion } from './contract-conversion-terms.ts';
 
@@ -69,7 +74,8 @@ export async function assertCreatedSubscription(
   }
   const retrieved = await deps.stripe.subscriptions.retrieve(subscriptionId);
   const subscription = await subscriptionWithItems(retrieved, deps);
-  const problem = createdShapeProblem(subscription, record);
+  const meterId = await activeMeterId(deps);
+  const problem = createdShapeProblem(subscription, record, meterId);
   if (problem) {
     refuseConversion(
       'subscription_changed',
@@ -81,11 +87,12 @@ export async function assertCreatedSubscription(
 function createdShapeProblem(
   subscription: Stripe.Subscription,
   record: ConversionRecord,
+  meterId: string,
 ): string | undefined {
   return (
     createdHeaderProblem(subscription, record) ??
     createdLiveProblem(subscription, record) ??
-    createdItemProblem(subscription, record)
+    createdItemProblem(subscription, record, meterId)
   );
 }
 
@@ -158,12 +165,13 @@ function createdHeaderProblem(
 function createdItemProblem(
   subscription: Stripe.Subscription,
   record: ConversionRecord,
+  meterId: string,
 ): string | undefined {
   const items = subscription.items?.data ?? [];
   if (subscription.items?.has_more || items.length !== 2) return 'items';
   const fee = items.find((item) => item.price?.recurring?.usage_type === 'licensed');
   const meter = items.find((item) => item.price?.recurring?.usage_type === 'metered');
-  return licensedProblem(fee, record) ?? meteredProblem(meter, record);
+  return licensedProblem(fee, record) ?? meteredProblem(meter, record, meterId);
 }
 
 function licensedProblem(
@@ -183,10 +191,45 @@ function licensedProblem(
 function meteredProblem(
   meter: Stripe.SubscriptionItem | undefined,
   record: ConversionRecord,
+  meterId: string,
 ): string | undefined {
   if (!meter || meter.price?.id !== record.meteredPriceId) return 'meter_price';
-  if (meter.price?.recurring?.interval !== 'month') return 'meter_interval';
+  const recurring = meter.price.recurring;
+  if (recurring?.interval !== 'month') return 'meter_interval';
+  if ((recurring.interval_count ?? 1) !== 1) return 'meter_interval_count';
+  const meterOnPrice = idOf(recurring.meter);
+  if (meterOnPrice !== meterId) return 'meter';
+  if (!overagePriceMatches(reusableMeterPrice(meter.price), record, meterId)) return 'meter_rate';
   return undefined;
+}
+
+function reusableMeterPrice(price: Stripe.Price): ReusablePrice {
+  return {
+    id: price.id,
+    currency: price.currency,
+    unit_amount: price.unit_amount,
+    unit_amount_decimal:
+      price.unit_amount_decimal == null ? null : String(price.unit_amount_decimal),
+    billing_scheme: price.billing_scheme,
+    tiers_mode: price.tiers_mode,
+    tiers: price.tiers?.map((tier) => ({
+      up_to: tier.up_to,
+      unit_amount: tier.unit_amount,
+      unit_amount_decimal:
+        tier.unit_amount_decimal == null ? null : String(tier.unit_amount_decimal),
+      flat_amount: tier.flat_amount,
+      flat_amount_decimal:
+        tier.flat_amount_decimal == null ? null : String(tier.flat_amount_decimal),
+    })),
+    recurring: price.recurring
+      ? {
+          interval: price.recurring.interval,
+          interval_count: price.recurring.interval_count,
+          usage_type: price.recurring.usage_type,
+          meter: idOf(price.recurring.meter),
+        }
+      : null,
+  };
 }
 
 function hasDiscount(subscription: Stripe.Subscription): boolean {

@@ -8,12 +8,14 @@
 import type Stripe from 'stripe';
 
 import { acceptOwnedCycleInvoice } from './contract-conversion-cycle.ts';
+import { assertCreatedSubscription } from './contract-conversion-create-subscription.ts';
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   assertApprovedPeriodClear,
   assertClearExcept,
   adoptedStubChoice,
   assertInvoicesSafe,
+  draftQualifiesForHold,
 } from './contract-conversion-invoice-preflight.ts';
 import {
   invoiceMatchesApproved,
@@ -40,6 +42,7 @@ export async function holdFirstInvoice(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  if (record.material.mode === 'create') await assertCreatedSubscription(record, deps);
   const subscriptionId = requiredSubscription(record);
   await assertInvoicesSafe(record, deps);
   if (record.material.charges.firstInvoiceKind === 'full_period') {
@@ -78,15 +81,28 @@ async function holdAdoptedDraft(
   if (selection.refusal) refuseConversion(selection.refusal.code, selection.refusal.message);
   const draftId = selection.selectedInvoiceId;
   if (!draftId) {
-    await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
-    await createHeldInvoice(record, subscriptionId, deps);
+    await createApprovedStub(subscriptionId, record, deps);
     return;
   }
   const draft = await deps.stripe.invoices.retrieve(draftId);
+  const lines = await loadInvoiceLines(draft, deps);
+  if (!draftQualifiesForHold(draft, lines, record)) {
+    await createApprovedStub(subscriptionId, record, deps);
+    return;
+  }
   await assertApprovedPeriodClear(record, subscriptionId, draft.id, deps);
   await checkpointDraft(record, draft.id, deps);
   const held = await holdDraftInvoice(draft, record, deps);
   record.firstInvoice = await finishDraft(held, record, deps);
+}
+
+async function createApprovedStub(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
+  await createHeldInvoice(record, subscriptionId, deps);
 }
 
 async function holdDraftInvoice(
@@ -108,6 +124,13 @@ async function finishStoredDraft(
   let invoice = await deps.stripe.invoices.retrieve(invoiceId);
   if (invoice.status !== 'draft') {
     refuseConversion('invoice_not_held', 'The stored first invoice is no longer a held draft.');
+  }
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (!draftQualifiesForHold(invoice, lines, record)) {
+    refuseConversion(
+      'invoice_not_held',
+      'The stored draft no longer matches the approved first period.',
+    );
   }
   if (invoice.auto_advance !== false || !belongsToConversion(invoice, record)) {
     invoice = await holdDraftInvoice(invoice, record, deps);

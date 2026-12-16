@@ -322,7 +322,6 @@ async function sendEmailedInvoice(
   if (record.emailSendState === 'confirmed' || record.firstInvoice?.sentAt) {
     return { ok: true, id: current.id, status: current.status };
   }
-  assertSendWindow(record, deps.now);
   await markSendUncertain(record, deps);
   if (record.emailSendState !== 'uncertain' || record.emailSendOperationId !== operationId) {
     refuseConversion(
@@ -335,6 +334,8 @@ async function sendEmailedInvoice(
     if (record.stripeSubscriptionId) {
       await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
     }
+    const sendAt = deps.clock?.() ?? deps.now;
+    assertSendWindow(record, sendAt);
     current = await deps.stripe.invoices.sendInvoice(current.id, {
       idempotencyKey: operationId,
     });
@@ -390,7 +391,7 @@ async function allPayments(
     status?: string;
     payment?: { payment_intent?: unknown; charge?: unknown };
   }[] = [...page.data];
-  let hasMore = page.has_more === true;
+  let hasMore = paymentsContinue(page.has_more);
   let guard = 0;
   while (hasMore) {
     guard += 1;
@@ -407,9 +408,16 @@ async function allPayments(
       refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
     }
     data.push(...next.data);
-    hasMore = next.has_more;
+    hasMore = paymentsContinue(next.has_more);
   }
   return data;
+}
+
+function paymentsContinue(hasMore: unknown): boolean {
+  if (typeof hasMore !== 'boolean') {
+    refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+  }
+  return hasMore;
 }
 
 async function clearPendingMismatch(

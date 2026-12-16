@@ -11,7 +11,10 @@ import type { ContractActorInput, ContractConversionDeps } from './contract-conv
 import { readBilling } from './contract-conversion-recover.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { failExpiredApplying } from './contract-conversion-record-expire.ts';
-import { finishStoredTerminal } from './contract-conversion-record-terminal.ts';
+import {
+  assertStoredTerminal,
+  finishStoredTerminal,
+} from './contract-conversion-record-terminal.ts';
 import { findConversionSubscription } from './contract-conversion-steps.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -58,6 +61,7 @@ export async function resolveContractConversion(
     if (record.state !== wanted) {
       refuseConversion('resolve_not_failed', 'Only a failed conversion can be resolved.');
     }
+    await assertStoredTerminal(deps.dynamo, deps.billingTableName, record, 'resolve');
     if (record.resolveResult) return record.resolveResult;
     if (!record.resolveResidual) {
       refuseConversion('resolve_not_failed', 'The stored resolve has no residual to replay.');

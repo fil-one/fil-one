@@ -6,6 +6,7 @@
 import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
+import { sameHoldEvidence } from './contract-conversion-hold-snapshot.ts';
 import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import type {
   ConversionRecord,
@@ -244,12 +245,8 @@ export async function confirmStoredHold(
   } catch (error) {
     if (!isConditional(error)) throw error;
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
-    return (
-      current?.invoiceHeld === true &&
-      current.firstInvoice?.id === invoice.id &&
-      current.firstInvoice.amountCents === invoice.amountCents &&
-      current.holdSnapshot?.invoiceId === invoice.id &&
-      current.holdSnapshot.amountCents === invoice.amountCents
+    return Boolean(
+      current && input.holdSnapshot && sameHoldEvidence(current, invoice, input.holdSnapshot),
     );
   }
 }
@@ -446,7 +443,8 @@ function releaseOperation(record: ConversionRecord): string {
 
 function releaseReady(record: ConversionRecord): boolean {
   if (record.invoiceMismatch?.review === 'rejected') return false;
-  return record.state === 'succeeded' && record.firstInvoice?.waitingForRelease === true;
+  if (record.state !== 'succeeded' || !record.firstInvoice || !record.holdSnapshot) return false;
+  return sameHoldEvidence(record, record.firstInvoice, record.holdSnapshot);
 }
 
 function reviewedStillPending(

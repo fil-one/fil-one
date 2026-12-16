@@ -54,9 +54,11 @@ export async function protectiveOverlap(
   if (!record.stripeSubscriptionId) return undefined;
   const prior = await hasPriorFee(record, record.stripeSubscriptionId, invoice.id, deps);
   if (!prior) return undefined;
-  await freezeGenuine(record, deps);
-  await rememberBlockedReview(record, invoice, 'stripe_already_invoiced', deps);
-  return hooks.heldAlert(invoice.id, 'stripe_already_invoiced');
+  const owned = await freezeGenuine(record, invoice, deps);
+  const review = owned?.invoice ?? invoice;
+  const reason = owned?.reason ?? 'stripe_already_invoiced';
+  await rememberBlockedReview(record, review, reason, deps);
+  return hooks.heldAlert(invoice.id, reason);
 }
 
 export async function noteBlockedReview(
@@ -102,19 +104,33 @@ export async function fullPeriodHold(
 
 async function freezeGenuine(
   record: ConversionRecord,
+  eventInvoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<{ invoice: Stripe.Invoice; reason: 'invoice_already_exists' } | undefined> {
+  // The event invoice is included in the plan. A later month's draft is still
+  // not a fallback when the owned cycle is missing.
+  if (record.material.charges.firstInvoiceKind !== 'full_period' || !record.stripeSubscriptionId) {
+    return undefined;
+  }
+  const plan = await planCycleHold(record, record.stripeSubscriptionId, deps, eventInvoice);
+  if (plan.action === 'owned_foreign') {
+    await requireOwnedFrozen(plan.invoice, record, deps);
+    return { invoice: plan.invoice, reason: 'invoice_already_exists' };
+  }
+  if (plan.action === 'hold') await freezeOwnedDraft(plan.invoice, record, deps);
+  if (plan.action === 'many') await freezeDrafts(plan.invoices, record, deps);
+  return undefined;
+}
+
+async function requireOwnedFrozen(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<void> {
-  // Only a proven cycle draft or an ambiguous set is frozen. The event invoice
-  // is not a fallback: a later month's draft is left alone.
-  if (record.material.charges.firstInvoiceKind !== 'full_period' || !record.stripeSubscriptionId) {
-    return;
+  const frozen = await freezeOwnedDraft(invoice, record, deps);
+  if (!frozen) {
+    refuseConversion('invoice_not_held', 'The owned cycle invoice is not held.');
   }
-  const plan = await planCycleHold(record, record.stripeSubscriptionId, deps);
-  if (plan.action === 'hold') {
-    await freezeOwnedDraft(plan.invoice, record, deps);
-    return;
-  }
-  if (plan.action === 'many') await freezeDrafts(plan.invoices, record, deps);
 }
 
 async function freezeDrafts(
@@ -129,10 +145,15 @@ async function freezeOwnedDraft(
   invoice: Stripe.Invoice,
   record: ConversionRecord,
   deps: ContractConversionDeps,
-): Promise<void> {
-  if (invoice.status !== 'draft' || !ownedByConversion(invoice, record)) return;
+): Promise<boolean> {
+  if (invoice.status !== 'draft' || !ownedByConversion(invoice, record)) return false;
   // Freeze only. The role metadata is for the invoice this conversion adopts.
   await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
+  const read = await deps.stripe.invoices.retrieve(invoice.id);
+  if (read.status !== 'draft' || read.auto_advance !== false || !ownedByConversion(read, record)) {
+    refuseConversion('invoice_not_held', 'The owned cycle invoice is not held.');
+  }
+  return true;
 }
 
 function ownedByConversion(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
@@ -177,7 +198,7 @@ async function stoppedPlan(
 ): Promise<{ kind: 'stop'; result: HoldResult } | undefined> {
   const { record, invoice, deps, hooks } = context;
   if (plan.action === 'owned_foreign') {
-    await freezeOwnedDraft(plan.invoice, record, deps);
+    await requireOwnedFrozen(plan.invoice, record, deps);
     await rememberBlockedReview(record, plan.invoice, 'invoice_already_exists', deps);
     return { kind: 'stop', result: hooks.heldAlert(invoice.id, 'invoice_already_exists') };
   }

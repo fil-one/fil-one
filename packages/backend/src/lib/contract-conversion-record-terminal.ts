@@ -17,8 +17,49 @@ import type {
   ConversionRecord,
   ConversionState,
 } from './contract-conversion-record.ts';
+import { refuseConversion } from './contract-conversion-terms.ts';
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
+
+export async function assertStoredTerminal(
+  client: DynamoDBClient,
+  tableName: string,
+  record: ConversionRecord,
+  kind: 'close' | 'resolve',
+): Promise<void> {
+  const actorId = record.state === 'closed' ? record.closedBy : record.resolvedBy;
+  const at = record.state === 'closed' ? record.closedAt : record.resolvedAt;
+  const outcome = record.state;
+  if (!actorId || !at || !record.terminalOperationId) {
+    refuseTerminalReplay(record, kind);
+  }
+  const audit: ConversionAudit = {
+    orgId: record.orgId,
+    conversionId: record.conversionId,
+    previewHash: record.previewHash,
+    requesterId: record.requesterId,
+    kind,
+    actorId,
+    at,
+    outcome,
+    attempt: record.attempt,
+    operationId: record.terminalOperationId,
+    ...(kind === 'resolve' ? { approverId: actorId } : {}),
+  };
+  if ((await storedAuditState(client, tableName, audit)) !== 'match') {
+    refuseTerminalReplay(record, kind);
+  }
+}
+
+function refuseTerminalReplay(record: ConversionRecord, kind: 'close' | 'resolve'): never {
+  refuseConversion(
+    kind === 'close' ? 'not_safe_to_close' : 'resolve_not_failed',
+    kind === 'close'
+      ? 'The stored close does not match its audit.'
+      : 'The stored resolve does not match its audit.',
+    record.attempt,
+  );
+}
 
 export async function finishStoredTerminal(
   client: DynamoDBClient,

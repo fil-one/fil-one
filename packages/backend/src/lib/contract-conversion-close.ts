@@ -6,7 +6,10 @@
 
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
-import { finishStoredTerminal } from './contract-conversion-record-terminal.ts';
+import {
+  assertStoredTerminal,
+  finishStoredTerminal,
+} from './contract-conversion-record-terminal.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
 export async function closeContractConversion(
@@ -20,7 +23,10 @@ export async function closeContractConversion(
   attempt: number;
 }> {
   const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  if (record.state === 'closed') return closedView(record);
+  if (record.state === 'closed') {
+    await assertStoredTerminal(deps.dynamo, deps.billingTableName, record, 'close');
+    return closedView(record);
+  }
   const allowed = input.actor.id === record.requesterId || deps.allowlist.includes(input.actor.id);
   if (!allowed) {
     refuseConversion(

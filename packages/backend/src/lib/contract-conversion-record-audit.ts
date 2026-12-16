@@ -105,6 +105,7 @@ function sameAudit(existing: Record<string, unknown>, item: ConversionAudit): bo
     existing.attempt === item.attempt &&
     existing.outcome === item.outcome &&
     existing.actorId === item.actorId &&
+    existing.at === item.at &&
     existing.conversionId === item.conversionId &&
     existing.operationId === item.operationId
   );

@@ -303,6 +303,9 @@ export function classifyLoadedDraft(
   // A subscription_cycle fee for the approved period is a candidate before any
   // credit or zero-total check. A finalized one stays finalized.
   if (isCycleCandidate(invoice, lines, record)) return 'candidate';
+  // The conversion's own checkpointed stub can round to zero. That is not a
+  // hidden fee, and it is not an unmarked zero draft.
+  if (isCheckpointedOwnStub(invoice, lines, record)) return 'tagged';
   if (feeHiddenOnDraft(invoice, lines, record)) return 'offset_fee';
   if (isZeroPredecessor(invoice, lines, record)) return 'predecessor';
   if (manualFeeCovers(lines, record)) return 'manual_fee';
@@ -320,6 +323,51 @@ function isCycleCandidate(
   if (record.material.charges.firstInvoiceKind !== 'full_period') return false;
   if (invoice.billing_reason !== 'subscription_cycle') return false;
   return lines.some((line) => approvedFeeLine(line, record));
+}
+
+/**
+ * A draft may be tagged only while it is empty, the approved fee, or already
+ * owned by this conversion. A populated unrelated draft is not.
+ */
+export function draftQualifiesForHold(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (invoice.status !== 'draft') return false;
+  const customer = typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id;
+  if (customer !== record.material.snapshot.storedStripeCustomerId) return false;
+  const subscriptionId =
+    record.stripeSubscriptionId ?? record.material.terms.stripeSubscriptionId ?? undefined;
+  if (subscriptionId && invoiceSubscriptionId(invoice) !== subscriptionId) return false;
+  const owner = invoice.metadata?.filone_conversion_id;
+  if (owner === record.conversionId) return true;
+  if (owner) return false;
+  const kind = classifyLoadedDraft(invoice, lines, record);
+  if (kind === 'foreign' || kind === 'offset_fee' || kind === 'predecessor') return false;
+  if (kind === 'unrelated' && lines.length > 0) return false;
+  return true;
+}
+
+/**
+ * A secondary freeze needs the fee price, the fee subscription item, or the
+ * checkpointed fee invoice item, and a period that overlaps the approved one.
+ * A missing period or conversion metadata can refuse the draft. It does not freeze it.
+ */
+export function isFreezableRelatedLine(
+  line: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): boolean {
+  if (!line.period) return false;
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  if (!(line.period.start < end && line.period.end > start)) return false;
+  const price = line.pricing?.price_details?.price;
+  const item = line.parent?.subscription_item_details?.subscription_item;
+  const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
+  if (record.feePriceId && price === record.feePriceId) return true;
+  if (record.feeSubscriptionItemId && item === record.feeSubscriptionItemId) return true;
+  return Boolean(record.feeInvoiceItemId && invoiceItem === record.feeInvoiceItemId);
 }
 
 /** A cycle candidate, or an identified fee whose period overlaps the approved one. */
@@ -377,6 +425,35 @@ function feePeriodOverlapsApproved(
   const start = unix(record.material.charges.firstInvoice.periodStart);
   const end = unix(record.material.charges.firstInvoice.periodEnd);
   return line.period.start < end && line.period.end > start;
+}
+
+function isCheckpointedOwnStub(
+  invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[],
+  record: ConversionRecord,
+): boolean {
+  if (record.material.charges.firstInvoiceKind === 'full_period') return false;
+  const storedId = record.draftInvoiceId ?? record.firstInvoice?.id;
+  if (!storedId || invoice.id !== storedId) return false;
+  if (invoice.metadata?.filone_conversion_id !== record.conversionId) return false;
+  const itemId = record.feeInvoiceItemId;
+  if (!itemId) return false;
+  if (!lines.some((line) => line.parent?.invoice_item_details?.invoice_item === itemId)) {
+    return false;
+  }
+  const approved = record.material.charges.firstInvoice;
+  const start = unix(approved.periodStart);
+  const end = unix(approved.periodEnd);
+  if (lines.length !== approved.lines.length) return false;
+  return approved.lines.every((want, index) => {
+    const line = lines[index];
+    return (
+      line !== undefined &&
+      String(line.amount ?? 0) === want.amountCents &&
+      line.period?.start === start &&
+      line.period?.end === end
+    );
+  });
 }
 
 function isZeroPredecessor(

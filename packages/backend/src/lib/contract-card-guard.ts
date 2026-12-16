@@ -83,6 +83,14 @@ export async function assertReleaseCard(
       'The subscription has a payment method pinned. Release will not charge the customer default.',
     );
   }
+  const source = subscription.default_source;
+  const sourceId = typeof source === 'string' ? source : source?.id;
+  if (sourceId) {
+    refuseConversion(
+      'legacy_card_source',
+      'The subscription has a legacy default source. Remove that source before releasing this conversion.',
+    );
+  }
 }
 
 function refuseLegacySource(customer: Stripe.Customer | Stripe.DeletedCustomer): void {
