@@ -12,6 +12,7 @@ import type { Bucket } from '@filone/shared';
 import { S3Region, getRegionLabel } from '@filone/shared';
 
 import { BucketsTable } from './BucketsTable';
+import { PageLayout } from './PageLayout.js';
 import {
   BUCKET_TABLE_CONTROLS_MIN,
   DEFAULT_BUCKET_SORT,
@@ -135,4 +136,29 @@ export const WithControls: Story = {
 /** Same long list confined to one region, so the region filter stays hidden. */
 export const SingleRegion: Story = {
   args: { buckets: MANY.map((b) => ({ ...b, region: S3Region.EuWest1 })) },
+};
+
+/**
+ * More buckets than one page holds: 50 to a page, with the total beside the
+ * pager. A search, filter or sort opens on page 1.
+ */
+export const ManyBuckets: Story = {
+  // Inside the page's layout and full bleed, so the table gets the width it
+  // gets on the Buckets page, which matters for the pager at 375px.
+  parameters: { layout: 'fullscreen', fullBleed: true },
+  decorators: [
+    (Story) => (
+      <PageLayout title="Buckets" description="Organize and manage your storage containers">
+        <Story />
+      </PageLayout>
+    ),
+  ],
+  args: {
+    buckets: Array.from({ length: 120 }, (_, index) => {
+      const number = String(index + 1).padStart(3, '0');
+      const regions = [S3Region.EuWest1, S3Region.UsEast1, S3Region.EuCentral3];
+      // `index % 3` is always a position in `regions`.
+      return bucket(`bucket-${number}`, regions[index % 3]!, '2026-05-02T09:12:00Z');
+    }),
+  },
 };

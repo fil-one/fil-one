@@ -98,6 +98,12 @@ export type AccessKeysTableProps = {
   /** Enables row selection and a bulk-delete toolbar. */
   onBulkDelete?: (ids: string[]) => Promise<void>;
   /**
+   * Whether `keys` is one page of a longer list. Selection only ever covers
+   * the rows passed in, so the bulk bar and Select all then say they cover
+   * this page, and nobody takes Delete to reach keys on other pages.
+   */
+  isOnePageOfMany?: boolean;
+  /**
    * Which rows carry the action. Omitted, every row does — the caller has
    * already decided by passing `onDelete` at all. A Member holds
    * `keys.manage_own`, so the answer is per key rather than per table.
@@ -181,7 +187,12 @@ function KeysTableHeader({
 }: {
   columns: KeysTableColumns;
   /** Omitted when the table offers no bulk actions, which drops the checkbox column. */
-  selection?: { allSelected: boolean; someSelected: boolean; toggleAll: () => void };
+  selection?: {
+    allSelected: boolean;
+    someSelected: boolean;
+    toggleAll: () => void;
+    label: string;
+  };
 }) {
   return (
     <Table.Header>
@@ -192,7 +203,7 @@ function KeysTableHeader({
               checked={selection.allSelected}
               indeterminate={selection.someSelected}
               onChange={selection.toggleAll}
-              aria-label="Select all keys"
+              aria-label={selection.label}
             />
           </Table.Head>
         )}
@@ -281,6 +292,7 @@ export function AccessKeysTable({
   creatorFor,
   onDelete,
   onBulkDelete,
+  isOnePageOfMany = false,
   canDelete,
   onRotate,
   canRotate,
@@ -341,7 +353,9 @@ export function AccessKeysTable({
     <>
       {selectable && selected.size > 0 && (
         <div className="mb-3 flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2">
-          <span className="text-sm text-zinc-600">{selected.size} selected</span>
+          <span className="text-sm text-zinc-600">
+            {selected.size} selected{isOnePageOfMany && ' on this page'}
+          </span>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={clearSelection}>
               Clear
@@ -366,7 +380,16 @@ export function AccessKeysTable({
             showCreatedBy,
             showActions,
           }}
-          selection={selectable ? { allSelected, someSelected, toggleAll } : undefined}
+          selection={
+            selectable
+              ? {
+                  allSelected,
+                  someSelected,
+                  toggleAll,
+                  label: isOnePageOfMany ? 'Select all keys on this page' : 'Select all keys',
+                }
+              : undefined
+          }
         />
         <Table.Body>
           {keys.map((key) => {
