@@ -64,10 +64,12 @@ export interface ContractConversionExtras {
   feeKind: 'flat' | 'committed_tb';
   feeTiming: 'advance';
   /**
-   * `comp` is the explicit first full period: no stub invoice is created.
-   * Anything else prorates a mid-month fee and keeps the full allowance.
+   * `comp` waives the stub. The first full-period invoice is the cycle invoice,
+   * and it is held for release. Anything else prorates a mid-month fee.
    */
   firstPeriod: 'stub' | 'comp';
+  /** Decision 39. One, two, or three whole years from the anchor. Default 1. */
+  termYears: 1 | 2 | 3;
 }
 
 export interface ParsedConversionRequest {
@@ -112,6 +114,7 @@ export function parseConversionRequest(
     feeKind: unknown;
     feeTiming: unknown;
     firstPeriod?: unknown;
+    termYears?: unknown;
   },
   now: Date,
 ): ParsedConversionRequest {
@@ -120,7 +123,7 @@ export function parseConversionRequest(
   const terms = parseTerms(input.terms);
   const mode = parseMode(input.mode, terms.stripeSubscriptionId);
   const extras = parseExtras(input, terms, mode);
-  assertSchedule(terms, mode, now);
+  assertSchedule(terms, mode, now, extras.firstPeriod);
   return { orgId, mode, requester: input.requester, terms, extras };
 }
 
@@ -146,6 +149,7 @@ function parseExtras(
     feeKind: unknown;
     feeTiming: unknown;
     firstPeriod?: unknown;
+    termYears?: unknown;
   },
   terms: CanonicalContractTerms,
   mode: 'create' | 'adopt',
@@ -173,13 +177,22 @@ function parseExtras(
     feeKind: input.feeKind,
     feeTiming: 'advance',
     firstPeriod: parseFirstPeriod(input.firstPeriod, mode, terms),
+    termYears: parseTermYears(input.termYears),
   };
 }
 
-/** A cap is stored in terabytes and billed in whole gigabytes. */
+function parseTermYears(value: unknown): 1 | 2 | 3 {
+  if (value === undefined) return 1;
+  if (value === 1 || value === 2 || value === 3) return value;
+  refuseConversion('invalid_input', 'termYears must be 1, 2, or 3.');
+}
+
+/** A cap is stored in terabytes and billed in whole gigabytes (0.001 TB). */
 function isWholeGbCap(capTb: string): boolean {
   if (!POSITIVE_DECIMAL.test(capTb)) return false;
   const [whole, frac = ''] = capTb.split('.');
+  // A digit past the third decimal is a fraction of a gigabyte. Do not drop it.
+  if (/[1-9]/.test(frac.slice(3))) return false;
   const micros = BigInt(whole || '0') * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
   if (micros <= 0n) return false;
   return (micros * 1000n) % 1_000_000n === 0n;
@@ -236,11 +249,15 @@ function parseTaxId(value: unknown): ContractTaxId | null {
   return { type: value.type.trim(), value: value.value.trim() };
 }
 
-function assertSchedule(terms: CanonicalContractTerms, mode: 'create' | 'adopt', now: Date): void {
+function assertSchedule(
+  terms: CanonicalContractTerms,
+  mode: 'create' | 'adopt',
+  now: Date,
+  firstPeriod: 'stub' | 'comp',
+): void {
   if (terms.contractStartDate <= utcDay(now)) return;
-  // The Lot Radio's one-off arrangement: adopt a hand-built subscription
-  // whose term starts later, with proration explicitly none.
-  if (mode === 'adopt' && terms.proration === 'none') return;
+  // A comp may start on the coming anchor day. Any other future start is out of v1.
+  if (mode === 'adopt' && firstPeriod === 'comp') return;
   refuseConversion(
     'future_service_start',
     'A future service start is out of v1. Do it by hand, then adopt.',
@@ -385,6 +402,8 @@ function parseStop(
     return null;
   }
   if (autoRenew !== false) return null;
+  // No stop date means the contract stops at the term end (anchor plus the term).
+  if (value === null) return null;
   const stop = requireDay(value, 'stopDate');
   if (stop < dates.start || stop > dates.end) {
     refuseConversion('invalid_input', 'stopDate must fall inside the contract term.');

@@ -62,6 +62,7 @@ function dependencies() {
     cardSetupBaseUrl: process.env.WEBSITE_URL,
     allowlist: splitList(process.env.CONTRACT_CONVERSION_ALLOWLIST),
     approverAllowlist: splitList(process.env.CONTRACT_CONVERSION_APPROVER_ALLOWLIST),
+    compAllowlist: splitList(process.env.CONTRACT_CONVERSION_COMP_ALLOWLIST),
     setTenantsActive,
     newId: () => `cc_${crypto.randomUUID()}`,
   };

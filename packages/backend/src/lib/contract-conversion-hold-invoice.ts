@@ -6,9 +6,13 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { holdUnmarkedDrafts, unmarkedDraftCount } from './contract-conversion-invoice-draft.ts';
+import {
+  holdUnmarkedDrafts,
+  storedInvoiceId,
+  unmarkedDraftCount,
+} from './contract-conversion-invoice-draft.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { invoiceMismatch } from './contract-conversion-invoice-match.ts';
+import { invoiceMismatch, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import {
   conversionStore,
   type ConversionAudit,
@@ -34,13 +38,18 @@ export async function holdContractInvoice(
   }
   const invoice = await deps.stripe.invoices.retrieve(input.invoiceId);
   assertInvoiceOwner(record, invoice);
+  const storedId = storedInvoiceId(record);
+  if (storedId && storedId !== invoice.id) return heldResult(invoice.id, false);
   if (record.firstInvoice && record.firstInvoice.id !== invoice.id) {
     return heldResult(invoice.id, false);
   }
+  if (invoice.status !== 'draft') return redeliveredDraft(record, invoice);
   assertDraftHold(record, invoice);
-  if (!(await onlyAdoptedCandidate(record, invoice, deps))) {
-    return heldResult(invoice.id, false);
+  const candidate = await onlyAdoptedCandidate(record, invoice, deps);
+  if (candidate === 'ambiguous') {
+    return heldAlert(invoice.id, 'adopted_invoice_ambiguous');
   }
+  if (!candidate) return heldResult(invoice.id, false);
   if (record.firstInvoice?.id === invoice.id) {
     const held = await holdDraft(invoice, record, deps);
     return reportHeld(record, held, deps);
@@ -83,6 +92,23 @@ async function claimCandidate(
   return claimed;
 }
 
+function redeliveredDraft(
+  record: ConversionRecord,
+  invoice: Stripe.Invoice,
+): { ok: true; action: 'hold_invoice'; held: boolean; invoiceId: string; alert?: string } {
+  if (record.firstInvoice?.id === invoice.id || record.draftInvoiceId === invoice.id) {
+    return heldAlert(invoice.id, 'invoice_not_draft');
+  }
+  return heldResult(invoice.id, false);
+}
+
+function heldAlert(
+  invoiceId: string,
+  alert: string,
+): { ok: true; action: 'hold_invoice'; held: false; invoiceId: string; alert: string } {
+  return { ok: true, action: 'hold_invoice', held: false, invoiceId, alert };
+}
+
 async function reportHeld(
   record: ConversionRecord,
   invoice: Stripe.Invoice,
@@ -90,11 +116,13 @@ async function reportHeld(
 ): Promise<{
   ok: true;
   action: 'hold_invoice';
-  held: true;
+  held: boolean;
   invoiceId: string;
   alert?: string;
 }> {
-  const mismatch = lineMismatch(invoice, record);
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (lines.length === 0) return heldAlert(invoice.id, 'invoice_empty');
+  const mismatch = invoiceMismatch(invoice, record, lines);
   if (!mismatch) {
     return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
   }
@@ -115,11 +143,6 @@ function adoptionWaiting(record: ConversionRecord, invoiceId: string): boolean {
   if (record.state !== 'succeeded' || record.material.mode !== 'adopt') return false;
   if (!record.firstInvoice) return true;
   return record.firstInvoice.id === invoiceId && record.firstInvoice.waitingForRelease;
-}
-
-function lineMismatch(invoice: Stripe.Invoice, record: ConversionRecord): string | undefined {
-  if ((invoice.lines?.data?.length ?? 0) === 0) return undefined;
-  return invoiceMismatch(invoice, record);
 }
 
 function holdWhileApplyIsOff(
@@ -156,16 +179,13 @@ async function onlyAdoptedCandidate(
   record: ConversionRecord,
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
-): Promise<boolean> {
+): Promise<boolean | 'ambiguous'> {
   if (record.material.mode !== 'adopt' || isTaggedFirst(invoice, record)) return true;
   if (!record.stripeSubscriptionId) return false;
   const count = await unmarkedDraftCount(record.stripeSubscriptionId, record, deps);
   if (count > 1) {
     await holdUnmarkedDrafts(record.stripeSubscriptionId, record, deps);
-    refuseConversion(
-      'adopted_invoice_ambiguous',
-      'The adopted subscription has more than one unmarked draft.',
-    );
+    return 'ambiguous';
   }
   return count === 1;
 }

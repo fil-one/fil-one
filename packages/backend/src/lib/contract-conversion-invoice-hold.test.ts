@@ -112,4 +112,18 @@ describe('holdInvokeFailure', () => {
       }),
     ).rejects.toThrow('hold_invoice failed: invoice_not_draft');
   });
+
+  it('alerts when the invoke body does not say whether the invoice was held', async () => {
+    mockLambdaSend.mockResolvedValue({ Payload: Buffer.from(JSON.stringify({ ok: true })) });
+    const hold = conversionHoldInvoker('ContractConversion');
+    await expect(
+      maybeHoldConversionInvoice(invoice('sub_new'), {
+        ...hold,
+        retrieveSubscription: async () =>
+          ({
+            metadata: { filone_conversion_id: 'cc_any', orgId: 'any-org' },
+          }) as unknown as Stripe.Subscription,
+      }),
+    ).resolves.toMatchObject({ alert: 'hold_incomplete', invoiceId: 'in_any' });
+  });
 });

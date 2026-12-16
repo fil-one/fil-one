@@ -50,7 +50,8 @@ export function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefin
  * Why a hold invoke did not hold the invoice.
  *
  * A Lambda error or `{ ok: false }` fails the webhook event so SQS retries
- * it. A missing body is the same: the worker cannot tell the hold happened.
+ * it. An empty or incomplete body is reported as an alert instead, because a
+ * retry cannot tell whether the hold already happened.
  */
 export function holdInvokeFailure(
   functionError: string | undefined,
@@ -92,6 +93,40 @@ export function holdInvokeAlert(payload: Uint8Array | undefined): string | undef
     return body.alert;
   }
   return undefined;
+}
+
+function incompleteHold(
+  functionError: string | undefined,
+  payload: Uint8Array | undefined,
+): boolean {
+  if (functionError) return false;
+  if (!payload || payload.length === 0) return true;
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return true;
+  }
+  if (typeof body === 'object' && body !== null && 'ok' in body && body.ok === false) return false;
+  return !completeHold(payload);
+}
+
+function completeHold(payload: Uint8Array | undefined): boolean {
+  if (!payload || payload.length === 0) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return false;
+  }
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    'ok' in body &&
+    body.ok === true &&
+    'held' in body &&
+    typeof body.held === 'boolean'
+  );
 }
 
 function idOf(value: unknown): string | undefined {
@@ -143,9 +178,14 @@ export function conversionHoldInvoker(functionName: string | undefined): {
         }),
       );
       const failure = holdInvokeFailure(response.FunctionError, response.Payload);
-      if (failure) throw new Error(`hold_invoice failed: ${failure}`);
+      if (failure && !incompleteHold(response.FunctionError, response.Payload)) {
+        throw new Error(`hold_invoice failed: ${failure}`);
+      }
+      if (failure) return { alert: 'hold_incomplete' };
       const alert = holdInvokeAlert(response.Payload);
-      return alert ? { alert } : {};
+      if (alert) return { alert };
+      if (!completeHold(response.Payload)) return { alert: 'hold_incomplete' };
+      return {};
     },
   };
 }

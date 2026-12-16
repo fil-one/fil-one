@@ -103,6 +103,7 @@ export async function applyContractConversion(
     await ensureContractPrices(record, deps);
   }
   await assertUsableDefaultCard(record, deps);
+  const reclaimingExpired = sameAttemptExpired(record, input.attempt, deps.now);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claim({
     orgId: input.orgId,
     conversionId: input.backendConversionId,
@@ -111,6 +112,7 @@ export async function applyContractConversion(
     now: deps.now,
     version: record.version,
     previewHash: record.previewHash,
+    ...(reclaimingExpired ? { markUncertain: true } : {}),
   });
   if (!claimed)
     refuseConversion(
@@ -122,7 +124,20 @@ export async function applyContractConversion(
   record.approverId = input.approver.id;
   record.version += 1;
   record.applyExpiresAt = new Date(deps.now.getTime() + 2 * 60 * 1000).toISOString();
+  if (reclaimingExpired) {
+    record.outcomeUncertain = true;
+    record.safeToClose = false;
+  }
   return runSteps(record, deps);
+}
+
+function sameAttemptExpired(record: ConversionRecord, attempt: number, now: Date): boolean {
+  return (
+    record.state === 'applying' &&
+    attempt === record.attempt &&
+    record.applyExpiresAt !== undefined &&
+    record.applyExpiresAt < now.toISOString()
+  );
 }
 
 function assertApproval(
@@ -276,6 +291,7 @@ async function runSteps(
   }
   record.state = 'succeeded';
   record.safeToClose = false;
+  record.outcomeUncertain = false;
   delete record.lastFailedStep;
   delete record.lastErrorCode;
   delete record.lastErrorMessage;

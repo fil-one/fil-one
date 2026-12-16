@@ -78,12 +78,6 @@ describe('contract card setup', () => {
         return { id, type: 'card', customer: 'cus_any', card: { exp_month: 12, exp_year: 2030 } };
       },
     },
-    customers: {
-      update: async (id, params) => {
-        calls.push({ name: 'customers.update', args: [id, params] });
-        return {};
-      },
-    },
   };
 
   beforeEach(() => {
@@ -401,6 +395,14 @@ describe('contract card setup', () => {
     ).toBeNull();
   });
 
+  it('refuses to sign a token when the secret is blank or unset', () => {
+    expect(() => signCardSetupToken(tokenBody(), '')).toThrow('Card setup is not available.');
+    expect(() => signCardSetupToken(tokenBody(), 'unset')).toThrow('Card setup is not available.');
+    expect(() => signCardSetupToken(tokenBody(), '  unset  ')).toThrow(
+      'Card setup is not available.',
+    );
+  });
+
   it('refuses an expired or altered token before Stripe', async () => {
     const expired = signCardSetupToken(
       { ...tokenBody(), exp: Math.floor(NOW.getTime() / 1000) - 1 },
@@ -425,6 +427,22 @@ describe('contract card setup', () => {
       expect(calls).toStrictEqual([]);
     },
   );
+
+  it('refuses the card page when the conversion secret is unset', async () => {
+    const { Resource } = await import('sst');
+    const previous = Resource.ContractConversionStripeKey.value;
+    Resource.ContractConversionStripeKey.value = 'unset';
+    process.env.CONTRACT_CARD_CONVERSION_ENABLED = 'true';
+    try {
+      const result = (await handler(
+        event({ token: 'any-token' }),
+      )) as APIGatewayProxyStructuredResultV2;
+      expect(result).toMatchObject({ statusCode: 400 });
+      expect(String(result.body)).toContain('Card setup is not available.');
+    } finally {
+      Resource.ContractConversionStripeKey.value = previous;
+    }
+  });
 
   it('answers the return page without saving a card', async () => {
     // The handler returns the structured result. The type also allows a raw string.

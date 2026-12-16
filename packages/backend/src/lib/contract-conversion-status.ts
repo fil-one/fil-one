@@ -26,6 +26,11 @@ export interface StatusSuccess {
   cardSetupUrl: string | null;
   firstInvoice: StoredInvoice | null;
   invoiceMismatch: ConversionRecord['invoiceMismatch'] | null;
+  firstPeriod: 'stub' | 'comp';
+  firstInvoiceKind: 'stub' | 'full_period';
+  termYears: 1 | 2 | 3;
+  termEndAt: string;
+  renewalNoticeAt: string;
 }
 
 export async function statusContractConversion(
@@ -55,12 +60,18 @@ export async function statusContractConversion(
     }),
     firstInvoice: record.firstInvoice ?? null,
     invoiceMismatch: record.invoiceMismatch ?? null,
+    firstPeriod: record.material.extras.firstPeriod,
+    firstInvoiceKind: record.material.charges.firstInvoiceKind,
+    termYears: record.material.charges.termYears,
+    termEndAt: record.material.charges.termEndAt,
+    renewalNoticeAt: record.material.charges.renewalNoticeAt,
   };
 }
 
 function usableSecret(secret: string | undefined): string | undefined {
-  if (!secret || secret === 'unset') return undefined;
-  return secret;
+  const trimmed = secret?.trim();
+  if (!trimmed || trimmed === 'unset') return undefined;
+  return trimmed;
 }
 
 async function requireRecord(

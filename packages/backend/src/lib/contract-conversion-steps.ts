@@ -140,6 +140,8 @@ async function writeAuditIntent(
     approverId,
     attempt: record.attempt,
     outcome: record.material.extras.firstPeriod === 'comp' ? 'approved_comp' : 'approved',
+    termYears: record.material.charges.termYears,
+    termEndAt: record.material.charges.termEndAt,
   });
 }
 
@@ -233,6 +235,9 @@ async function verifyAdoption(
   const licensed = items.find((item) => item.price?.recurring?.usage_type === 'licensed');
   if (licensed?.price?.id) record.feePriceId = licensed.price.id;
   if (licensed?.id) record.feeSubscriptionItemId = licensed.id;
+  const metered = items.find((item) => item.price?.recurring?.usage_type === 'metered');
+  if (metered?.price?.id) record.meteredPriceId = metered.price.id;
+  if (metered?.id) record.meteredSubscriptionItemId = metered.id;
   record.stripeSubscriptionId = subscriptionId;
   record.targetStripeStatus = subscription.status;
 }

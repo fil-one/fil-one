@@ -39,6 +39,7 @@ const extras = {
   feeKind: 'flat' as const,
   feeTiming: 'advance' as const,
   firstPeriod: 'stub' as const,
+  termYears: 1 as const,
 };
 
 describe('contract anchor', () => {
@@ -177,11 +178,27 @@ describe('parseConversionRequest', () => {
     ).toThrow(expect.objectContaining({ code: 'future_service_start' }));
   });
 
-  it('allows an adopted future start when proration is explicitly none', () => {
+  it('allows a future start only for the approved comp', () => {
+    expect(() =>
+      parseConversionRequest(
+        {
+          ...request,
+          mode: 'adopt',
+          terms: terms({
+            stripeSubscriptionId: 'sub_handbuilt',
+            proration: 'none',
+            contractStartDate: '2027-01-01',
+            contractEndDate: '2028-01-01',
+          }),
+        },
+        NOW,
+      ),
+    ).toThrow(expect.objectContaining({ code: 'future_service_start' }));
     const parsed = parseConversionRequest(
       {
         ...request,
         mode: 'adopt',
+        firstPeriod: 'comp',
         terms: terms({
           stripeSubscriptionId: 'sub_handbuilt',
           proration: 'none',
@@ -191,7 +208,7 @@ describe('parseConversionRequest', () => {
       },
       NOW,
     );
-    expect(parsed.mode).toBe('adopt');
+    expect(parsed.extras.firstPeriod).toBe('comp');
   });
 
   it('refuses an emailed invoice with no billing email and accepts a card without one', () => {
@@ -216,6 +233,54 @@ describe('parseConversionRequest', () => {
     expect(() => parseConversionRequest({ ...request, terms: without }, NOW)).toThrow(
       expect.objectContaining({ code: 'collection_method_required' }),
     );
+  });
+
+  it('refuses a term that is not one, two, or three years', () => {
+    expect(() => parseConversionRequest({ ...request, termYears: 0 }, NOW)).toThrow(
+      expect.objectContaining({
+        code: 'invalid_input',
+        message: 'termYears must be 1, 2, or 3.',
+      }),
+    );
+    expect(() => parseConversionRequest({ ...request, termYears: 4 }, NOW)).toThrow(
+      expect.objectContaining({ code: 'invalid_input' }),
+    );
+  });
+
+  it('bills one period at a time across the term and stops a non-renewing contract at the term end', () => {
+    const anchor = contractAnchor(NOW);
+    const yearly = contractCharges(
+      terms({ billingCadence: 'annual', autoRenew: false, stopDate: null }),
+      { ...extras, termYears: 3 },
+      anchor,
+      NOW,
+    );
+    expect(yearly.termEndAt).toBe('2030-01-01T15:00:00.000Z');
+    expect(yearly.cancelAt).toBe('2030-01-01T15:00:00.000Z');
+    expect(yearly.renewalNoticeAt).toBe('2029-10-03T15:00:00.000Z');
+    expect(yearly.termInvoices).toStrictEqual([
+      { at: '2027-01-01T15:00:00.000Z', amountCents: '120000' },
+      { at: '2028-01-01T15:00:00.000Z', amountCents: '120000' },
+      { at: '2029-01-01T15:00:00.000Z', amountCents: '120000' },
+    ]);
+    expect(yearly.periodFeeCents).toBe('120000');
+    const monthly = contractCharges(terms(), { ...extras, termYears: 2 }, anchor, NOW);
+    expect(monthly.termEndAt).toBe('2029-01-01T15:00:00.000Z');
+    expect(monthly.cancelAt).toBeNull();
+    expect(monthly.termInvoices).toHaveLength(24);
+    expect(monthly.termInvoices[0]).toStrictEqual({
+      at: '2027-01-01T15:00:00.000Z',
+      amountCents: '120000',
+    });
+    expect(monthly.termInvoices[23]).toStrictEqual({
+      at: '2028-12-01T15:00:00.000Z',
+      amountCents: '120000',
+    });
+    const one = hashContractPreview(contractCharges(terms(), extras, anchor, NOW));
+    const two = hashContractPreview(
+      contractCharges(terms(), { ...extras, termYears: 2 }, anchor, NOW),
+    );
+    expect(one).not.toBe(two);
   });
 
   it('refuses quarterly and one-time cadences', () => {

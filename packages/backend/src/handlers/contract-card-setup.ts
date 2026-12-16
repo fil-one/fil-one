@@ -26,7 +26,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   const token = tokenFrom(event);
   if (!token) return json(400, 'This link cannot save a card.');
   const secret = cardSetupSecret();
-  if (!cardSetupEnabled() || !secret) {
+  if (!secret || !cardSetupReady(secret)) {
     return json(400, 'Card setup is not available.');
   }
 
@@ -53,6 +53,16 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
 function cardSetupEnabled(): boolean {
   return process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true';
+}
+
+function cardSetupReady(secret: string | undefined): boolean {
+  return cardSetupEnabled() && Boolean(secret) && Boolean(conversionSecret());
+}
+
+function conversionSecret(): string | undefined {
+  const value = Resource.ContractConversionStripeKey.value?.trim();
+  if (!value || value === 'unset') return undefined;
+  return value;
 }
 
 function cardSetupSecret(): string | undefined {

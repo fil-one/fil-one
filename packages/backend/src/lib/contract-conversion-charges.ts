@@ -3,7 +3,8 @@
 // The anchor is the 1st at 08:00 America/Phoenix (15:00 UTC). A signup on
 // that morning, at or before 08:00, has no stub. Any later signup pays a
 // day-prorated fee for the rest of that month, and a yearly contract's full
-// year is the next automatic invoice on the 1st.
+// year is the next automatic invoice on the 1st. A term of two or three years
+// still invoices one year at each anniversary. It does not bill the term up front.
 
 import { createHash } from 'node:crypto';
 
@@ -30,6 +31,17 @@ export interface ContractCharges {
   periodFeeCents: string;
   overageCentsPerTbMonth: string;
   cancelAt: string | null;
+  /** Decision 39. The term is this many whole years from the anchor. */
+  termYears: 1 | 2 | 3;
+  /** Anchor plus the term. A non-renewing contract cancels here unless it stops sooner. */
+  termEndAt: string;
+  /** Ninety days before the term end. Renewal is the term end itself. */
+  renewalNoticeAt: string;
+  /**
+   * One period at a time from the anchor until the term end. A yearly price
+   * bills one year on each anniversary, never the whole term up front.
+   */
+  termInvoices: { at: string; amountCents: string }[];
   /** Stub when the signing month is prorated. Full period when the fee is not. */
   firstInvoiceKind: 'stub' | 'full_period';
   firstInvoice: {
@@ -37,6 +49,9 @@ export interface ContractCharges {
     lines: { kind: string; description: string; amountCents: string }[];
     heldAsDraft: true;
     dueDate: string | null;
+    /** Service period the fee line has to cover, as ISO instants. */
+    periodStart: string;
+    periodEnd: string;
   };
   /** The next automatic invoice, when the first one is only the stub. */
   nextAutomatic: { at: string; amountCents: string; description: string } | null;
@@ -81,19 +96,28 @@ export function contractCharges(
       derivedOverageCents(periodFeeCents, terms.billingCadence, extras.capTb))
     : '0';
   const stubIncludedTb = includedAllowance(terms, extras, anchor);
-  const cancelAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
-  if (cancelAt !== null && cancelAt <= now.toISOString()) {
-    refuseConversion('invalid_input', 'stopDate is already past.');
-  }
+  const term = termPlan(terms, extras.termYears, anchor, now);
   return {
     billingMode: billingModeOf(terms),
     stubFeeCents,
     stubIncludedTb,
     periodFeeCents,
     overageCentsPerTbMonth,
-    cancelAt,
+    cancelAt: term.cancelAt,
+    termYears: term.termYears,
+    termEndAt: term.termEndAt,
+    renewalNoticeAt: term.renewalNoticeAt,
+    termInvoices: term.termInvoices,
     firstInvoiceKind: stubFeeCents === '0' ? 'full_period' : 'stub',
-    ...invoicePlan({ terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now }),
+    ...invoicePlan({
+      terms,
+      anchor,
+      stubFeeCents,
+      periodFeeCents,
+      stubIncludedTb,
+      now,
+      firstPeriod: extras.firstPeriod,
+    }),
   };
 }
 
@@ -104,15 +128,19 @@ function invoicePlan(input: {
   periodFeeCents: string;
   stubIncludedTb: string;
   now: Date;
+  firstPeriod: ContractConversionExtras['firstPeriod'];
 }): Pick<ContractCharges, 'firstInvoice' | 'nextAutomatic'> {
-  const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now } = input;
-  const dueDate = dueDateFor(terms, now);
+  const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now, firstPeriod } = input;
+  const dueDate = dueDateFor(terms, anchor, now, firstPeriod);
+  const period = servicePeriod(terms, anchor, stubFeeCents === '0' ? 'full_period' : 'stub');
   if (stubFeeCents === '0') {
     return {
       firstInvoice: {
         amountCents: periodFeeCents,
         heldAsDraft: true,
         dueDate,
+        periodStart: period.start,
+        periodEnd: period.end,
         lines: [
           {
             kind: 'period_fee',
@@ -129,6 +157,8 @@ function invoicePlan(input: {
       amountCents: stubFeeCents,
       heldAsDraft: true,
       dueDate,
+      periodStart: period.start,
+      periodEnd: period.end,
       lines: [
         {
           kind: 'stub',
@@ -161,9 +191,75 @@ function periodDescription(terms: CanonicalContractTerms): string {
     : 'Contract fee for the month';
 }
 
-function dueDateFor(terms: CanonicalContractTerms, now: Date): string | null {
+function termPlan(
+  terms: CanonicalContractTerms,
+  termYears: 1 | 2 | 3,
+  anchor: ContractAnchor,
+  now: Date,
+): {
+  cancelAt: string | null;
+  termYears: 1 | 2 | 3;
+  termEndAt: string;
+  renewalNoticeAt: string;
+  termInvoices: { at: string; amountCents: string }[];
+} {
+  const termEndAt = addUtcMonths(anchor.anchorAt, termYears * 12);
+  const stopAt = terms.stopDate === null ? null : phoenixInstantFromDay(terms.stopDate);
+  if (stopAt !== null && stopAt > termEndAt) {
+    refuseConversion('invalid_input', 'stopDate must fall on or before the term end.');
+  }
+  const cancelAt = terms.autoRenew ? null : (stopAt ?? termEndAt);
+  if (cancelAt !== null && cancelAt <= now.toISOString()) {
+    refuseConversion('invalid_input', 'stopDate is already past.');
+  }
+  const months = terms.billingCadence === 'annual' ? 12 : 1;
+  const count = terms.billingCadence === 'annual' ? termYears : termYears * 12;
+  return {
+    cancelAt,
+    termYears,
+    termEndAt,
+    renewalNoticeAt: new Date(Date.parse(termEndAt) - 90 * 24 * 60 * 60 * 1000).toISOString(),
+    termInvoices: Array.from({ length: count }, (_, index) => ({
+      at: addUtcMonths(anchor.anchorAt, index * months),
+      amountCents: terms.amountCents,
+    })),
+  };
+}
+
+function addUtcMonths(iso: string, months: number): string {
+  const date = new Date(iso);
+  date.setUTCMonth(date.getUTCMonth() + months);
+  return date.toISOString();
+}
+
+function dueDateFor(
+  terms: CanonicalContractTerms,
+  anchor: ContractAnchor,
+  now: Date,
+  firstPeriod: ContractConversionExtras['firstPeriod'],
+): string | null {
   if (terms.daysUntilDue === null) return null;
-  return new Date(now.getTime() + terms.daysUntilDue * 24 * 60 * 60 * 1000).toISOString();
+  // A comp is waived up to the anchor, so the due date counts from that morning.
+  const base = firstPeriod === 'comp' ? Date.parse(anchor.anchorAt) : now.getTime();
+  return new Date(base + terms.daysUntilDue * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function servicePeriod(
+  terms: CanonicalContractTerms,
+  anchor: ContractAnchor,
+  kind: 'stub' | 'full_period',
+): { start: string; end: string } {
+  if (kind === 'full_period') {
+    return {
+      start: anchor.anchorAt,
+      end: subscriptionBillingAnchor(anchor.anchorAt, terms.billingCadence, null),
+    };
+  }
+  const [year, month, day] = anchor.signingDate.split('-').map(Number);
+  return {
+    start: phoenixInstant(year ?? 0, month ?? 1, day ?? 1, 0),
+    end: anchor.anchorAt,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

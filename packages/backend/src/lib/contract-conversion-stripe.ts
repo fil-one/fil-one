@@ -33,7 +33,8 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
     subscriptionItems: { list: (params) => stripe.subscriptionItems.list(params) },
     invoices: {
       list: (params) => stripe.invoices.list(params),
-      retrieve: (id) => stripe.invoices.retrieve(id),
+      retrieve: (id, params) => stripe.invoices.retrieve(id, params),
+      listLineItems: (id, params) => stripe.invoices.listLineItems(id, params),
       create: (params, options) =>
         stripe.invoices.create(
           params as Stripe.InvoiceCreateParams,
@@ -58,6 +59,9 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
         const page = await stripe.prices.list(params);
         return { data: page.data.map(reusablePrice), has_more: page.has_more };
       },
+    },
+    paymentIntents: {
+      retrieve: (id) => stripe.paymentIntents.retrieve(id),
     },
     paymentMethods: {
       retrieve: (id) => stripe.paymentMethods.retrieve(id),

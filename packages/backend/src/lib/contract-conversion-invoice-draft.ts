@@ -8,11 +8,12 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
 import {
-  assertApprovedInvoice,
   invoiceMatchesApproved,
   invoiceMismatch,
   liveInvoiceLines,
+  loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
 import {
@@ -63,7 +64,6 @@ async function holdAdoptedDraft(
   }
   const draft = unmarked[0];
   if (!draft) {
-    if (record.material.extras.firstPeriod === 'comp') return;
     await createHeldInvoice(record, subscriptionId, deps);
     return;
   }
@@ -111,9 +111,12 @@ async function finishStoredDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<StoredInvoice> {
-  const invoice = await deps.stripe.invoices.retrieve(invoiceId);
-  if (invoice.status !== 'draft' || invoice.auto_advance !== false) {
+  let invoice = await deps.stripe.invoices.retrieve(invoiceId);
+  if (invoice.status !== 'draft') {
     refuseConversion('invoice_not_held', 'The stored first invoice is no longer a held draft.');
+  }
+  if (invoice.auto_advance !== false || !belongsToConversion(invoice, record)) {
+    invoice = await holdDraftInvoice(invoice, record, deps);
   }
   record.draftInvoiceId = invoiceId;
   return finishDraft(invoice, record, deps);
@@ -124,24 +127,35 @@ async function finishDraft(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<StoredInvoice> {
-  if (liveInvoiceLines(invoice).length === 0) {
+  const lines = await loadInvoiceLines(invoice, deps);
+  if (lines.length === 0) {
     if (invoice.auto_advance !== false) {
       refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
     }
     await checkpointDraft(record, invoice.id, deps);
     const withLine = await addFeeLine(invoice.id, record, deps);
-    assertApprovedInvoice(withLine, record);
-    return storedInvoice(withLine, record);
+    const added = await loadInvoiceLines(withLine, deps);
+    rememberMismatch(withLine, record, added);
+    return storedInvoice(withLine, record, added);
   }
-  if (!invoiceMatchesApproved(invoice, record)) {
-    const reason = invoiceMismatch(invoice, record);
-    if (reason) record.invoiceMismatch = mismatchState(invoice, record, reason);
-    assertApprovedInvoice(invoice, record);
-  }
+  rememberMismatch(invoice, record, lines);
   if (invoice.auto_advance !== false) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
-  return storedInvoice(invoice, record);
+  return storedInvoice(invoice, record, lines);
+}
+
+function rememberMismatch(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[],
+): void {
+  if (invoiceMatchesApproved(invoice, record, lines)) {
+    if (record.invoiceMismatch?.review === 'pending') delete record.invoiceMismatch;
+    return;
+  }
+  const reason = invoiceMismatch(invoice, record, lines) ?? 'fee';
+  record.invoiceMismatch = mismatchState(invoice, record, reason);
 }
 
 async function createHeldInvoice(
@@ -149,6 +163,8 @@ async function createHeldInvoice(
   subscriptionId: string,
   deps: ContractConversionDeps,
 ): Promise<void> {
+  if (record.material.charges.firstInvoiceKind === 'full_period') return;
+  await assertPeriodNotInvoiced(record, subscriptionId, deps);
   const terms = record.material.terms;
   const created = await deps.stripe.invoices.create(
     {
@@ -225,7 +241,8 @@ async function addFeeLine(
   record: ConversionRecord,
   deps: ContractConversionDeps,
 ): Promise<Stripe.Invoice> {
-  const line = record.material.charges.firstInvoice.lines[0];
+  const approved = record.material.charges.firstInvoice;
+  const line = approved.lines[0];
   if (!line) {
     refuseConversion('invoice_mismatch', 'The approved first invoice has no fee line.');
   }
@@ -236,6 +253,8 @@ async function addFeeLine(
       amount: Number(line.amountCents),
       currency: record.material.terms.currency,
       description: line.description,
+      period: { start: unix(approved.periodStart), end: unix(approved.periodEnd) },
+      ...(record.feePriceId ? { pricing: { price: record.feePriceId } } : {}),
       metadata: { filone_conversion_id: record.conversionId },
     },
     { idempotencyKey: `contract-invoice-item-${record.conversionId}` },
@@ -286,15 +305,66 @@ function mismatchState(invoice: Stripe.Invoice, record: ConversionRecord, reason
   };
 }
 
-function storedInvoice(invoice: Stripe.Invoice, record: ConversionRecord): StoredInvoice {
+function storedInvoice(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines?: Stripe.InvoiceLineItem[],
+): StoredInvoice {
   return {
     id: invoice.id,
     amountCents: String(invoice.amount_due ?? 0),
     currency: invoice.currency ?? record.material.terms.currency,
     dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
-    lines: liveInvoiceLines(invoice),
+    lines: liveInvoiceLines(invoice, lines),
     waitingForRelease: true,
   };
+}
+
+/** The draft this conversion already checkpointed, if it has one. */
+export function storedInvoiceId(record: ConversionRecord): string | undefined {
+  return record.draftInvoiceId ?? record.firstInvoice?.id;
+}
+
+async function assertPeriodNotInvoiced(
+  record: ConversionRecord,
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<void> {
+  const start = unix(record.material.charges.firstInvoice.periodStart);
+  const end = unix(record.material.charges.firstInvoice.periodEnd);
+  for (const status of ['open', 'paid'] as const) {
+    const listed = await collectStripePages((startingAfter) =>
+      deps.stripe.invoices.list({
+        subscription: subscriptionId,
+        status,
+        limit: 100,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    );
+    for (const invoice of listed) {
+      const full = await deps.stripe.invoices.retrieve(invoice.id);
+      if (invoiceSubscriptionId(full) !== subscriptionId) continue;
+      if (coversPeriod(full, start, end)) {
+        refuseConversion(
+          'stripe_already_invoiced',
+          'Stripe already has an open or paid invoice for this period.',
+        );
+      }
+    }
+  }
+}
+
+function coversPeriod(invoice: Stripe.Invoice, start: number, end: number): boolean {
+  const lines = invoice.lines?.data ?? [];
+  if (lines.length === 0) return true;
+  return lines.some((line) => {
+    if (!line.period) return true;
+    return line.period.start < end && line.period.end > start;
+  });
+}
+
+function unix(iso: string): number {
+  return Math.floor(Date.parse(iso) / 1000);
 }
 
 function requiredSubscription(record: ConversionRecord): string {

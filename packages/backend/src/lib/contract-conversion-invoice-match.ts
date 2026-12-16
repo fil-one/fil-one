@@ -1,21 +1,31 @@
 // The live invoice has to be the approved first invoice.
 //
-// The fee line is the one whose price or subscription item is the approved
-// fee, at the approved amount. A zero-amount metered line is the usage item
-// and is allowed. Currency and the total still have to match. Any other
-// charge or credit is refused. Stripe's own wording is not compared.
+// A fee line is identified by the stored price or subscription item, read from
+// pricing.price_details or the parent subscription item. A zero line is the
+// metered item only when it carries that price or item. Currency, amount_due,
+// total, and the fee line's service period still have to match. An unidentified
+// fee line is refused. Stripe's own wording is not compared.
 
 import type Stripe from 'stripe';
 
+import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
-export function invoiceMatchesApproved(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
-  return invoiceMismatch(invoice, record) === undefined;
+export function invoiceMatchesApproved(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[] = invoice.lines?.data ?? [],
+): boolean {
+  return invoiceMismatch(invoice, record, lines) === undefined;
 }
 
-export function assertApprovedInvoice(invoice: Stripe.Invoice, record: ConversionRecord): void {
-  const mismatch = invoiceMismatch(invoice, record);
+export function assertApprovedInvoice(
+  invoice: Stripe.Invoice,
+  record: ConversionRecord,
+  lines?: Stripe.InvoiceLineItem[],
+): void {
+  const mismatch = invoiceMismatch(invoice, record, lines);
   if (!mismatch) return;
   refuseConversion(
     'invoice_mismatch',
@@ -23,10 +33,33 @@ export function assertApprovedInvoice(invoice: Stripe.Invoice, record: Conversio
   );
 }
 
+export async function loadInvoiceLines(
+  invoice: Stripe.Invoice,
+  deps: ContractConversionDeps,
+): Promise<Stripe.InvoiceLineItem[]> {
+  const lines = [...(invoice.lines?.data ?? [])];
+  if (!invoice.lines?.has_more) return lines;
+  let startingAfter = lineId(lines.at(-1));
+  let more = true;
+  while (more) {
+    const page = await deps.stripe.invoices.listLineItems(invoice.id, {
+      limit: 100,
+      ...(startingAfter ? { starting_after: startingAfter } : {}),
+    });
+    lines.push(...page.data);
+    more = page.has_more;
+    const next = lineId(page.data.at(-1));
+    if (!next || next === startingAfter) break;
+    startingAfter = next;
+  }
+  return lines;
+}
+
 export function liveInvoiceLines(
   invoice: Stripe.Invoice,
+  lines: Stripe.InvoiceLineItem[] = invoice.lines?.data ?? [],
 ): { description: string; amountCents: string }[] {
-  return (invoice.lines?.data ?? []).map((line) => ({
+  return lines.map((line) => ({
     description: line.description ?? '',
     amountCents: String(line.amount ?? 0),
   }));
@@ -35,77 +68,94 @@ export function liveInvoiceLines(
 export function invoiceMismatch(
   invoice: Stripe.Invoice,
   record: ConversionRecord,
+  lines: Stripe.InvoiceLineItem[] = invoice.lines?.data ?? [],
 ): string | undefined {
   const approved = record.material.charges.firstInvoice;
-  if ((invoice.currency ?? '') !== 'usd' || invoice.currency !== record.material.terms.currency) {
-    return 'currency';
-  }
-  if (String(invoice.amount_due ?? '') !== approved.amountCents) return 'amount';
-  const lines = invoice.lines?.data ?? [];
+  const header = headerMismatch(invoice, approved.amountCents, record.material.terms.currency);
+  if (header) return header;
   const fee = lines.find((line) => isFeeLine(line, record));
   if (!fee) return 'fee';
+  const feeProblem = feeMismatch(fee, approved);
+  if (feeProblem) return feeProblem;
+  return extraLineMismatch(lines, fee, record);
+}
+
+function headerMismatch(
+  invoice: Stripe.Invoice,
+  amountCents: string,
+  currency: string,
+): string | undefined {
+  if ((invoice.currency ?? '') !== 'usd' || invoice.currency !== currency) return 'currency';
+  if (String(invoice.amount_due ?? '') !== amountCents) return 'amount';
+  if (totalDiffers(invoice.total, amountCents)) return 'total';
+  return undefined;
+}
+
+function totalDiffers(total: number | null | undefined, amountCents: string): boolean {
+  return typeof total === 'number' && String(total) !== amountCents;
+}
+
+function feeMismatch(
+  fee: Stripe.InvoiceLineItem,
+  approved: ConversionRecord['material']['charges']['firstInvoice'],
+): string | undefined {
   const approvedFee = approved.lines[0];
   if (!approvedFee || String(fee.amount ?? 0) !== approvedFee.amountCents) return 'fee_amount';
+  if (!periodMatches(fee, approved.periodStart, approved.periodEnd)) return 'period';
+  return undefined;
+}
+
+function extraLineMismatch(
+  lines: Stripe.InvoiceLineItem[],
+  fee: Stripe.InvoiceLineItem,
+  record: ConversionRecord,
+): string | undefined {
   for (const line of lines) {
     if (line === fee) continue;
     if ((line.amount ?? 0) < 0) return 'credit';
-    if (isZeroMetered(line)) continue;
+    if (isZeroMetered(line, record)) continue;
     return 'unexplained';
   }
   return undefined;
 }
 
 function isFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
-  const approvedFee = record.material.charges.firstInvoice.lines[0];
-  if (!approvedFee || String(line.amount ?? 0) !== approvedFee.amountCents) return false;
   const priceId = linePriceId(line);
   const itemId = lineItemId(line);
   if (record.feePriceId && priceId === record.feePriceId) return true;
   if (record.feeSubscriptionItemId && itemId === record.feeSubscriptionItemId) return true;
-  if (!priceId && !itemId && !isMetered(line)) return true;
-  if (!record.feePriceId && !record.feeSubscriptionItemId && !isMetered(line)) return true;
   return false;
 }
 
-function isZeroMetered(line: Stripe.InvoiceLineItem): boolean {
-  return isMetered(line) && (line.amount ?? 0) === 0;
+function isZeroMetered(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
+  if ((line.amount ?? 0) !== 0) return false;
+  const priceId = linePriceId(line);
+  const itemId = lineItemId(line);
+  if (record.meteredPriceId && priceId === record.meteredPriceId) return true;
+  if (record.meteredSubscriptionItemId && itemId === record.meteredSubscriptionItemId) return true;
+  return false;
 }
 
-function isMetered(line: Stripe.InvoiceLineItem): boolean {
-  return lineUsage(line) === 'metered';
+function periodMatches(line: Stripe.InvoiceLineItem, start: string, end: string): boolean {
+  const period = line.period;
+  if (!period) return false;
+  return period.start === unix(start) && period.end === unix(end);
 }
-
-type LineShape = Stripe.InvoiceLineItem & {
-  price?: string | { id?: string; recurring?: { usage_type?: string | null } | null } | null;
-  subscription_item?: string | { id?: string } | null;
-  pricing?: { price_details?: { price?: string } | null } | null;
-};
 
 function linePriceId(line: Stripe.InvoiceLineItem): string | undefined {
-  const shaped = line as LineShape;
-  if (typeof shaped.price === 'string' && shaped.price) return shaped.price;
-  if (shaped.price && typeof shaped.price === 'object' && shaped.price.id) return shaped.price.id;
-  const priced = shaped.pricing?.price_details?.price;
-  return priced || undefined;
+  const price = line.pricing?.price_details?.price;
+  return typeof price === 'string' && price ? price : undefined;
 }
 
 function lineItemId(line: Stripe.InvoiceLineItem): string | undefined {
-  const shaped = line as LineShape;
-  if (typeof shaped.subscription_item === 'string' && shaped.subscription_item) {
-    return shaped.subscription_item;
-  }
-  if (shaped.subscription_item && typeof shaped.subscription_item === 'object') {
-    return shaped.subscription_item.id;
-  }
-  const parent = line.parent?.subscription_item_details?.subscription_item;
-  if (typeof parent === 'string' && parent) return parent;
-  return undefined;
+  const item = line.parent?.subscription_item_details?.subscription_item;
+  return typeof item === 'string' && item ? item : undefined;
 }
 
-function lineUsage(line: Stripe.InvoiceLineItem): string | undefined {
-  const shaped = line as LineShape;
-  if (shaped.price && typeof shaped.price === 'object') {
-    return shaped.price.recurring?.usage_type ?? undefined;
-  }
-  return undefined;
+function lineId(line: Stripe.InvoiceLineItem | undefined): string | undefined {
+  return line?.id || undefined;
+}
+
+function unix(iso: string): number {
+  return Math.floor(Date.parse(iso) / 1000);
 }

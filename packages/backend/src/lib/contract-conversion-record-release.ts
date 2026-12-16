@@ -72,8 +72,51 @@ export async function noteStoredInvoiceMismatch(
   } catch (error) {
     if (!isConditional(error)) throw error;
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
-    return current?.invoiceMismatch?.invoiceId === input.mismatch.invoiceId;
+    return sameMismatch(current?.invoiceMismatch, input.mismatch);
   }
+}
+
+export async function clearStoredInvoiceMismatch(
+  client: DynamoDBClient,
+  tableName: string,
+  input: { orgId: string; conversionId: string; version: number },
+): Promise<boolean> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression: '#version = :seen AND invoiceMismatch.#review = :pending',
+        UpdateExpression: 'SET #version = :next REMOVE invoiceMismatch',
+        ExpressionAttributeNames: { '#version': 'version', '#review': 'review' },
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':pending': 'pending',
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    return current?.invoiceMismatch === undefined;
+  }
+}
+
+function sameMismatch(
+  stored: InvoiceMismatchState | undefined,
+  requested: InvoiceMismatchState,
+): boolean {
+  if (!stored) return false;
+  return (
+    stored.invoiceId === requested.invoiceId &&
+    stored.amountCents === requested.amountCents &&
+    stored.approvedAmountCents === requested.approvedAmountCents &&
+    stored.currency === requested.currency &&
+    stored.reason === requested.reason &&
+    stored.review === requested.review
+  );
 }
 
 export async function claimStoredFirstInvoice(
@@ -208,11 +251,14 @@ export async function markStoredReleasePayment(
     invoice: StoredInvoice;
     version: number;
     keepOperation: boolean;
+    keepClaim?: boolean;
   },
 ): Promise<void> {
-  const remove = input.keepOperation
-    ? 'REMOVE releasingBy, releasingUntil'
-    : 'REMOVE releasingBy, releasingUntil, releaseOperationId';
+  const fields = [
+    ...(input.keepClaim ? [] : ['releasingBy', 'releasingUntil']),
+    ...(input.keepOperation ? [] : ['releaseOperationId']),
+  ];
+  const remove = fields.length > 0 ? `REMOVE ${fields.join(', ')}` : '';
   await client.send(
     new UpdateItemCommand({
       TableName: tableName,
@@ -255,9 +301,11 @@ export async function clearStoredReleaseClaim(
 }
 
 function releaseOperation(record: ConversionRecord): string {
-  // A recorded decline starts a new pay. Anything not yet reconciled keeps this id.
-  if (record.releaseOperationId && record.firstInvoice?.paymentStatus !== 'unpaid') {
-    return record.releaseOperationId;
+  // A finished decline, with the claim already cleared, starts a new pay.
+  // A decline that crashed while the claim was still open keeps this id.
+  if (record.releaseOperationId) {
+    const declined = record.firstInvoice?.paymentStatus === 'unpaid';
+    if (!declined || record.releasingBy) return record.releaseOperationId;
   }
   return `rel_${record.conversionId}_${record.version}`;
 }

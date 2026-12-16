@@ -17,6 +17,9 @@ export interface ConversionAudit {
   outcome: string;
   /** Separates repeated declines, handoffs, and resolves that share an attempt. */
   operationId?: string;
+  /** Decision 39. Present on the approval audit. */
+  termYears?: 1 | 2 | 3;
+  termEndAt?: string;
 }
 
 export function auditPut(tableName: string, item: ConversionAudit) {

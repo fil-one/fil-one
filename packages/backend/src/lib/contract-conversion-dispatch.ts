@@ -29,6 +29,7 @@ const PREVIEW_FIELDS = new Set([
   'feeKind',
   'feeTiming',
   'firstPeriod',
+  'termYears',
 ]);
 const APPLY_FIELDS = new Set([
   'action',
@@ -41,7 +42,15 @@ const APPLY_FIELDS = new Set([
 ]);
 const STATUS_FIELDS = new Set(['action', 'orgId', 'backendConversionId']);
 const ACTOR_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'actor']);
-const RELEASE_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'actor', 'review']);
+const RELEASE_FIELDS = new Set([
+  'action',
+  'orgId',
+  'backendConversionId',
+  'actor',
+  'review',
+  'invoiceId',
+  'reviewedAmountCents',
+]);
 const HOLD_FIELDS = new Set(['action', 'orgId', 'backendConversionId', 'invoiceId']);
 const RESOLVE_FIELDS = new Set([
   'action',
@@ -98,6 +107,7 @@ function previewInput(event: Record<string, unknown>) {
     feeKind: event.feeKind,
     feeTiming: event.feeTiming,
     ...(event.firstPeriod === undefined ? {} : { firstPeriod: event.firstPeriod }),
+    ...(event.termYears === undefined ? {} : { termYears: event.termYears }),
   };
 }
 
@@ -133,14 +143,30 @@ function releaseInput(event: Record<string, unknown>): {
   backendConversionId: string;
   actor: { id: string; email?: string };
   review?: 'release' | 'reject';
+  invoiceId?: string;
+  reviewedAmountCents?: string;
 } {
   rejectUnknown(event, RELEASE_FIELDS);
   const review = event.review === 'release' || event.review === 'reject' ? event.review : undefined;
   if (event.review !== undefined && !review) refuse('review must be release or reject.');
+  const invoiceId =
+    event.invoiceId === undefined ? undefined : requireString(event.invoiceId, 'invoiceId');
+  const reviewedAmountCents =
+    event.reviewedAmountCents === undefined
+      ? undefined
+      : requireString(event.reviewedAmountCents, 'reviewedAmountCents');
+  if (review === 'release' && (!invoiceId || !reviewedAmountCents)) {
+    refuse('review release needs the invoice id and the reviewed amount.');
+  }
+  if (reviewedAmountCents !== undefined && !/^(?:0|[1-9]\d*)$/.test(reviewedAmountCents)) {
+    refuse('reviewedAmountCents must be an integer string.');
+  }
   return {
     ...idInput(event, RELEASE_FIELDS),
     actor: requireActor(event.actor, 'actor'),
     ...(review ? { review } : {}),
+    ...(invoiceId ? { invoiceId } : {}),
+    ...(reviewedAmountCents ? { reviewedAmountCents } : {}),
   };
 }
 

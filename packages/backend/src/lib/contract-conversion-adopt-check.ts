@@ -128,6 +128,8 @@ export function adoptionMismatch(
     return 'days_until_due';
   }
   if (subscription.trial_end && subscription.trial_end * 1000 > now.getTime()) return 'trial';
+  if (subscription.pause_collection) return 'pause_collection';
+  if (hasDiscount(subscription)) return 'discounts';
   if (subscription.cancel_at_period_end) return 'cancel_at_period_end';
   const actual = subscription.cancel_at ?? null;
   const approved = cancelAt == null ? null : Math.floor(Date.parse(cancelAt) / 1000);
@@ -144,6 +146,11 @@ function approvedTargetMismatch(
   if ((subscription.automatic_tax?.enabled === true) !== target.automaticTaxEnabled) return 'tax';
   if (target.status !== null && subscription.status !== target.status) return 'status';
   return undefined;
+}
+
+function hasDiscount(subscription: Stripe.Subscription): boolean {
+  const discounts = subscription.discounts;
+  return Array.isArray(discounts) && discounts.length > 0;
 }
 
 function unix(iso: string): number {

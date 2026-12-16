@@ -56,6 +56,12 @@ export interface PreviewSuccess {
   periodFeeCents: string;
   overageCentsPerTbMonth: string;
   cancelAt: string | null;
+  termYears: 1 | 2 | 3;
+  termEndAt: string;
+  renewalNoticeAt: string;
+  termInvoices: { at: string; amountCents: string }[];
+  firstPeriod: 'stub' | 'comp';
+  firstInvoiceKind: 'stub' | 'full_period';
   firstInvoice: PreviewMaterial['charges']['firstInvoice'];
   nextAutomatic: PreviewMaterial['charges']['nextAutomatic'];
   prices: { feeLookupKey: string; overageLookupKey: string; action: 'reuse' };
@@ -71,6 +77,7 @@ export async function previewContractConversion(
   deps: ContractConversionDeps,
 ): Promise<PreviewSuccess> {
   const parsed = parseConversionRequest(input, deps.now);
+  assertApprovedComp(parsed, contractAnchor(deps.now), deps);
   const loaded = await loadOrg(parsed.orgId, deps);
   assertConvertible(parsed, loaded);
   const adopted = await assertAdoptShape(parsed, deps);
@@ -112,17 +119,30 @@ async function assertAdoptShape(
   return subscription;
 }
 
-function assertOverageProration(parsed: ParsedConversionRequest, stubDays: number): void {
+function assertApprovedComp(
+  parsed: ParsedConversionRequest,
+  anchor: { anchorAt: string },
+  deps: ContractConversionDeps,
+): void {
+  if (parsed.extras.firstPeriod !== 'comp') return;
+  if (!deps.compAllowlist.includes(parsed.requester.id)) {
+    refuseConversion('comp_not_allowed', 'The requester is not on the comp allowlist.');
+  }
+  const anchorDay = anchor.anchorAt.slice(0, 10);
+  if (parsed.terms.contractStartDate !== anchorDay) {
+    refuseConversion(
+      'comp_not_allowed',
+      'A comp starts on the billing anchor day. Only the days before that day are comped.',
+    );
+  }
+}
+
+function assertOverageProration(parsed: ParsedConversionRequest): void {
   if (parsed.extras.firstPeriod === 'comp') return;
-  if (
-    parsed.mode === 'adopt' &&
-    parsed.terms.overageEnabled &&
-    parsed.terms.proration === 'none' &&
-    stubDays > 0
-  ) {
+  if (parsed.mode === 'adopt' && parsed.terms.proration === 'none') {
     refuseConversion(
       'proration_none_unsupported',
-      'An overage contract in the middle of the month keeps the full allowance and a prorated fee. proration none is only the explicit comp first period.',
+      'An adopted subscription prorates the first invoice. proration none is only the approved comp.',
     );
   }
 }
@@ -176,7 +196,7 @@ function buildMaterial(input: {
 }): PreviewMaterial {
   const { parsed, loaded, now, meterId, adopted } = input;
   const anchor = contractAnchor(now);
-  assertOverageProration(parsed, anchor.stubDays);
+  assertOverageProration(parsed);
   const charges = contractCharges(parsed.terms, parsed.extras, anchor, now);
   const cardOnFile = loaded.snapshot.defaultPaymentMethodId !== null;
   const held = parsed.terms.collectionMethod === 'charge_automatically' && !cardOnFile;
@@ -185,7 +205,7 @@ function buildMaterial(input: {
     subscriptionId: snapshot.seenSubscriptionId,
     automaticTaxEnabled: snapshot.automaticTaxEnabled,
     status: snapshot.stripeStatus,
-    cancelAt: null,
+    cancelAt: cancelInstant(loaded.subscription?.cancel_at),
   };
   const targetTax = adopted
     ? {
@@ -342,6 +362,12 @@ export function previewView(
     periodFeeCents: material.charges.periodFeeCents,
     overageCentsPerTbMonth: material.charges.overageCentsPerTbMonth,
     cancelAt: material.charges.cancelAt,
+    termYears: material.charges.termYears,
+    termEndAt: material.charges.termEndAt,
+    renewalNoticeAt: material.charges.renewalNoticeAt,
+    termInvoices: material.charges.termInvoices,
+    firstPeriod: material.extras.firstPeriod,
+    firstInvoiceKind: material.charges.firstInvoiceKind,
     firstInvoice: material.charges.firstInvoice,
     nextAutomatic: material.charges.nextAutomatic,
     prices: { ...material.prices, action: 'reuse' },
@@ -351,4 +377,9 @@ export function previewView(
     customerChanges: material.customerChanges,
     cardOnFile: material.card.onFile,
   };
+}
+
+function cancelInstant(cancelAt: number | null | undefined): string | null {
+  if (!cancelAt) return null;
+  return new Date(cancelAt * 1000).toISOString();
 }

@@ -43,7 +43,11 @@ export interface ConversionStripe extends ContractStripeReader {
     ): Promise<Stripe.Subscription>;
   };
   invoices: ContractStripeReader['invoices'] & {
-    retrieve(id: string): Promise<Stripe.Invoice>;
+    retrieve(id: string, params?: { expand?: string[] }): Promise<Stripe.Invoice>;
+    listLineItems(
+      id: string,
+      params?: { limit?: number; starting_after?: string },
+    ): Promise<{ data: Stripe.InvoiceLineItem[]; has_more: boolean }>;
     create(
       params: Record<string, unknown>,
       options?: { idempotencyKey?: string },
@@ -73,6 +77,15 @@ export interface ConversionStripe extends ContractStripeReader {
       expand?: string[];
       starting_after?: string;
     }): Promise<{ data: ReusablePrice[]; has_more: boolean }>;
+  };
+  paymentIntents: {
+    retrieve(id: string): Promise<{
+      id: string;
+      status: string;
+      amount?: number;
+      amount_received?: number;
+      payment_method?: string | { id?: string } | null;
+    }>;
   };
   paymentMethods: {
     retrieve(id: string): Promise<{
@@ -111,6 +124,8 @@ export interface ContractConversionDeps {
   allowlist: readonly string[];
   /** People who may approve or release. Production is only Dom, and stays empty until his id is pinned. */
   approverAllowlist: readonly string[];
+  /** People who may request the approved comp. Empty on every stage until one is pinned. */
+  compAllowlist: readonly string[];
   setTenantsActive: (orgId: string) => Promise<void>;
   newId: () => string;
   /** Tests throw at the start of this step, before it writes. */

@@ -32,6 +32,9 @@ export function cardSetupRecipient(record: ConversionRecord): string {
 }
 
 export function signCardSetupToken(token: CardSetupToken, secret: string): string {
+  if (!usableCardSecret(secret)) {
+    throw new Error('Card setup is not available.');
+  }
   const body = Buffer.from(canonicalJson(token)).toString('base64url');
   const mac = createHmac('sha256', secret).update(body).digest('base64url');
   return `${body}.${mac}`;

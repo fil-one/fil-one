@@ -30,20 +30,34 @@ export async function createSubscription(
       'An open subscription is already tagged as a contract.',
     );
   }
+  const prices = await ensureContractPrices(record, deps);
+  record.feePriceId = prices.feePriceId;
+  record.meteredPriceId = prices.overagePriceId;
   if (ours) {
     record.stripeSubscriptionId = ours.id;
+    rememberItemIds(record, ours, prices);
     await assertStripeDidNotInvoice(ours.id, deps);
     return;
   }
-  const prices = await ensureContractPrices(record, deps);
-  record.feePriceId = prices.feePriceId;
   const customer = await deps.stripe.customers.retrieve(customerId);
   const created = await deps.stripe.subscriptions.create(
     subscriptionParams(record, prices, userIdOf(customer)),
     { idempotencyKey: `contract-subscription-${record.conversionId}` },
   );
   record.stripeSubscriptionId = created.id;
+  rememberItemIds(record, created, prices);
   await assertStripeDidNotInvoice(created.id, deps);
+}
+
+function rememberItemIds(
+  record: ConversionRecord,
+  subscription: Stripe.Subscription,
+  prices: { feePriceId: string; overagePriceId: string },
+): void {
+  for (const item of subscription.items?.data ?? []) {
+    if (item.price?.id === prices.feePriceId) record.feeSubscriptionItemId = item.id;
+    if (item.price?.id === prices.overagePriceId) record.meteredSubscriptionItemId = item.id;
+  }
 }
 
 export async function findConversionSubscription(

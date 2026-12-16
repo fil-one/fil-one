@@ -31,7 +31,7 @@
       "ok": true,
       "action": "preview",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "96c2f01f66ddb968bfc15f72ed935e5b925c8f0ac45e09eb6d7f7b7996294ce1",
+      "backendPreviewHash": "643709d90d705ece48aaff7d24b91834bead4aa8c4f239b4fc8ea426cb857215",
       "backendPreviewExpiresAt": "2026-12-16T18:00:00.000Z",
       "heldForCard": false,
       "invoiceEffects": {
@@ -52,6 +52,23 @@
       "periodFeeCents": "120000",
       "overageCentsPerTbMonth": "0",
       "cancelAt": null,
+      "termYears": 1,
+      "termEndAt": "2028-01-01T15:00:00.000Z",
+      "renewalNoticeAt": "2027-10-03T15:00:00.000Z",
+      "termInvoices": [
+        { "at": "2027-01-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-02-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-03-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-04-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-05-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-06-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-07-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-08-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-09-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-10-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-11-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-12-01T15:00:00.000Z", "amountCents": "120000" }
+      ],
       "firstInvoice": {
         "amountCents": "65806",
         "heldAsDraft": true,
@@ -62,7 +79,9 @@
             "description": "Contract fee for the rest of the signing month (17/31 days)",
             "amountCents": "65806"
           }
-        ]
+        ],
+        "periodStart": "2026-12-15T07:00:00.000Z",
+        "periodEnd": "2027-01-01T15:00:00.000Z"
       },
       "nextAutomatic": {
         "at": "2027-01-01T15:00:00.000Z",
@@ -81,7 +100,9 @@
       },
       "openInvoices": [],
       "customerChanges": { "email": null, "automaticTax": null, "taxId": null },
-      "cardOnFile": true
+      "cardOnFile": true,
+      "firstPeriod": "stub",
+      "firstInvoiceKind": "stub"
     }
   },
   "apply": {
@@ -89,7 +110,7 @@
       "action": "apply",
       "orgId": "any-org",
       "backendConversionId": "cc_any",
-      "backendPreviewHash": "96c2f01f66ddb968bfc15f72ed935e5b925c8f0ac45e09eb6d7f7b7996294ce1",
+      "backendPreviewHash": "643709d90d705ece48aaff7d24b91834bead4aa8c4f239b4fc8ea426cb857215",
       "requester": { "id": "requester-1" },
       "approver": { "id": "approver-1" },
       "attempt": 1
@@ -182,7 +203,12 @@
         ],
         "waitingForRelease": true
       },
-      "invoiceMismatch": null
+      "invoiceMismatch": null,
+      "firstPeriod": "stub",
+      "firstInvoiceKind": "stub",
+      "termYears": 1,
+      "termEndAt": "2028-01-01T15:00:00.000Z",
+      "renewalNoticeAt": "2027-10-03T15:00:00.000Z"
     }
   }
 }

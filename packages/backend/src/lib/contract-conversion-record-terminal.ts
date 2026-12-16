@@ -36,12 +36,10 @@ export async function finishStoredTerminal(
     audit?: ConversionAudit;
   },
 ): Promise<boolean> {
-  const items: object[] = [recordUpdate(tableName, input), leaseUpdate(tableName, input)];
-  if (input.audit) items.push(auditPut(tableName, input.audit));
   try {
     await client.send(
       new TransactWriteItemsCommand({
-        TransactItems: items,
+        TransactItems: terminalItems(tableName, input),
       }),
     );
     return true;
@@ -49,6 +47,25 @@ export async function finishStoredTerminal(
     if (!isCanceled(error)) throw error;
     return repairTerminal(client, tableName, input);
   }
+}
+
+function terminalItems(
+  tableName: string,
+  input: {
+    orgId: string;
+    conversionId: string;
+    version: number;
+    from: ConversionState;
+    state: 'closed' | 'abandoned' | 'superseded' | 'succeeded';
+    actorId: string;
+    at: string;
+    requireNothingWritten: boolean;
+    audit?: ConversionAudit;
+  },
+): object[] {
+  const items: object[] = [recordUpdate(tableName, input), leaseUpdate(tableName, input)];
+  if (input.audit) items.push(auditPut(tableName, input.audit));
+  return items;
 }
 
 function recordUpdate(
@@ -127,29 +144,27 @@ async function repairTerminal(
     await writeRepairAudit(client, tableName, input.audit);
     return true;
   }
-  if (!repairAllowed(current, input)) return false;
+  if (current.state !== input.from) return false;
+  if (input.requireNothingWritten && (current.anythingWritten || current.outcomeUncertain)) {
+    return false;
+  }
   const lease = await readLease(client, tableName, input.orgId);
   if (lease?.conversionId !== input.conversionId) return false;
-  const update = recordUpdate(tableName, input).Update;
   try {
     await client.send(
-      new UpdateItemCommand({
-        TableName: update.TableName,
-        Key: update.Key,
-        ConditionExpression: update.ConditionExpression,
-        UpdateExpression: update.UpdateExpression,
-        ExpressionAttributeNames: update.ExpressionAttributeNames,
-        ExpressionAttributeValues: update.ExpressionAttributeValues,
+      new TransactWriteItemsCommand({
+        TransactItems: terminalItems(tableName, { ...input, version: current.version }),
       }),
     );
+    return true;
   } catch (error) {
-    if (!isConditional(error)) throw error;
+    if (!isCanceled(error)) throw error;
     const again = await readRecord(client, tableName, input.orgId, input.conversionId);
     if (again?.state !== input.state) return false;
+    await clearLease(client, tableName, input.orgId, input.conversionId);
+    await writeRepairAudit(client, tableName, input.audit);
+    return true;
   }
-  await clearLease(client, tableName, input.orgId, input.conversionId);
-  await writeRepairAudit(client, tableName, input.audit);
-  return true;
 }
 
 async function writeRepairAudit(
@@ -159,19 +174,6 @@ async function writeRepairAudit(
 ): Promise<void> {
   if (!audit) return;
   await writeAudit(client, tableName, audit);
-}
-
-function repairAllowed(
-  current: ConversionRecord,
-  input: {
-    version: number;
-    from: ConversionState;
-    requireNothingWritten: boolean;
-  },
-): boolean {
-  if (current.state !== input.from || current.version !== input.version) return false;
-  if (!input.requireNothingWritten) return true;
-  return !current.anythingWritten && !current.outcomeUncertain;
 }
 
 async function readLease(

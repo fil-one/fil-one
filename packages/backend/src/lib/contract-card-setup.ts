@@ -34,12 +34,6 @@ export interface CardSetupStripe {
   paymentMethods: {
     retrieve(id: string): Promise<PaymentMethodShape>;
   };
-  customers: {
-    update(
-      id: string,
-      params: { invoice_settings: { default_payment_method: string } },
-    ): Promise<unknown>;
-  };
 }
 
 interface SetupIntentShape {
@@ -227,9 +221,6 @@ export function cardSetupStripe(stripe: Stripe): CardSetupStripe {
     },
     setupIntents: { retrieve: (id) => stripe.setupIntents.retrieve(id) },
     paymentMethods: { retrieve: (id) => stripe.paymentMethods.retrieve(id) },
-    customers: {
-      update: (id, params) => stripe.customers.update(id, params),
-    },
   };
 }
 

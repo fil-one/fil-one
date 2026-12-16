@@ -1084,8 +1084,8 @@ export default $config({
     // Production approval and release stay empty until Dom's dashboard actor
     // id is written into the production approver entry. Do not invent that id.
     const contractConversionStage = isProduction
-      ? { apply: 'false', card: 'false', allowlist: '', approvers: '' }
-      : { apply: 'false', card: 'false', allowlist: '', approvers: '' };
+      ? { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' }
+      : { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' };
     const contractConversionApplyEnabled = contractConversionStage.apply;
     const contractCardConversionEnabled = contractConversionStage.card;
 
@@ -1214,6 +1214,7 @@ export default $config({
         CONTRACT_CARD_CONVERSION_ENABLED: contractCardConversionEnabled,
         CONTRACT_CONVERSION_ALLOWLIST: contractConversionStage.allowlist,
         CONTRACT_CONVERSION_APPROVER_ALLOWLIST: contractConversionStage.approvers,
+        CONTRACT_CONVERSION_COMP_ALLOWLIST: contractConversionStage.comp,
       },
       permissions: [
         {
