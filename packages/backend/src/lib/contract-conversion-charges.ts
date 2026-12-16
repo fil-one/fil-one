@@ -30,6 +30,8 @@ export interface ContractCharges {
   periodFeeCents: string;
   overageCentsPerTbMonth: string;
   cancelAt: string | null;
+  /** Stub when the signing month is prorated. Full period when the fee is not. */
+  firstInvoiceKind: 'stub' | 'full_period';
   firstInvoice: {
     amountCents: string;
     lines: { kind: string; description: string; amountCents: string }[];
@@ -90,7 +92,8 @@ export function contractCharges(
     periodFeeCents,
     overageCentsPerTbMonth,
     cancelAt,
-    ...invoicePlan({ terms, anchor, stubFeeCents, periodFeeCents, now }),
+    firstInvoiceKind: stubFeeCents === '0' ? 'full_period' : 'stub',
+    ...invoicePlan({ terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now }),
   };
 }
 
@@ -99,9 +102,10 @@ function invoicePlan(input: {
   anchor: ContractAnchor;
   stubFeeCents: string;
   periodFeeCents: string;
+  stubIncludedTb: string;
   now: Date;
 }): Pick<ContractCharges, 'firstInvoice' | 'nextAutomatic'> {
-  const { terms, anchor, stubFeeCents, periodFeeCents, now } = input;
+  const { terms, anchor, stubFeeCents, periodFeeCents, stubIncludedTb, now } = input;
   const dueDate = dueDateFor(terms, now);
   if (stubFeeCents === '0') {
     return {
@@ -128,7 +132,7 @@ function invoicePlan(input: {
       lines: [
         {
           kind: 'stub',
-          description: `Contract fee for the rest of the signing month (${anchor.stubDays}/${anchor.daysInMonth} days)`,
+          description: stubDescription(terms, anchor, stubIncludedTb),
           amountCents: stubFeeCents,
         },
       ],
@@ -139,6 +143,16 @@ function invoicePlan(input: {
       description: periodDescription(terms),
     },
   };
+}
+
+function stubDescription(
+  terms: CanonicalContractTerms,
+  anchor: ContractAnchor,
+  includedTb: string,
+): string {
+  const days = `Contract fee for the rest of the signing month (${anchor.stubDays}/${anchor.daysInMonth} days)`;
+  if (!terms.overageEnabled) return days;
+  return `${days}, includes ${includedTb} TB`;
 }
 
 function periodDescription(terms: CanonicalContractTerms): string {

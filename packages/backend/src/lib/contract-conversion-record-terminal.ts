@@ -11,7 +11,12 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import type { ConversionRecord, ConversionState } from './contract-conversion-record.ts';
+import { auditPut, writeAudit } from './contract-conversion-record-audit.ts';
+import type {
+  ConversionAudit,
+  ConversionRecord,
+  ConversionState,
+} from './contract-conversion-record.ts';
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
 
@@ -27,12 +32,16 @@ export async function finishStoredTerminal(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
+    /** Written in the same transaction as the state change. A retry writes it again. */
+    audit?: ConversionAudit;
   },
 ): Promise<boolean> {
+  const items: object[] = [recordUpdate(tableName, input), leaseUpdate(tableName, input)];
+  if (input.audit) items.push(auditPut(tableName, input.audit));
   try {
     await client.send(
       new TransactWriteItemsCommand({
-        TransactItems: [recordUpdate(tableName, input), leaseUpdate(tableName, input)],
+        TransactItems: items,
       }),
     );
     return true;
@@ -108,30 +117,48 @@ async function repairTerminal(
     actorId: string;
     at: string;
     requireNothingWritten: boolean;
+    audit?: ConversionAudit;
   },
 ): Promise<boolean> {
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return false;
   if (current.state === input.state) {
     await clearLease(client, tableName, input.orgId, input.conversionId);
+    await writeRepairAudit(client, tableName, input.audit);
     return true;
   }
   if (!repairAllowed(current, input)) return false;
   const lease = await readLease(client, tableName, input.orgId);
   if (lease?.conversionId !== input.conversionId) return false;
   const update = recordUpdate(tableName, input).Update;
-  await client.send(
-    new UpdateItemCommand({
-      TableName: update.TableName,
-      Key: update.Key,
-      ConditionExpression: update.ConditionExpression,
-      UpdateExpression: update.UpdateExpression,
-      ExpressionAttributeNames: update.ExpressionAttributeNames,
-      ExpressionAttributeValues: update.ExpressionAttributeValues,
-    }),
-  );
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: update.TableName,
+        Key: update.Key,
+        ConditionExpression: update.ConditionExpression,
+        UpdateExpression: update.UpdateExpression,
+        ExpressionAttributeNames: update.ExpressionAttributeNames,
+        ExpressionAttributeValues: update.ExpressionAttributeValues,
+      }),
+    );
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const again = await readRecord(client, tableName, input.orgId, input.conversionId);
+    if (again?.state !== input.state) return false;
+  }
   await clearLease(client, tableName, input.orgId, input.conversionId);
+  await writeRepairAudit(client, tableName, input.audit);
   return true;
+}
+
+async function writeRepairAudit(
+  client: DynamoDBClient,
+  tableName: string,
+  audit: ConversionAudit | undefined,
+): Promise<void> {
+  if (!audit) return;
+  await writeAudit(client, tableName, audit);
 }
 
 function repairAllowed(

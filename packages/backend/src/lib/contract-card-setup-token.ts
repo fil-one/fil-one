@@ -42,6 +42,7 @@ export function verifyCardSetupToken(
   secret: string,
   now: Date,
 ): CardSetupToken | undefined {
+  if (!usableCardSecret(secret)) return undefined;
   const parts = token.split('.');
   if (parts.length !== 2) return undefined;
   const [body, mac] = parts;
@@ -62,7 +63,7 @@ export function cardSetupLink(input: {
   record: ConversionRecord;
   now: Date;
 }): string | null {
-  if (!input.enabled || !input.secret || !input.baseUrl) return null;
+  if (!input.enabled || !usableCardSecret(input.secret) || !input.baseUrl) return null;
   if (!input.record.material.card.held || input.record.cardPaymentMethodId) return null;
   if (!isOpenConversion(input.record.state)) return null;
   if (
@@ -71,6 +72,7 @@ export function cardSetupLink(input: {
   ) {
     return null;
   }
+  if (!usableCardSecret(input.secret)) return null;
   const token = signCardSetupToken(
     {
       purpose: CARD_SETUP_PURPOSE,
@@ -85,6 +87,11 @@ export function cardSetupLink(input: {
   );
   const base = input.baseUrl.replace(/\/$/, '');
   return `${base}/api/billing/contract-card-setup?token=${encodeURIComponent(token)}`;
+}
+
+function usableCardSecret(secret: string | undefined): secret is string {
+  const trimmed = secret?.trim();
+  return Boolean(trimmed && trimmed !== 'unset');
 }
 
 function cardLinkExpiry(previewExpiresAt: string, now: Date): number {

@@ -285,7 +285,12 @@ async function requireOpenHold(
   if (record.cardPaymentMethodId) {
     refuseConversion('card_already_saved', 'A card is already saved for this preview.');
   }
-  if (record.state === 'succeeded' || record.state === 'closed') {
+  if (
+    record.state === 'succeeded' ||
+    record.state === 'closed' ||
+    record.state === 'abandoned' ||
+    record.state === 'superseded'
+  ) {
     refuseConversion('conversion_in_progress', 'This conversion is no longer waiting for a card.');
   }
   if (previewExpired(record.previewExpiresAt, input.now)) {

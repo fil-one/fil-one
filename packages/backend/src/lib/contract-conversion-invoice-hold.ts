@@ -7,6 +7,7 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type Stripe from 'stripe';
 
+import { alertContractBillingIssue, ContractBillingAlertKind } from './contract-billing-alert.ts';
 import { CONTRACT_CONVERSION_METADATA_KEY } from './contract-conversion-terms.ts';
 
 export async function maybeHoldConversionInvoice(
@@ -18,17 +19,25 @@ export async function maybeHoldConversionInvoice(
       orgId: string;
       backendConversionId: string;
       invoiceId: string;
-    }) => Promise<void>;
+    }) => Promise<{ alert?: string } | void>;
   },
-): Promise<void> {
-  if (!deps.enabled) return;
+): Promise<
+  { alert: string; orgId: string; invoiceId: string; subscriptionId: string } | undefined
+> {
+  if (!deps.enabled) return undefined;
   const subscriptionId = invoiceSubscriptionId(invoice);
-  if (!subscriptionId || !invoice.id) return;
+  if (!subscriptionId || !invoice.id) return undefined;
   const subscription = await deps.retrieveSubscription(subscriptionId);
   const conversionId = subscription.metadata?.[CONTRACT_CONVERSION_METADATA_KEY];
   const orgId = subscription.metadata?.orgId;
-  if (!conversionId || !orgId) return;
-  await deps.invoke({ orgId, backendConversionId: conversionId, invoiceId: invoice.id });
+  if (!conversionId || !orgId) return undefined;
+  const outcome = await deps.invoke({
+    orgId,
+    backendConversionId: conversionId,
+    invoiceId: invoice.id,
+  });
+  if (!outcome?.alert) return undefined;
+  return { alert: outcome.alert, orgId, invoiceId: invoice.id, subscriptionId };
 }
 
 export function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
@@ -63,11 +72,56 @@ export function holdInvokeFailure(
   return undefined;
 }
 
+export function holdInvokeAlert(payload: Uint8Array | undefined): string | undefined {
+  if (!payload || payload.length === 0) return undefined;
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.from(payload).toString('utf8'));
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'ok' in body &&
+    body.ok === true &&
+    'alert' in body &&
+    typeof body.alert === 'string' &&
+    body.alert
+  ) {
+    return body.alert;
+  }
+  return undefined;
+}
+
 function idOf(value: unknown): string | undefined {
   if (typeof value === 'string' && value) return value;
   if (typeof value === 'object' && value !== null && 'id' in value && typeof value.id === 'string')
     return value.id;
   return undefined;
+}
+
+export async function holdCreatedInvoice(
+  invoice: Stripe.Invoice,
+  deps: {
+    functionName: string | undefined;
+    retrieveSubscription: (id: string) => Promise<Stripe.Subscription>;
+  },
+): Promise<void> {
+  const hold = conversionHoldInvoker(deps.functionName);
+  const held = await maybeHoldConversionInvoice(invoice, {
+    ...hold,
+    retrieveSubscription: deps.retrieveSubscription,
+  });
+  if (!held) return;
+  await alertContractBillingIssue({
+    kind: ContractBillingAlertKind.FirstInvoiceMismatch,
+    eventType: 'invoice.created',
+    orgId: held.orgId,
+    subscriptionId: held.subscriptionId,
+    invoiceId: held.invoiceId,
+    reason: held.alert,
+  });
 }
 
 export function conversionHoldInvoker(functionName: string | undefined): {
@@ -76,7 +130,7 @@ export function conversionHoldInvoker(functionName: string | undefined): {
     orgId: string;
     backendConversionId: string;
     invoiceId: string;
-  }) => Promise<void>;
+  }) => Promise<{ alert?: string } | void>;
 } {
   return {
     enabled: Boolean(functionName),
@@ -90,6 +144,8 @@ export function conversionHoldInvoker(functionName: string | undefined): {
       );
       const failure = holdInvokeFailure(response.FunctionError, response.Payload);
       if (failure) throw new Error(`hold_invoice failed: ${failure}`);
+      const alert = holdInvokeAlert(response.Payload);
+      return alert ? { alert } : {};
     },
   };
 }

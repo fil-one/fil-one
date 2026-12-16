@@ -17,12 +17,15 @@ import {
   clearStoredReleaseClaim,
   finishStoredRelease,
   markStoredReleasePayment,
+  noteStoredInvoiceMismatch,
   rememberStoredDraft,
 } from './contract-conversion-record-release.ts';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import type { PreviewMaterial } from './contract-conversion-material.ts';
-import { writeAudit } from './contract-conversion-record-audit.ts';
+import { writeAudit, type ConversionAudit } from './contract-conversion-record-audit.ts';
+
+export type { ConversionAudit };
 
 export type ConversionState =
   | 'previewed'
@@ -45,6 +48,16 @@ export interface StoredInvoice {
   sentAt?: string;
   releasedBy?: string;
   releasedAt?: string;
+}
+
+/** A held first invoice that is not the approved one, until an approver decides. */
+export interface InvoiceMismatchState {
+  invoiceId: string;
+  amountCents: string;
+  approvedAmountCents: string;
+  currency: string;
+  reason: string;
+  review: 'pending' | 'rejected' | 'released';
 }
 
 export interface ConversionRecord {
@@ -75,7 +88,12 @@ export interface ConversionRecord {
   stripeSubscriptionId?: string;
   /** The draft this conversion created or claimed, stored before its fee line is added. */
   draftInvoiceId?: string;
+  /** The licensed price and item the fee line has to match. */
+  feePriceId?: string;
+  feeSubscriptionItemId?: string;
   firstInvoice?: StoredInvoice;
+  /** Set when a held invoice does not match. Ordinary release stays refused. */
+  invoiceMismatch?: InvoiceMismatchState;
   wouldMeter?: boolean;
   meterSkipReason?: string;
   /** The Checkout setup session a click just created. */
@@ -118,7 +136,14 @@ export interface ConversionStore {
     conversionId: string;
     invoiceId: string;
     version: number;
-  }): Promise<'saved' | 'same' | 'other'>;
+  }): Promise<'saved' | 'same' | 'other' | 'lost'>;
+  /** Stores a mismatch on the held invoice. A conditional miss is re-read. */
+  noteInvoiceMismatch(input: {
+    orgId: string;
+    conversionId: string;
+    mismatch: InvoiceMismatchState;
+    version: number;
+  }): Promise<boolean>;
   /** Records the first invoice once. `other` means a different invoice already won. */
   claimFirstInvoice(input: {
     orgId: string;
@@ -142,6 +167,7 @@ export interface ConversionStore {
     invoice: StoredInvoice;
     version: number;
     operationId: string;
+    invoiceMismatch?: InvoiceMismatchState;
   }): Promise<boolean>;
   /** Records an unpaid or uncertain collection without marking the invoice released. */
   markReleasePayment(input: {
@@ -188,6 +214,7 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     claim: (input) => claimRecord(client, tableName, input),
     release: (orgId, conversionId) => releaseLease(client, tableName, orgId, conversionId),
     rememberDraft: (input) => rememberStoredDraft(client, tableName, input),
+    noteInvoiceMismatch: (input) => noteStoredInvoiceMismatch(client, tableName, input),
     claimFirstInvoice: (input) => claimStoredFirstInvoice(client, tableName, input),
     beginRelease: (input) => beginStoredRelease(client, tableName, input),
     finishRelease: (input) => finishStoredRelease(client, tableName, input),
@@ -197,21 +224,6 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     noteCardReady: (input) => noteReady(client, tableName, input),
     recordAudit: (item) => writeAudit(client, tableName, item),
   };
-}
-
-export interface ConversionAudit {
-  orgId: string;
-  conversionId: string;
-  kind: 'intent' | 'release' | 'close' | 'handoff' | 'apply' | 'resolve' | 'hold';
-  actorId: string;
-  at: string;
-  previewHash: string;
-  requesterId: string;
-  approverId?: string;
-  attempt: number;
-  outcome: string;
-  /** Separates repeated declines, handoffs, and resolves that share an attempt. */
-  operationId?: string;
 }
 
 const LEASE = 'CONTRACT_CONVERSION_LEASE';
@@ -262,6 +274,7 @@ async function readOpen(
 }
 
 const CARD_FIELDS = new Set(['cardSetupSessionId', 'cardSetupSessionIds', 'cardPaymentMethodId']);
+const FAILURE_FIELDS = ['lastFailedStep', 'lastErrorCode', 'lastErrorMessage'] as const;
 const KEY_FIELDS = new Set(['pk', 'sk']);
 
 const TERMINAL_STATES = new Set<ConversionState>([
@@ -340,11 +353,14 @@ async function writeRecord(
     values[`:${key}`] = value;
     sets.push(`#${key} = :${key}`);
   }
+  const stale =
+    record.state === 'succeeded' ? FAILURE_FIELDS.filter((key) => record[key] === undefined) : [];
+  const remove = stale.length > 0 ? ` REMOVE ${stale.join(', ')}` : '';
   await client.send(
     new UpdateItemCommand({
       TableName: tableName,
       Key: marshall(recordKey(record.orgId, record.conversionId)),
-      UpdateExpression: `SET ${sets.join(', ')}`,
+      UpdateExpression: `SET ${sets.join(', ')}${remove}`,
       ConditionExpression: '#version = :seen',
       ExpressionAttributeNames: names,
       ExpressionAttributeValues: marshall(values, { removeUndefinedValues: true }),

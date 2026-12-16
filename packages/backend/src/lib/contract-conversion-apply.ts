@@ -1,4 +1,4 @@
-// Apply, status, release, and close.
+// Apply. Status, release, close, hold, and handoff live next to this file.
 //
 // Apply refuses before any write when the switch is off, the approval is
 // weak, the stored preview does not match, or the billing row or Stripe has
@@ -11,7 +11,6 @@
 // draft is still waiting is not built; status reports waitingForRelease.
 
 import { assertUsableDefaultCard } from './contract-card-guard.ts';
-import { cardSetupLink } from './contract-card-setup-token.ts';
 import { ContractBillingWriteUnknown } from './contract-conversion-commit.ts';
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
@@ -88,9 +87,10 @@ export async function applyContractConversion(
   if (!deps.applyEnabled)
     refuseConversion('apply_disabled', 'Contract conversion apply is switched off.');
   let record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  record = await expireStuckApply(record, input.attempt, deps);
   assertApproval(input, record, deps);
   assertPreview(record, input, deps);
+  assertCardSwitch(record, deps);
+  record = await expireStuckApply(record, input.attempt, deps);
   const decision = attemptDecision(record, input.attempt);
   if (decision === 'stale')
     refuseConversion('stale_attempt', 'That attempt does not match this conversion.');
@@ -165,6 +165,15 @@ function assertPreview(
   if (firstClaim && record.previewExpiresAt <= deps.now.toISOString()) {
     refuseConversion('preview_expired', 'The stored preview has expired.');
   }
+}
+
+function assertCardSwitch(record: ConversionRecord, deps: ContractConversionDeps): void {
+  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
+  if (deps.cardConversionEnabled) return;
+  refuseConversion(
+    'card_conversion_unproven',
+    'Card contracts stay off until the first-invoice hold is proven. It was not switched to an emailed invoice.',
+  );
 }
 
 function assertAnchorStillAhead(record: ConversionRecord, deps: ContractConversionDeps): void {
@@ -267,6 +276,9 @@ async function runSteps(
   }
   record.state = 'succeeded';
   record.safeToClose = false;
+  delete record.lastFailedStep;
+  delete record.lastErrorCode;
+  delete record.lastErrorMessage;
   await recordApplyAudit(record, deps, 'succeeded');
   if (!(await persist(record, deps))) return uncertain(record, 'succeeded');
   await conversionStore(deps.dynamo, deps.billingTableName).release(
@@ -465,52 +477,6 @@ function applyView(record: ConversionRecord): ApplySuccess {
     wouldMeter: record.wouldMeter === true,
     meterSkipReason: record.meterSkipReason ?? null,
     heldForCard: false,
-  };
-}
-
-export interface StatusSuccess {
-  ok: true;
-  action: 'status';
-  state: ConversionRecord['state'];
-  attempt: number;
-  completedSteps: string[];
-  lastFailedStep: string | null;
-  anythingWritten: boolean;
-  safeToClose: boolean;
-  outcomeUncertain: boolean;
-  stripeSubscriptionId: string | null;
-  heldForCard: boolean;
-  cardReady: boolean;
-  cardSetupUrl: string | null;
-  firstInvoice: StoredInvoice | null;
-}
-
-export async function statusContractConversion(
-  input: { orgId: string; backendConversionId: string },
-  deps: ContractConversionDeps,
-): Promise<StatusSuccess> {
-  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  return {
-    ok: true,
-    action: 'status',
-    state: record.state,
-    attempt: record.attempt,
-    completedSteps: record.completedSteps,
-    lastFailedStep: record.lastFailedStep ?? null,
-    anythingWritten: record.anythingWritten,
-    safeToClose: record.safeToClose,
-    outcomeUncertain: record.outcomeUncertain,
-    stripeSubscriptionId: record.stripeSubscriptionId ?? null,
-    heldForCard: record.material.card.held && !record.cardPaymentMethodId,
-    cardReady: Boolean(record.cardPaymentMethodId),
-    cardSetupUrl: cardSetupLink({
-      secret: deps.cardSetupTokenSecret,
-      baseUrl: deps.cardSetupBaseUrl,
-      enabled: deps.cardConversionEnabled,
-      record,
-      now: deps.now,
-    }),
-    firstInvoice: record.firstInvoice ?? null,
   };
 }
 

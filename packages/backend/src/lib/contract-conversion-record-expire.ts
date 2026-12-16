@@ -64,7 +64,7 @@ function recordFailure(
       ConditionExpression:
         '#state = :applying AND #attempt = :attempt AND #version = :seen AND applyExpiresAt < :now',
       UpdateExpression:
-        'SET #state = :failed, lastFailedStep = :step, lastErrorCode = :code, lastErrorMessage = :message, #version = :next, updatedAt = :now',
+        'SET #state = :failed, lastFailedStep = :step, lastErrorCode = :code, lastErrorMessage = :message, outcomeUncertain = :uncertain, safeToClose = :safe, #version = :next, updatedAt = :now',
       ExpressionAttributeNames: { '#state': 'state', '#attempt': 'attempt', '#version': 'version' },
       ExpressionAttributeValues: marshall({
         ':applying': 'applying',
@@ -75,6 +75,8 @@ function recordFailure(
         ':step': 'apply',
         ':code': 'apply_claim_expired',
         ':message': 'The apply claim expired before the conversion finished.',
+        ':uncertain': true,
+        ':safe': false,
         ':next': input.version + 1,
       }),
     },

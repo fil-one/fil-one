@@ -217,6 +217,41 @@ function flatAmountClear(
   return tier.flat_amount_decimal == null || tier.flat_amount_decimal === '0';
 }
 
+/**
+ * Graduated overage in cents for a usage quantity in the price's own units.
+ *
+ * The included tier is free. Usage above it is charged at that price's rate,
+ * which is the rate on the subscription, not a second copy of the formula.
+ */
+export function graduatedOverageCents(price: ReusablePrice, usageUnits: number): string {
+  if (!Number.isInteger(usageUnits) || usageUnits < 0) return '0';
+  const tiers = price.tiers ?? [];
+  let cursor = 0;
+  let remaining = usageUnits;
+  let micros = 0n;
+  for (const tier of tiers) {
+    const upTo = tier.up_to ?? Number.MAX_SAFE_INTEGER;
+    const span = Math.min(remaining, Math.max(0, upTo - cursor));
+    if (span > 0) {
+      const rate = tier.unit_amount_decimal ?? String(tier.unit_amount ?? 0);
+      micros += decimalMicros(rate) * BigInt(span);
+      remaining -= span;
+    }
+    cursor = upTo;
+    if (remaining <= 0) break;
+  }
+  return divideRoundHalfUp(micros, 1_000_000n).toString();
+}
+
+function decimalMicros(value: string): bigint {
+  const [whole, frac = ''] = value.split('.');
+  return BigInt(whole || '0') * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
+}
+
+function divideRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator / 2n) / denominator;
+}
+
 /** The tier boundary the shared overage price uses for one included TB cap. */
 export function includedUnits(capTb: string): number {
   const [whole, frac = ''] = capTb.split('.');

@@ -25,7 +25,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
   const token = tokenFrom(event);
   if (!token) return json(400, 'This link cannot save a card.');
-  if (!cardSetupEnabled()) {
+  const secret = cardSetupSecret();
+  if (!cardSetupEnabled() || !secret) {
     return json(400, 'Card setup is not available.');
   }
 
@@ -35,7 +36,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   try {
     const url = await startContractCardSetup({
       token,
-      secret: Resource.ContractCardSetupTokenKey.value,
+      secret,
       baseUrl: process.env.WEBSITE_URL ?? '',
       now: new Date(),
       dynamo: getDynamoClient(),
@@ -52,6 +53,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
 function cardSetupEnabled(): boolean {
   return process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true';
+}
+
+function cardSetupSecret(): string | undefined {
+  const value = Resource.ContractCardSetupTokenKey.value?.trim();
+  if (!value || value === 'unset') return undefined;
+  return value;
 }
 
 function tokenFrom(event: APIGatewayProxyEventV2): string | undefined {

@@ -36,6 +36,8 @@ export async function resolveContractConversion(
     disposition: 'abandon' | 'supersede';
     liveSubscriptionId: string | null;
     liveBillingMode: string | null;
+    /** The subscription status the approver just read. Null when there is no subscription. */
+    liveStatus: string | null;
   },
   deps: ContractConversionDeps,
 ): Promise<{
@@ -65,23 +67,23 @@ export async function resolveContractConversion(
     actorId: input.actor.id,
     at,
     requireNothingWritten: false,
+    audit: {
+      orgId: record.orgId,
+      conversionId: record.conversionId,
+      kind: 'resolve',
+      actorId: input.actor.id,
+      at,
+      previewHash: record.previewHash,
+      requesterId: record.requesterId,
+      approverId: input.actor.id,
+      attempt: record.attempt,
+      outcome: state,
+      operationId: `resolve-${record.version}-${state}`,
+    },
   });
   if (!finished) {
     refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
   }
-  await conversionStore(deps.dynamo, deps.billingTableName).recordAudit({
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    kind: 'resolve',
-    actorId: input.actor.id,
-    at,
-    previewHash: record.previewHash,
-    requesterId: record.requesterId,
-    approverId: input.actor.id,
-    attempt: record.attempt,
-    outcome: state,
-    operationId: `resolve-${record.version}-${state}`,
-  });
   return {
     ok: true,
     action: 'resolve',
@@ -117,7 +119,11 @@ async function failIfClaimExpired(
 
 async function assertLiveState(
   record: ConversionRecord,
-  input: { liveSubscriptionId: string | null; liveBillingMode: string | null },
+  input: {
+    liveSubscriptionId: string | null;
+    liveBillingMode: string | null;
+    liveStatus: string | null;
+  },
   deps: ContractConversionDeps,
 ): Promise<{ subscription: Stripe.Subscription | undefined; residual: ResolveResidual }> {
   const row = await readBilling(record.orgId, deps);
@@ -136,8 +142,13 @@ async function assertLiveState(
     );
   }
   if (subscription) {
-    assertSubscriptionIdentity(record, subscription);
+    assertSubscriptionIdentity(record, subscription, input.liveStatus);
     assertRowCustomer(row?.stripeCustomerId, subscription);
+  } else if (input.liveStatus !== null) {
+    refuseConversion(
+      'live_state_mismatch',
+      'The live subscription status is not the one the approver verified.',
+    );
   }
   return { subscription, residual: residualOf(row, subscription) };
 }
@@ -155,6 +166,7 @@ function assertRowCustomer(
 function assertSubscriptionIdentity(
   record: ConversionRecord,
   subscription: Stripe.Subscription,
+  liveStatus: string | null,
 ): void {
   const customer = customerId(subscription.customer);
   if (!customer || customer !== record.material.snapshot.storedStripeCustomerId) {
@@ -176,10 +188,10 @@ function assertSubscriptionIdentity(
       'The live subscription is not the one this conversion stored.',
     );
   }
-  if (record.targetStripeStatus && subscription.status !== record.targetStripeStatus) {
+  if (subscription.status !== liveStatus) {
     refuseConversion(
       'live_state_mismatch',
-      'The live subscription status is not the one this conversion verified.',
+      'The live subscription status is not the one the approver verified.',
     );
   }
 }
@@ -195,29 +207,86 @@ function residualOf(
     | undefined,
   subscription: Stripe.Subscription | undefined,
 ): ResolveResidual {
-  const blocksNewCreate = row?.billingMode === BillingMode.Contract;
-  const rowMatchesLiveSubscription = !subscription || row?.subscriptionId === subscription.id;
+  const manualUnmarked = isUnmarkedManualRow(row);
+  const contract = isContractRow(row);
+  const rowMatchesLiveSubscription = sameLiveSubscription(row, subscription);
+  return {
+    ...storedRow(row),
+    ...liveRow(subscription),
+    blocksNewCreate: contract || manualUnmarked,
+    rowMatchesLiveSubscription,
+    note: residualNote({ contract, manualUnmarked, rowMatchesLiveSubscription }),
+  };
+}
+
+function isUnmarkedManualRow(
+  row: { subscriptionStatus?: string; billingMode?: string } | undefined,
+) {
+  if (!row) return false;
+  return row.subscriptionStatus === 'manual' && row.billingMode !== BillingMode.Contract;
+}
+
+function isContractRow(row: { billingMode?: string } | undefined): boolean {
+  return row?.billingMode === BillingMode.Contract;
+}
+
+function sameLiveSubscription(
+  row: { subscriptionId?: string } | undefined,
+  subscription: Stripe.Subscription | undefined,
+): boolean {
+  if (!subscription) return true;
+  return row?.subscriptionId === subscription.id;
+}
+
+function storedRow(
+  row:
+    | {
+        stripeCustomerId?: string;
+        subscriptionStatus?: string;
+        subscriptionId?: string;
+        billingMode?: string;
+      }
+    | undefined,
+) {
   return {
     billingMode: row?.billingMode ?? null,
     subscriptionStatus: row?.subscriptionStatus ?? null,
     subscriptionId: row?.subscriptionId ?? null,
     stripeCustomerId: row?.stripeCustomerId ?? null,
-    liveStatus: subscription?.status ?? null,
-    liveBillingMode: subscription?.metadata?.billing_mode ?? null,
-    blocksNewCreate,
-    rowMatchesLiveSubscription,
-    note: residualNote(blocksNewCreate, rowMatchesLiveSubscription),
   };
 }
 
-function residualNote(blocksNewCreate: boolean, rowMatchesLiveSubscription: boolean): string {
-  if (blocksNewCreate) {
-    return 'Create mode will refuse this row because it is already a contract. Adopt the live subscription instead.';
+function liveRow(subscription: Stripe.Subscription | undefined) {
+  return {
+    liveStatus: subscription?.status ?? null,
+    liveBillingMode: subscription?.metadata?.billing_mode ?? null,
+  };
+}
+
+function residualNote(input: {
+  contract: boolean;
+  manualUnmarked: boolean;
+  rowMatchesLiveSubscription: boolean;
+}): string {
+  const parts: string[] = [];
+  if (input.contract) {
+    parts.push(
+      'Create mode will refuse this row because it is already a contract. Adopt the live subscription instead.',
+    );
+  } else if (input.manualUnmarked) {
+    parts.push(
+      'Apply will refuse a new create with unmarked_manual_row. Clear the manual mark on the billing row before starting another conversion.',
+    );
   }
-  if (!rowMatchesLiveSubscription) {
-    return 'The billing row still points at a different subscription. A new create can start. Adopt has to name the subscription the row should keep.';
+  if (!input.rowMatchesLiveSubscription) {
+    parts.push(
+      'The billing row still points at a different subscription. Adopt has to name the subscription the row should keep.',
+    );
   }
-  return 'A new preview can start. Create mode is available while the billing row is not a contract.';
+  if (parts.length === 0) {
+    return 'A new preview can start. Create mode is available while the billing row is not a contract.';
+  }
+  return parts.join(' ');
 }
 
 async function liveSubscription(

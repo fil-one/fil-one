@@ -11,6 +11,7 @@ import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import {
   assertApprovedInvoice,
   invoiceMatchesApproved,
+  invoiceMismatch,
   liveInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
 import { collectStripePages } from './contract-conversion-pages.ts';
@@ -52,15 +53,22 @@ async function holdAdoptedDraft(
 ): Promise<void> {
   const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
   if (unmarked.length > 1) {
+    for (const draft of unmarked) {
+      await deps.stripe.invoices.update(draft.id, { auto_advance: false });
+    }
     refuseConversion(
       'adopted_invoice_ambiguous',
       'The adopted subscription has more than one unmarked draft.',
     );
   }
   const draft = unmarked[0];
-  if (!draft) return;
+  if (!draft) {
+    if (record.material.extras.firstPeriod === 'comp') return;
+    await createHeldInvoice(record, subscriptionId, deps);
+    return;
+  }
+  await checkpointDraft(record, draft.id, deps);
   const held = await holdDraftInvoice(draft, record, deps);
-  await checkpointDraft(record, held.id, deps);
   record.firstInvoice = await finishDraft(held, record, deps);
 }
 
@@ -71,6 +79,19 @@ export async function unmarkedDraftCount(
   deps: ContractConversionDeps,
 ): Promise<number> {
   const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
+  return unmarked.length;
+}
+
+/** Stops every unmarked draft from finalizing. Does not tag one as the first invoice. */
+export async function holdUnmarkedDrafts(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+): Promise<number> {
+  const unmarked = await draftsFor(subscriptionId, record, deps, 'unmarked');
+  for (const draft of unmarked) {
+    await deps.stripe.invoices.update(draft.id, { auto_advance: false });
+  }
   return unmarked.length;
 }
 
@@ -112,7 +133,11 @@ async function finishDraft(
     assertApprovedInvoice(withLine, record);
     return storedInvoice(withLine, record);
   }
-  if (!invoiceMatchesApproved(invoice, record)) assertApprovedInvoice(invoice, record);
+  if (!invoiceMatchesApproved(invoice, record)) {
+    const reason = invoiceMismatch(invoice, record);
+    if (reason) record.invoiceMismatch = mismatchState(invoice, record, reason);
+    assertApprovedInvoice(invoice, record);
+  }
   if (invoice.auto_advance !== false) {
     refuseConversion('invoice_not_held', 'The first invoice draft is not held.');
   }
@@ -159,6 +184,21 @@ async function checkpointDraft(
       'invoice_not_held',
       'A different draft is already stored for this conversion.',
     );
+  }
+  if (saved === 'lost') {
+    const fresh = await store.get(record.orgId, record.conversionId);
+    if (fresh?.draftInvoiceId === invoiceId) {
+      record.version = fresh.version;
+      record.draftInvoiceId = invoiceId;
+      return;
+    }
+    if (fresh?.draftInvoiceId) {
+      refuseConversion(
+        'invoice_not_held',
+        'A different draft is already stored for this conversion.',
+      );
+    }
+    refuseConversion('invoice_not_held', 'The draft could not be stored.');
   }
   record.draftInvoiceId = invoiceId;
   if (saved === 'saved') {
@@ -233,6 +273,17 @@ function belongsToConversion(invoice: Stripe.Invoice, record: ConversionRecord):
     invoice.metadata?.filone_conversion_id === record.conversionId &&
     invoice.metadata?.filone_invoice_role === 'first'
   );
+}
+
+function mismatchState(invoice: Stripe.Invoice, record: ConversionRecord, reason: string) {
+  return {
+    invoiceId: invoice.id,
+    amountCents: String(invoice.amount_due ?? 0),
+    approvedAmountCents: record.material.charges.firstInvoice.amountCents,
+    currency: invoice.currency ?? record.material.terms.currency,
+    reason,
+    review: 'pending' as const,
+  };
 }
 
 function storedInvoice(invoice: Stripe.Invoice, record: ConversionRecord): StoredInvoice {

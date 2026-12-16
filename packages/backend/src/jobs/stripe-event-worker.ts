@@ -49,10 +49,7 @@ import {
 import { subscriptionSuperseded } from '../lib/billing-identity.ts';
 import { cardSetupStripe, recordCheckoutCardSetup } from '../lib/contract-card-setup.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
-import {
-  conversionHoldInvoker,
-  maybeHoldConversionInvoice,
-} from '../lib/contract-conversion-invoice-hold.ts';
+import { holdCreatedInvoice } from '../lib/contract-conversion-invoice-hold.ts';
 import { getStripeClient } from '../lib/stripe-client.ts';
 import {
   GRACE_STATE_PROJECTION,
@@ -151,15 +148,12 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
       });
       return;
     }
-    case 'invoice.created': {
-      const invoice = stripeEvent.data.object as Stripe.Invoice;
-      const hold = conversionHoldInvoker(process.env.CONTRACT_CONVERSION_FUNCTION_NAME);
-      await maybeHoldConversionInvoice(invoice, {
-        ...hold,
+    case 'invoice.created':
+      await holdCreatedInvoice(stripeEvent.data.object as Stripe.Invoice, {
+        functionName: process.env.CONTRACT_CONVERSION_FUNCTION_NAME,
         retrieveSubscription: (id) => getStripeClient().subscriptions.retrieve(id),
       });
       return;
-    }
     case 'invoice.payment_succeeded': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
       handlePaymentSucceeded(invoice);

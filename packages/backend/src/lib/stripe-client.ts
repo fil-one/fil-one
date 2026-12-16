@@ -70,7 +70,13 @@ let cachedContractConversionStripe: Stripe | null = null;
 
 export function getContractConversionStripeClient(): Stripe {
   if (cachedContractConversionStripe) return cachedContractConversionStripe;
-  cachedContractConversionStripe = new Stripe(Resource.ContractConversionStripeKey.value, {
+  const key = Resource.ContractConversionStripeKey.value?.trim();
+  if (!key || key === 'unset') {
+    throw new Error(
+      'Contract conversion is not configured. A required secret is unset, and the switches stay off.',
+    );
+  }
+  cachedContractConversionStripe = new Stripe(key, {
     timeout: CONTRACT_CONVERSION_STRIPE_TIMEOUT_MS,
     maxNetworkRetries: 0,
   });

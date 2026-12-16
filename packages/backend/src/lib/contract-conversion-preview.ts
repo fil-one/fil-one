@@ -112,6 +112,21 @@ async function assertAdoptShape(
   return subscription;
 }
 
+function assertOverageProration(parsed: ParsedConversionRequest, stubDays: number): void {
+  if (parsed.extras.firstPeriod === 'comp') return;
+  if (
+    parsed.mode === 'adopt' &&
+    parsed.terms.overageEnabled &&
+    parsed.terms.proration === 'none' &&
+    stubDays > 0
+  ) {
+    refuseConversion(
+      'proration_none_unsupported',
+      'An overage contract in the middle of the month keeps the full allowance and a prorated fee. proration none is only the explicit comp first period.',
+    );
+  }
+}
+
 function assertCanPrice(parsed: ParsedConversionRequest): void {
   if (parsed.mode === 'create' && parsed.terms.proration === 'none') {
     refuseConversion(
@@ -161,6 +176,7 @@ function buildMaterial(input: {
 }): PreviewMaterial {
   const { parsed, loaded, now, meterId, adopted } = input;
   const anchor = contractAnchor(now);
+  assertOverageProration(parsed, anchor.stubDays);
   const charges = contractCharges(parsed.terms, parsed.extras, anchor, now);
   const cardOnFile = loaded.snapshot.defaultPaymentMethodId !== null;
   const held = parsed.terms.collectionMethod === 'charge_automatically' && !cardOnFile;

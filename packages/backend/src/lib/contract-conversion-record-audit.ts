@@ -4,14 +4,41 @@
 import { GetItemCommand, PutItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import type { ConversionAudit } from './contract-conversion-record.ts';
+export interface ConversionAudit {
+  orgId: string;
+  conversionId: string;
+  kind: 'intent' | 'release' | 'close' | 'handoff' | 'apply' | 'resolve' | 'hold';
+  actorId: string;
+  at: string;
+  previewHash: string;
+  requesterId: string;
+  approverId?: string;
+  attempt: number;
+  outcome: string;
+  /** Separates repeated declines, handoffs, and resolves that share an attempt. */
+  operationId?: string;
+}
+
+export function auditPut(tableName: string, item: ConversionAudit) {
+  return {
+    Put: {
+      TableName: tableName,
+      Item: marshall({ ...auditItemKey(item), ...item }, { removeUndefinedValues: true }),
+      ConditionExpression: 'attribute_not_exists(sk)',
+    },
+  };
+}
+
+function auditItemKey(item: ConversionAudit): { pk: string; sk: string } {
+  return { pk: `ORG#${item.orgId}`, sk: auditKey(item) };
+}
 
 export async function writeAudit(
   client: DynamoDBClient,
   tableName: string,
   item: ConversionAudit,
 ): Promise<void> {
-  const key = { pk: `ORG#${item.orgId}`, sk: auditKey(item) };
+  const key = auditItemKey(item);
   try {
     await client.send(
       new PutItemCommand({

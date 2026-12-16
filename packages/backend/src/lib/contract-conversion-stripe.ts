@@ -40,7 +40,7 @@ export function adaptStripe(stripe: Stripe): ConversionStripe {
           idempotency(options?.idempotencyKey),
         ),
       update: (id, params) => stripe.invoices.update(id, params),
-      finalizeInvoice: (id) => stripe.invoices.finalizeInvoice(id),
+      finalizeInvoice: (id, params) => stripe.invoices.finalizeInvoice(id, params),
       sendInvoice: (id, options) =>
         stripe.invoices.sendInvoice(id, {}, idempotency(options?.idempotencyKey)),
       pay: (id, params, options) =>

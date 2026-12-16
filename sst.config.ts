@@ -72,11 +72,13 @@ export default $config({
     const auth0MgmtRuntimeClientSecret = new sst.Secret('Auth0MgmtRuntimeClientSecret');
     const stripeSecretKey = new sst.Secret('StripeSecretKey');
     // Restricted key for the conversion function only. No value in this repo.
-    // Dom creates it and runs `sst secret set ContractConversionStripeKey`.
-    const contractConversionStripeKey = new sst.Secret('ContractConversionStripeKey');
+    // `unset` lets a stage deploy before Dom runs `sst secret set`. The
+    // conversion function treats that placeholder as missing and refuses.
+    const contractConversionStripeKey = new sst.Secret('ContractConversionStripeKey', 'unset');
     // Signs the public Checkout setup link. No value in this repo.
-    // Dom runs `sst secret set ContractCardSetupTokenKey` before a stage deploy.
-    const contractCardSetupTokenKey = new sst.Secret('ContractCardSetupTokenKey');
+    // The same placeholder lets the stage deploy. Card setup refuses while it
+    // is still `unset`. Dom replaces it with `sst secret set`.
+    const contractCardSetupTokenKey = new sst.Secret('ContractCardSetupTokenKey', 'unset');
     const stripePublishableKey = new sst.Secret('StripePublishableKey');
     const stripePriceId = new sst.Secret('StripePriceId');
     // Contract alerts DM one Slack user while that path is in testing.

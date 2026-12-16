@@ -63,6 +63,11 @@ export interface ContractConversionExtras {
   capTb: string;
   feeKind: 'flat' | 'committed_tb';
   feeTiming: 'advance';
+  /**
+   * `comp` is the explicit first full period: no stub invoice is created.
+   * Anything else prorates a mid-month fee and keeps the full allowance.
+   */
+  firstPeriod: 'stub' | 'comp';
 }
 
 export interface ParsedConversionRequest {
@@ -76,7 +81,6 @@ export interface ParsedConversionRequest {
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const INTEGER = /^(?:0|[1-9]\d*)$/;
 const POSITIVE_DECIMAL = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
-const CURRENCY = /^[a-z]{3}$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]{1,251}$/;
 const PRORATION = new Set(['create_prorations', 'none', 'always_invoice']);
 const TERM_FIELDS = [
@@ -107,6 +111,7 @@ export function parseConversionRequest(
     capTb: unknown;
     feeKind: unknown;
     feeTiming: unknown;
+    firstPeriod?: unknown;
   },
   now: Date,
 ): ParsedConversionRequest {
@@ -114,7 +119,7 @@ export function parseConversionRequest(
   if (!orgId || orgId.includes('#')) refuseConversion('invalid_input', 'orgId is required.');
   const terms = parseTerms(input.terms);
   const mode = parseMode(input.mode, terms.stripeSubscriptionId);
-  const extras = parseExtras(input, terms);
+  const extras = parseExtras(input, terms, mode);
   assertSchedule(terms, mode, now);
   return { orgId, mode, requester: input.requester, terms, extras };
 }
@@ -140,8 +145,10 @@ function parseExtras(
     capTb: unknown;
     feeKind: unknown;
     feeTiming: unknown;
+    firstPeriod?: unknown;
   },
   terms: CanonicalContractTerms,
+  mode: 'create' | 'adopt',
 ): ContractConversionExtras {
   if (input.feeTiming === 'arrears') {
     refuseConversion(
@@ -155,12 +162,8 @@ function parseExtras(
   if (input.feeKind !== 'flat' && input.feeKind !== 'committed_tb') {
     refuseConversion('invalid_input', 'feeKind must be flat or committed_tb.');
   }
-  if (
-    typeof input.capTb !== 'string' ||
-    !POSITIVE_DECIMAL.test(input.capTb) ||
-    input.capTb === '0'
-  ) {
-    refuseConversion('invalid_input', 'capTb must be a positive decimal number of terabytes.');
+  if (typeof input.capTb !== 'string' || !isWholeGbCap(input.capTb)) {
+    refuseConversion('invalid_input', 'capTb must be a positive whole number of gigabytes.');
   }
   const billingEmail = parseBillingEmail(input.billingEmail, terms.collectionMethod);
   return {
@@ -169,7 +172,34 @@ function parseExtras(
     capTb: input.capTb,
     feeKind: input.feeKind,
     feeTiming: 'advance',
+    firstPeriod: parseFirstPeriod(input.firstPeriod, mode, terms),
   };
+}
+
+/** A cap is stored in terabytes and billed in whole gigabytes. */
+function isWholeGbCap(capTb: string): boolean {
+  if (!POSITIVE_DECIMAL.test(capTb)) return false;
+  const [whole, frac = ''] = capTb.split('.');
+  const micros = BigInt(whole || '0') * 1_000_000n + BigInt((frac + '000000').slice(0, 6));
+  if (micros <= 0n) return false;
+  return (micros * 1000n) % 1_000_000n === 0n;
+}
+
+function parseFirstPeriod(
+  value: unknown,
+  mode: 'create' | 'adopt',
+  terms: CanonicalContractTerms,
+): 'stub' | 'comp' {
+  if (value === undefined) return 'stub';
+  if (value !== 'comp')
+    refuseConversion('invalid_input', 'firstPeriod must be comp when it is set.');
+  if (mode !== 'adopt' || terms.proration !== 'none') {
+    refuseConversion(
+      'comp_not_allowed',
+      'A comp first period is an adopted subscription with proration none.',
+    );
+  }
+  return 'comp';
 }
 
 function parseBillingEmail(
@@ -280,10 +310,8 @@ function parseCadence(value: unknown): 'monthly' | 'annual' {
 }
 
 function parseCurrency(value: unknown): string {
-  if (typeof value !== 'string' || !CURRENCY.test(value)) {
-    refuseConversion('invalid_input', 'currency must be a lowercase ISO code.');
-  }
-  return value;
+  if (value !== 'usd') refuseConversion('invalid_input', 'currency must be usd.');
+  return 'usd';
 }
 
 function parseDates(value: Record<string, unknown>): { start: string; end: string } {

@@ -20,6 +20,8 @@ export function adoptShapeMismatch(input: {
   now: Date;
 }): string | undefined {
   const { subscription, material, now } = input;
+  const pinned = pinnedPayment(subscription);
+  if (pinned) return pinned;
   const basic = adoptionMismatch(subscription, material.terms, material.charges.cancelAt, now);
   if (basic) return basic;
   const approved = approvedTargetMismatch(subscription, material);
@@ -88,6 +90,15 @@ function priceOf(item: Stripe.SubscriptionItem): ReusablePrice {
         }
       : null,
   };
+}
+
+function pinnedPayment(subscription: Stripe.Subscription): string | undefined {
+  const shaped = subscription as Stripe.Subscription & {
+    default_source?: string | { id?: string } | null;
+  };
+  if (shaped.default_payment_method) return 'default_payment_method';
+  if (shaped.default_source) return 'default_source';
+  return undefined;
 }
 
 function customerIdOf(value: unknown): string | undefined {

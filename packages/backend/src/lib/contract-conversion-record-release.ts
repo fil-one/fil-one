@@ -6,13 +6,17 @@
 import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
-import type { ConversionRecord, StoredInvoice } from './contract-conversion-record.ts';
+import type {
+  ConversionRecord,
+  InvoiceMismatchState,
+  StoredInvoice,
+} from './contract-conversion-record.ts';
 
 export async function rememberStoredDraft(
   client: DynamoDBClient,
   tableName: string,
   input: { orgId: string; conversionId: string; invoiceId: string; version: number },
-): Promise<'saved' | 'same' | 'other'> {
+): Promise<'saved' | 'same' | 'other' | 'lost'> {
   try {
     await client.send(
       new UpdateItemCommand({
@@ -35,7 +39,40 @@ export async function rememberStoredDraft(
     const current = await readRecord(client, tableName, input.orgId, input.conversionId);
     if (current?.draftInvoiceId === input.invoiceId) return 'same';
     if (current?.draftInvoiceId) return 'other';
-    throw error;
+    return 'lost';
+  }
+}
+
+export async function noteStoredInvoiceMismatch(
+  client: DynamoDBClient,
+  tableName: string,
+  input: {
+    orgId: string;
+    conversionId: string;
+    mismatch: InvoiceMismatchState;
+    version: number;
+  },
+): Promise<boolean> {
+  try {
+    await client.send(
+      new UpdateItemCommand({
+        TableName: tableName,
+        Key: marshall(recordKey(input.orgId, input.conversionId)),
+        ConditionExpression: '#version = :seen',
+        UpdateExpression: 'SET invoiceMismatch = :mismatch, #version = :next',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: marshall({
+          ':seen': input.version,
+          ':mismatch': input.mismatch,
+          ':next': input.version + 1,
+        }),
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!isConditional(error)) throw error;
+    const current = await readRecord(client, tableName, input.orgId, input.conversionId);
+    return current?.invoiceMismatch?.invoiceId === input.mismatch.invoiceId;
   }
 }
 
@@ -127,6 +164,7 @@ export async function finishStoredRelease(
     invoice: StoredInvoice;
     version: number;
     operationId: string;
+    invoiceMismatch?: InvoiceMismatchState;
   },
 ): Promise<boolean> {
   try {
@@ -137,7 +175,9 @@ export async function finishStoredRelease(
         ConditionExpression:
           'version = :seen AND attribute_not_exists(releasedAt) AND releasingBy = :actor AND releaseOperationId = :op',
         UpdateExpression:
-          'SET firstInvoice = :invoice, releasedBy = :actor, releasedAt = :at, version = :next REMOVE releasingBy, releasingUntil',
+          'SET firstInvoice = :invoice, releasedBy = :actor, releasedAt = :at, version = :next' +
+          (input.invoiceMismatch ? ', invoiceMismatch = :mismatch' : '') +
+          ' REMOVE releasingBy, releasingUntil',
         ExpressionAttributeValues: marshall(
           {
             ':seen': input.version,
@@ -146,6 +186,7 @@ export async function finishStoredRelease(
             ':invoice': input.invoice,
             ':op': input.operationId,
             ':next': input.version + 1,
+            ...(input.invoiceMismatch ? { ':mismatch': input.invoiceMismatch } : {}),
           },
           { removeUndefinedValues: true },
         ),
@@ -214,7 +255,8 @@ export async function clearStoredReleaseClaim(
 }
 
 function releaseOperation(record: ConversionRecord): string {
-  if (record.firstInvoice?.paymentStatus === 'uncertain' && record.releaseOperationId) {
+  // A recorded decline starts a new pay. Anything not yet reconciled keeps this id.
+  if (record.releaseOperationId && record.firstInvoice?.paymentStatus !== 'unpaid') {
     return record.releaseOperationId;
   }
   return `rel_${record.conversionId}_${record.version}`;

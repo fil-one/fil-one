@@ -20,6 +20,7 @@ export type ReleaseCollection =
 export async function collectInvoiceForRelease(
   record: ConversionRecord,
   deps: ContractConversionDeps,
+  options?: { acceptedMismatch?: boolean },
 ): Promise<ReleaseCollection> {
   const invoiceId = record.firstInvoice?.id;
   if (!invoiceId) {
@@ -27,7 +28,7 @@ export async function collectInvoiceForRelease(
   }
   const invoice = await deps.stripe.invoices.retrieve(invoiceId);
   assertThisConversion(invoice, record);
-  assertApprovedInvoice(invoice, record);
+  if (!options?.acceptedMismatch) assertApprovedInvoice(invoice, record);
   await assertLiveSubscription(record, invoice, deps);
   if (record.material.terms.collectionMethod === 'charge_automatically') {
     return collectCardInvoice(record, invoice, deps);
@@ -44,6 +45,7 @@ async function collectCardInvoice(
   let current = invoice;
   try {
     current = await finalizeHeldDraft(current, deps);
+    if (current.status === 'paid') return reconcilePaidInvoice(record, current);
     if (current.status === 'open') current = await payWithApprovedMethod(record, current, deps);
   } catch (error) {
     const kind = paymentFailureKind(error);
@@ -51,7 +53,7 @@ async function collectCardInvoice(
     return { ok: false, kind, invoiceId: invoice.id };
   }
   if (current.status !== 'paid') return { ok: false, kind: 'unpaid', invoiceId: current.id };
-  return { ok: true, id: current.id, status: current.status };
+  return reconcilePaidInvoice(record, current);
 }
 
 async function finalizeHeldDraft(
@@ -60,7 +62,7 @@ async function finalizeHeldDraft(
 ): Promise<Stripe.Invoice> {
   if (invoice.status !== 'draft') return invoice;
   await deps.stripe.invoices.update(invoice.id, { auto_advance: false });
-  return deps.stripe.invoices.finalizeInvoice(invoice.id);
+  return deps.stripe.invoices.finalizeInvoice(invoice.id, { auto_advance: false });
 }
 
 async function payWithApprovedMethod(
@@ -99,8 +101,28 @@ function approvedPaymentMethod(record: ConversionRecord): string | undefined {
 }
 
 function paymentMethodId(invoice: Stripe.Invoice): string | undefined {
-  const method = invoice.default_payment_method;
-  if (typeof method === 'string') return method;
+  const paid = invoice as Stripe.Invoice & {
+    payments?: {
+      data?: { payment?: { payment_intent?: unknown; charge?: unknown } }[];
+    };
+  };
+  const payments = paid.payments?.data ?? [];
+  for (const entry of payments) {
+    const method = methodOn(entry.payment?.payment_intent) ?? methodOn(entry.payment?.charge);
+    if (method) return method;
+  }
+  const legacy = invoice as Stripe.Invoice & {
+    payment_intent?: unknown;
+    charge?: unknown;
+  };
+  return methodOn(legacy.payment_intent) ?? methodOn(legacy.charge);
+}
+
+function methodOn(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  if (!('payment_method' in value)) return undefined;
+  const method = value.payment_method;
+  if (typeof method === 'string' && method) return method;
   if (method && typeof method === 'object' && 'id' in method && typeof method.id === 'string') {
     return method.id;
   }
@@ -115,7 +137,7 @@ async function sendEmailedInvoice(
   let current = invoice;
   if (current.status === 'draft') {
     await deps.stripe.invoices.update(current.id, { auto_advance: false });
-    current = await deps.stripe.invoices.finalizeInvoice(current.id);
+    current = await deps.stripe.invoices.finalizeInvoice(current.id, { auto_advance: false });
   }
   if (record.firstInvoice?.sentAt) return { ok: true, id: current.id, status: current.status };
   try {

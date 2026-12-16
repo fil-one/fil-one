@@ -38,6 +38,7 @@ const extras = {
   capTb: '10',
   feeKind: 'flat' as const,
   feeTiming: 'advance' as const,
+  firstPeriod: 'stub' as const,
 };
 
 describe('contract anchor', () => {
@@ -52,6 +53,9 @@ describe('contract anchor', () => {
     const charges = contractCharges(terms(), extras, anchor, NOW);
     expect(charges.stubFeeCents).toBe('65806');
     expect(charges.stubIncludedTb).toBe('10');
+    expect(charges.firstInvoice.lines[0]?.description).toBe(
+      'Contract fee for the rest of the signing month (17/31 days), includes 10 TB',
+    );
     const withoutOverage = contractCharges(
       terms({ overageEnabled: false, overageCentsPerTbMonth: null }),
       extras,
@@ -60,6 +64,9 @@ describe('contract anchor', () => {
     );
     expect(withoutOverage.stubFeeCents).toBe('65806');
     expect(withoutOverage.stubIncludedTb).toBe('5.483871');
+    expect(withoutOverage.firstInvoice.lines[0]?.description).toBe(
+      'Contract fee for the rest of the signing month (17/31 days)',
+    );
   });
 
   it('has no stub on the 1st at or before 08:00 Phoenix', () => {

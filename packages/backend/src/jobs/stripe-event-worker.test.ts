@@ -56,6 +56,22 @@ vi.mock('../lib/stripe-client.ts', () => ({
     (err as { code?: string } | null)?.code === 'resource_missing',
 }));
 
+const { mockLambdaSend } = vi.hoisted(() => ({ mockLambdaSend: vi.fn() }));
+
+vi.mock('@aws-sdk/client-lambda', () => ({
+  LambdaClient: class {
+    send(command: unknown) {
+      return mockLambdaSend(command);
+    }
+  },
+  InvokeCommand: class {
+    input: unknown;
+    constructor(input: unknown) {
+      this.input = input;
+    }
+  },
+}));
+
 const mockStartDeletion = vi.fn(async (_params: unknown) => undefined);
 vi.mock('../lib/deletion-from-stripe.ts', () => ({
   startDeletionFromStripe: (params: unknown) => mockStartDeletion(params),
@@ -275,6 +291,8 @@ describe('stripe-event-worker handler', () => {
     mockSyncTenantStatusInProvisionedNetworks.mockReset();
     mockSyncTenantStatusInProvisionedNetworks.mockResolvedValue([]);
     mockStartDeletion.mockReset();
+    mockLambdaSend.mockReset();
+    delete process.env.CONTRACT_CONVERSION_FUNCTION_NAME;
     reportMetricMock.mockReset();
   });
 
@@ -3625,6 +3643,61 @@ describe('stripe-event-worker handler', () => {
       expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
       expect(mockSubscriptionsList).not.toHaveBeenCalled();
       expect(mockStartDeletion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('invoice.created', () => {
+    it('reads the subscription once and does not invoke for an ordinary invoice', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(mockSubscription());
+
+      await deliver();
+
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(mockLambdaSend).not.toHaveBeenCalled();
+    });
+
+    it('alerts when the hold reports a first-invoice mismatch', async () => {
+      process.env.CONTRACT_CONVERSION_FUNCTION_NAME = 'contract-conversion';
+      setupStripeEvent('invoice.created', {
+        ...mockInvoice(),
+        id: 'in_held',
+        subscription: MOCK_SUBSCRIPTION_ID,
+      });
+      mockSubscriptionsRetrieve.mockResolvedValue(
+        mockSubscription({
+          metadata: {
+            userId: MOCK_USER_ID,
+            orgId: MOCK_ORG_ID,
+            filone_conversion_id: 'cc_any',
+          },
+        }),
+      );
+      mockLambdaSend.mockResolvedValue({
+        Payload: Buffer.from(JSON.stringify({ ok: true, held: true, alert: 'amount' })),
+      });
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await deliver();
+
+      expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(1);
+      expect(mockLambdaSend).toHaveBeenCalledTimes(1);
+      expect(warned).toHaveBeenCalledWith(
+        '[contract-billing] alert',
+        expect.objectContaining({
+          kind: 'first_invoice_mismatch',
+          eventType: 'invoice.created',
+          orgId: MOCK_ORG_ID,
+          subscriptionId: MOCK_SUBSCRIPTION_ID,
+          invoiceId: 'in_held',
+          reason: 'amount',
+        }),
+      );
+      warned.mockRestore();
     });
   });
 });

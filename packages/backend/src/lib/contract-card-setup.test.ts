@@ -415,13 +415,16 @@ describe('contract card setup', () => {
     expect(calls).toStrictEqual([]);
   });
 
-  it('refuses a token for a conversion that is not waiting for a card', async () => {
-    seed({ state: 'succeeded' });
-    await expect(startContractCardSetup(startInput(token()))).rejects.toMatchObject({
-      code: 'conversion_in_progress',
-    });
-    expect(calls).toStrictEqual([]);
-  });
+  it.each(['succeeded', 'closed', 'abandoned', 'superseded'])(
+    'refuses a token when the conversion is %s',
+    async (state) => {
+      seed({ state });
+      await expect(startContractCardSetup(startInput(token()))).rejects.toMatchObject({
+        code: 'conversion_in_progress',
+      });
+      expect(calls).toStrictEqual([]);
+    },
+  );
 
   it('answers the return page without saving a card', async () => {
     // The handler returns the structured result. The type also allows a raw string.

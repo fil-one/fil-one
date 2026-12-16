@@ -1,0 +1,76 @@
+// Reads one conversion. A draft that is still waiting is reported here.
+// The daily reminder that it is waiting is not built.
+
+import { cardSetupLink } from './contract-card-setup-token.ts';
+import type { ContractConversionDeps } from './contract-conversion-deps.ts';
+import {
+  conversionStore,
+  type ConversionRecord,
+  type StoredInvoice,
+} from './contract-conversion-record.ts';
+import { refuseConversion } from './contract-conversion-terms.ts';
+
+export interface StatusSuccess {
+  ok: true;
+  action: 'status';
+  state: ConversionRecord['state'];
+  attempt: number;
+  completedSteps: string[];
+  lastFailedStep: string | null;
+  anythingWritten: boolean;
+  safeToClose: boolean;
+  outcomeUncertain: boolean;
+  stripeSubscriptionId: string | null;
+  heldForCard: boolean;
+  cardReady: boolean;
+  cardSetupUrl: string | null;
+  firstInvoice: StoredInvoice | null;
+  invoiceMismatch: ConversionRecord['invoiceMismatch'] | null;
+}
+
+export async function statusContractConversion(
+  input: { orgId: string; backendConversionId: string },
+  deps: ContractConversionDeps,
+): Promise<StatusSuccess> {
+  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  return {
+    ok: true,
+    action: 'status',
+    state: record.state,
+    attempt: record.attempt,
+    completedSteps: record.completedSteps,
+    lastFailedStep: record.lastFailedStep ?? null,
+    anythingWritten: record.anythingWritten,
+    safeToClose: record.safeToClose,
+    outcomeUncertain: record.outcomeUncertain,
+    stripeSubscriptionId: record.stripeSubscriptionId ?? null,
+    heldForCard: record.material.card.held && !record.cardPaymentMethodId,
+    cardReady: Boolean(record.cardPaymentMethodId),
+    cardSetupUrl: cardSetupLink({
+      secret: usableSecret(deps.cardSetupTokenSecret),
+      baseUrl: deps.cardSetupBaseUrl,
+      enabled: deps.cardConversionEnabled,
+      record,
+      now: deps.now,
+    }),
+    firstInvoice: record.firstInvoice ?? null,
+    invoiceMismatch: record.invoiceMismatch ?? null,
+  };
+}
+
+function usableSecret(secret: string | undefined): string | undefined {
+  if (!secret || secret === 'unset') return undefined;
+  return secret;
+}
+
+async function requireRecord(
+  orgId: string,
+  conversionId: string,
+  deps: ContractConversionDeps,
+): Promise<ConversionRecord> {
+  const record = await conversionStore(deps.dynamo, deps.billingTableName).get(orgId, conversionId);
+  if (!record || record.orgId !== orgId) {
+    refuseConversion('conversion_not_found', 'No conversion was stored for that id.');
+  }
+  return record;
+}
