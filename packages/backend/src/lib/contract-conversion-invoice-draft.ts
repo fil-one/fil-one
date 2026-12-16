@@ -17,6 +17,7 @@ import {
   adoptedStubChoice,
   assertInvoicesSafe,
   draftQualifiesForHold,
+  type DraftSelection,
 } from './contract-conversion-invoice-preflight.ts';
 import {
   invoiceMatchesApproved,
@@ -82,13 +83,13 @@ async function holdAdoptedDraft(
   if (selection.refusal) refuseConversion(selection.refusal.code, selection.refusal.message);
   const draftId = selection.selectedInvoiceId;
   if (!draftId) {
-    await createApprovedStub(subscriptionId, record, deps);
+    await createApprovedStub(subscriptionId, record, deps, selection);
     return;
   }
   const draft = await deps.stripe.invoices.retrieve(draftId);
   const lines = await loadInvoiceLines(draft, deps);
   if (!draftQualifiesForHold(draft, lines, record)) {
-    await createApprovedStub(subscriptionId, record, deps);
+    await createApprovedStub(subscriptionId, record, deps, selection);
     return;
   }
   await assertApprovedPeriodClear(record, subscriptionId, draft.id, deps);
@@ -101,11 +102,47 @@ async function createApprovedStub(
   subscriptionId: string,
   record: ConversionRecord,
   deps: ContractConversionDeps,
+  earlier: DraftSelection,
 ): Promise<void> {
   const again = await adoptedStubChoice(record, deps, subscriptionId);
   if (again.refusal) refuseConversion(again.refusal.code, again.refusal.message);
+  if (again.selectedInvoiceId) {
+    await adoptSelectedDraft(subscriptionId, record, deps, again.selectedInvoiceId);
+    return;
+  }
+  if (choiceGainedADraft(earlier, again)) {
+    refuseConversion('invoice_already_exists', 'A draft is already open on this subscription.');
+  }
   await assertApprovedPeriodClear(record, subscriptionId, undefined, deps);
   await createHeldInvoice(record, subscriptionId, deps);
+}
+
+async function adoptSelectedDraft(
+  subscriptionId: string,
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+  invoiceId: string,
+): Promise<void> {
+  const draft = await deps.stripe.invoices.retrieve(invoiceId);
+  const lines = await loadInvoiceLines(draft, deps);
+  if (!draftQualifiesForHold(draft, lines, record)) {
+    refuseConversion('invoice_already_exists', 'A draft is already open on this subscription.');
+  }
+  await assertApprovedPeriodClear(record, subscriptionId, draft.id, deps);
+  await checkpointDraft(record, draft.id, deps);
+  const held = await holdDraftInvoice(draft, record, deps);
+  record.firstInvoice = await finishDraft(held, record, deps);
+}
+
+function choiceGainedADraft(earlier: DraftSelection, again: DraftSelection): boolean {
+  return (
+    gained(earlier.freezeInvoiceIds, again.freezeInvoiceIds) ||
+    gained(earlier.relatedInvoiceIds, again.relatedInvoiceIds)
+  );
+}
+
+function gained(left: readonly string[], right: readonly string[]): boolean {
+  return right.some((id) => !left.includes(id));
 }
 
 async function holdDraftInvoice(

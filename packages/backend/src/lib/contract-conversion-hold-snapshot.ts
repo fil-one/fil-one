@@ -33,10 +33,9 @@ export function sameHoldEvidence(
   const held = stored.firstInvoice;
   const recorded = stored.holdSnapshot;
   if (stored.invoiceHeld !== true || held?.waitingForRelease !== true || !recorded) return false;
-  // The hold was of a draft. A later release can read the same invoice after it was finalized.
-  if (recorded.status !== undefined && recorded.status !== null && recorded.status !== 'draft') {
-    return false;
-  }
+  // The stored hold is a draft. A later release can read the invoice after finalize.
+  if (recorded.status !== 'draft' || recorded.autoAdvance !== false) return false;
+  if (snapshot.autoAdvance !== false) return false;
   if (!recorded.snapshotDigest || recorded.snapshotDigest !== snapshot.snapshotDigest) return false;
   if (!sameLines(recorded.lines, snapshot.lines)) return false;
   return (
@@ -67,7 +66,13 @@ function snapshotAgrees(snapshot: HoldReadBack, invoice: StoredInvoice): boolean
     snapshot.invoiceId === invoice.id &&
     snapshot.amountCents === invoice.amountCents &&
     snapshot.currency === invoice.currency &&
-    (snapshot.dueDate ?? null) === (invoice.dueDate ?? null) &&
+    dueDatesAgree(snapshot, invoice) &&
     snapshot.autoAdvance === false
   );
+}
+
+function dueDatesAgree(snapshot: HoldReadBack, invoice: StoredInvoice): boolean {
+  // Finalize sets due_date. That is not a change to the held draft.
+  if (snapshot.status !== 'draft') return true;
+  return (snapshot.dueDate ?? null) === (invoice.dueDate ?? null);
 }

@@ -38,13 +38,15 @@ export async function assertReviewedSnapshot(
   const amount = String(invoice.amount_due ?? '');
   const total =
     invoice.total === undefined || invoice.total === null ? amount : String(invoice.total);
+  const compared =
+    invoice.status && invoice.status !== 'draft' ? { ...invoice, due_date: null } : invoice;
   if (
     invoice.id !== reviewed.invoiceId ||
     amount !== reviewed.amountCents ||
     total !== reviewed.amountCents ||
     invoice.currency !== reviewed.currency ||
     invoiceLineFingerprint(lines) !== reviewed.lineFingerprint ||
-    invoiceSnapshotDigest(invoice, lines) !== reviewed.snapshotDigest
+    invoiceSnapshotDigest(compared, lines) !== reviewed.snapshotDigest
   ) {
     refuseConversion(
       'invoice_changed',

@@ -61,8 +61,14 @@ export async function repairReleaseAudit(
     at: fresh.releasedAt,
     outcome: 'released',
     attempt: fresh.attempt,
-    operationId: fresh.releaseOperationId,
+    operationId: followupOperationId(fresh, fresh.releaseOperationId),
   });
+}
+
+export function followupOperationId(record: ConversionRecord, base: string): string {
+  const digest =
+    record.invoiceMismatch?.snapshotDigest ?? record.approvedCorrection?.snapshotDigest;
+  return digest ? `${base}-${digest}` : base;
 }
 
 export async function requireReviewedDigest(

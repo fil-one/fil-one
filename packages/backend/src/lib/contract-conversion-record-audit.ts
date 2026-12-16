@@ -90,7 +90,7 @@ export async function writeAudit(
     const existing = await client.send(
       new GetItemCommand({ TableName: tableName, Key: marshall(key), ConsistentRead: true }),
     );
-    if (existing.Item && sameAudit(unmarshall(existing.Item), writing)) return;
+    if (existing.Item && auditMatchesWinner(unmarshall(existing.Item), writing)) return;
     throw error;
   }
 }
@@ -117,6 +117,11 @@ async function replayedAudit(
 function auditKey(item: ConversionAudit): string {
   const operation = item.operationId ?? `${item.kind}-${item.attempt}-${item.outcome}`;
   return `CONTRACT_AUDIT#${item.conversionId}#${item.kind}#${item.attempt}#${item.outcome}#${operation}`;
+}
+
+function auditMatchesWinner(existing: Record<string, unknown>, item: ConversionAudit): boolean {
+  const winnerAt = typeof existing.at === 'string' ? existing.at : item.at;
+  return sameAudit(existing, { ...item, at: winnerAt });
 }
 
 function sameAudit(existing: Record<string, unknown>, item: ConversionAudit): boolean {

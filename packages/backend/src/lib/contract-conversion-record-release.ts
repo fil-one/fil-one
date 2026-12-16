@@ -7,6 +7,7 @@ import { GetItemCommand, UpdateItemCommand, type DynamoDBClient } from '@aws-sdk
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 
 import { sameHoldEvidence, type HoldReadBack } from './contract-conversion-hold-snapshot.ts';
+import { releaseReady, reviewedStillPending } from './contract-conversion-release-ready.ts';
 import { samePendingMismatch } from './contract-conversion-mismatch-equal.ts';
 import type {
   ConversionRecord,
@@ -129,20 +130,27 @@ export async function noteStoredInvoiceMismatch(
 export async function clearStoredInvoiceMismatch(
   client: DynamoDBClient,
   tableName: string,
-  input: { orgId: string; conversionId: string; version: number },
+  input: {
+    orgId: string;
+    conversionId: string;
+    version: number;
+    correction?: ConversionRecord['approvedCorrection'];
+  },
 ): Promise<boolean> {
+  const keep = input.correction ? ', approvedCorrection = :correction' : '';
   try {
     await client.send(
       new UpdateItemCommand({
         TableName: tableName,
         Key: marshall(recordKey(input.orgId, input.conversionId)),
         ConditionExpression: '#version = :seen AND invoiceMismatch.#review = :pending',
-        UpdateExpression: 'SET #version = :next REMOVE invoiceMismatch',
+        UpdateExpression: `SET #version = :next${keep} REMOVE invoiceMismatch`,
         ExpressionAttributeNames: { '#version': 'version', '#review': 'review' },
         ExpressionAttributeValues: marshall({
           ':seen': input.version,
           ':pending': 'pending',
           ':next': input.version + 1,
+          ...(input.correction ? { ':correction': input.correction } : {}),
         }),
       }),
     );
@@ -264,8 +272,6 @@ export async function beginStoredRelease(
     actorId: string;
     now: Date;
     evidence?: HoldReadBack;
-    /** The fresh invoice now matches the approved first invoice, so the old mismatch snapshot is stale. */
-    matchesApproved?: boolean;
     reviewed?: {
       invoiceId: string;
       amountCents: string;
@@ -278,7 +284,7 @@ export async function beginStoredRelease(
   const current = await readRecord(client, tableName, input.orgId, input.conversionId);
   if (!current) return 'unavailable';
   if (current.releasedAt) return 'already';
-  if (!releaseReady(current, input.evidence, input.reviewed, input.matchesApproved)) {
+  if (!releaseReady(current, input.evidence, input.reviewed)) {
     return 'unavailable';
   }
   if (input.reviewed && !reviewedStillPending(current, input.reviewed)) return 'unavailable';
@@ -448,45 +454,6 @@ function releaseOperation(record: ConversionRecord): string {
     if (!declined || record.releasingBy) return record.releaseOperationId;
   }
   return `rel_${record.conversionId}_${record.version}`;
-}
-
-function releaseReady(
-  record: ConversionRecord,
-  evidence: HoldReadBack | undefined,
-  reviewed: { invoiceId: string; amountCents: string; snapshotDigest: string } | undefined,
-  matchesApproved: boolean | undefined,
-): boolean {
-  if (!evidence || record.invoiceMismatch?.review === 'rejected') return false;
-  if (record.state !== 'succeeded' || !record.firstInvoice || !record.holdSnapshot) return false;
-  if (sameHoldEvidence(record, record.firstInvoice, evidence)) return true;
-  if (matchesApproved === true && evidence.invoiceId === record.firstInvoice.id) return true;
-  if (!reviewed) return false;
-  return (
-    evidence.invoiceId === reviewed.invoiceId &&
-    evidence.amountCents === reviewed.amountCents &&
-    evidence.snapshotDigest === reviewed.snapshotDigest
-  );
-}
-
-function reviewedStillPending(
-  record: ConversionRecord,
-  reviewed: {
-    invoiceId: string;
-    amountCents: string;
-    currency: string;
-    lineFingerprint: string;
-    snapshotDigest: string;
-  },
-): boolean {
-  const mismatch = record.invoiceMismatch;
-  return (
-    mismatch?.review === 'pending' &&
-    mismatch.invoiceId === reviewed.invoiceId &&
-    mismatch.amountCents === reviewed.amountCents &&
-    mismatch.currency === reviewed.currency &&
-    mismatch.lineFingerprint === reviewed.lineFingerprint &&
-    mismatch.snapshotDigest === reviewed.snapshotDigest
-  );
 }
 
 function recordKey(orgId: string, conversionId: string) {

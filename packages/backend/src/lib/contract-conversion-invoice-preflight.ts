@@ -342,6 +342,9 @@ export function draftQualifiesForHold(
     record.stripeSubscriptionId ?? record.material.terms.stripeSubscriptionId ?? undefined;
   if (subscriptionId && invoiceSubscriptionId(invoice) !== subscriptionId) return false;
   const owner = invoice.metadata?.filone_conversion_id;
+  // A foreign id is refused before the full-period branch. Planning, recovery,
+  // the write recheck, and the hold read-back all use this predicate.
+  if (owner && owner !== record.conversionId) return false;
   if (record.material.charges.firstInvoiceKind === 'full_period') {
     return isCycleCandidate(invoice, lines, record);
   }
@@ -387,6 +390,8 @@ export function isRelatedDraft(
 }
 
 function approvedFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord): boolean {
+  // A manual invoice item is not Stripe's cycle fee, even on the approved price.
+  if (manualInvoiceItem(line)) return false;
   const price = line.pricing?.price_details?.price;
   const item = line.parent?.subscription_item_details?.subscription_item;
   const priceMatches = typeof price === 'string' && price === record.feePriceId;
@@ -395,6 +400,11 @@ function approvedFeeLine(line: Stripe.InvoiceLineItem, record: ConversionRecord)
   const start = unix(record.material.charges.firstInvoice.periodStart);
   const end = unix(record.material.charges.firstInvoice.periodEnd);
   return line.period?.start === start && line.period?.end === end;
+}
+
+function manualInvoiceItem(line: Stripe.InvoiceLineItem): boolean {
+  const invoiceItem = line.parent?.invoice_item_details?.invoice_item;
+  return typeof invoiceItem === 'string' && invoiceItem.length > 0;
 }
 
 function manualFeeCovers(lines: Stripe.InvoiceLineItem[], record: ConversionRecord): boolean {

@@ -1,7 +1,8 @@
 // Invoke-only entry point for a contract conversion. There is no function URL
 // and no API route. The Customer Usage Dashboard calls it with lambda:Invoke,
-// once its role is allowed to. Apply, release, and holding an invoice are
-// switched off unless CONTRACT_CONVERSION_APPLY_ENABLED is exactly "true".
+// once its role is allowed to. Apply and release stay off unless
+// CONTRACT_CONVERSION_APPLY_ENABLED is exactly "true". Holding an invoice that
+// is already waiting still runs while apply is off.
 //
 // Returns `{ ok: true, ... }` or `{ ok: false, code, message, reasons }`.
 // A failed apply also returns the step and the attempt. A close refusal

@@ -12,26 +12,32 @@ export async function zeroDollarSettlement(
   invoice: Stripe.Invoice,
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; id: string; status: string | null }> {
-  if (
-    (invoice.amount_due ?? 0) !== 0 ||
-    (invoice.amount_remaining ?? 0) !== 0 ||
-    (invoice.total ?? 0) !== 0 ||
-    (invoice.amount_paid ?? 0) !== 0
-  ) {
+  if (!explicitZeroInvoice(invoice)) {
     refuseConversion('invoice_amount_mismatch', 'The zero invoice is not settled at zero.');
   }
   if (invoice.status !== 'paid' && invoice.status !== 'open') {
     refuseConversion('invoice_amount_mismatch', 'The zero invoice is not settled.');
   }
   const payments = await allPayments(invoice, deps);
-  const allocated = payments.some((entry) => {
+  for (const entry of payments) {
     const amount = amountPaid(entry);
-    return entry.status === 'paid' || (amount !== undefined && amount !== 0);
-  });
-  if (allocated) {
-    refuseConversion('invoice_amount_mismatch', 'The zero invoice has a payment allocation.');
+    if (typeof entry.status !== 'string' || amount === undefined) {
+      refuseConversion('invoice_amount_mismatch', 'The invoice payments could not be read.');
+    }
+    if (entry.status === 'paid' || amount !== 0) {
+      refuseConversion('invoice_amount_mismatch', 'The zero invoice has a payment allocation.');
+    }
   }
   return { ok: true, id: invoice.id, status: invoice.status };
+}
+
+function explicitZeroInvoice(invoice: Stripe.Invoice): boolean {
+  return (
+    invoice.amount_due === 0 &&
+    invoice.amount_remaining === 0 &&
+    invoice.total === 0 &&
+    invoice.amount_paid === 0
+  );
 }
 
 export async function allPayments(

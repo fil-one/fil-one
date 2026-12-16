@@ -119,7 +119,10 @@ export async function resolveContractConversion(
     record.orgId,
     record.conversionId,
   );
-  if (stored?.resolveResult && stored.state === state) return stored.resolveResult;
+  if (stored?.resolveResult && stored.state === state) {
+    await assertStoredTerminal(deps.dynamo, deps.billingTableName, stored, 'resolve');
+    return stored.resolveResult;
+  }
   if (!finished) {
     refuseConversion('resolve_conflict', 'The conversion changed before it could be resolved.');
   }

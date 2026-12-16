@@ -25,7 +25,7 @@ import { refuseConversion } from './contract-conversion-terms.ts';
 const SEND_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function assertSendWindow(record: ConversionRecord, now: Date): void {
-  if (record.emailSendState !== 'uncertain') return;
+  if (record.emailSendState !== 'uncertain' && record.emailSendState !== 'prepared') return;
   const preparedAt = Date.parse(record.emailSendPreparedAt ?? '');
   if (!Number.isFinite(preparedAt) || now.getTime() - preparedAt > SEND_WINDOW_MS) {
     refuseConversion(

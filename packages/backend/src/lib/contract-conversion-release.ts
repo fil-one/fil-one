@@ -102,11 +102,11 @@ async function collectCardInvoice(
       return reconcilePaidInvoice(record, current, deps, reviewed);
     }
     if (current.status === 'open') {
-      await assertOwnReleaseClaim(record, deps);
       if (record.stripeSubscriptionId) {
         await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
       }
       await assertReleaseCard(record, deps);
+      await assertOwnReleaseClaim(record, deps);
       current = await payWithApprovedMethod(record, current, deps);
     }
   } catch (error) {
@@ -346,12 +346,12 @@ async function sendEmailedInvoice(
     );
   }
   try {
-    await assertOwnReleaseClaim(record, deps);
     if (record.stripeSubscriptionId) {
       await assertClearExcept(record, record.stripeSubscriptionId, current.id, deps);
     }
     const sendAt = deps.clock?.() ?? deps.now;
     assertSendWindow(record, sendAt);
+    await assertOwnReleaseClaim(record, deps);
     current = await deps.stripe.invoices.sendInvoice(current.id, {
       idempotencyKey: operationId,
     });
@@ -393,21 +393,47 @@ async function assertOwnReleaseClaim(
   }
 }
 
+export async function keepApprovedCorrection(
+  record: ConversionRecord,
+  deps: ContractConversionDeps,
+  correction: NonNullable<ConversionRecord['approvedCorrection']>,
+): Promise<void> {
+  await clearPendingMismatch(record, deps, correction);
+}
+
 async function clearPendingMismatch(
   record: ConversionRecord,
   deps: ContractConversionDeps,
+  correction?: NonNullable<ConversionRecord['approvedCorrection']>,
 ): Promise<void> {
-  if (record.invoiceMismatch?.review !== 'pending') return;
+  const mismatch = record.invoiceMismatch;
+  if (mismatch?.review !== 'pending') return;
+  const kept = correction ?? approvedCorrection(mismatch);
   const cleared = await conversionStore(deps.dynamo, deps.billingTableName).clearInvoiceMismatch({
     orgId: record.orgId,
     conversionId: record.conversionId,
     version: record.version,
+    ...(kept ? { correction: kept } : {}),
   });
   if (!cleared) {
     refuseConversion('release_not_ready', 'The invoice review changed before release.');
   }
+  if (kept) record.approvedCorrection = kept;
   delete record.invoiceMismatch;
   record.version += 1;
+}
+
+function approvedCorrection(
+  mismatch: NonNullable<ConversionRecord['invoiceMismatch']>,
+): ConversionRecord['approvedCorrection'] {
+  if (!mismatch.currency || !mismatch.lineFingerprint || !mismatch.snapshotDigest) return undefined;
+  return {
+    invoiceId: mismatch.invoiceId,
+    amountCents: mismatch.amountCents,
+    currency: mismatch.currency,
+    lineFingerprint: mismatch.lineFingerprint,
+    snapshotDigest: mismatch.snapshotDigest,
+  };
 }
 
 function payKey(record: ConversionRecord, invoiceId: string): string {

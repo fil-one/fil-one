@@ -8,6 +8,7 @@ import { adoptShapeMismatch } from './contract-conversion-adopt-check.ts';
 import { assertCreatedSubscription } from './contract-conversion-create-subscription.ts';
 import { activeMeterId } from './contract-conversion-prices.ts';
 import type { ConversionRecord } from './contract-conversion-record.ts';
+import { UnreadableStripePage } from './contract-conversion-pages.ts';
 import { listExpandedSubscriptionItems } from './contract-conversion-subscription-items.ts';
 import { refuseConversion } from './contract-conversion-terms.ts';
 
@@ -20,6 +21,20 @@ export async function recheckLiveSubscription(
     return;
   }
   await assertApprovedShape(record, deps, liveAutomaticTax(record));
+}
+
+async function listedItems(
+  subscriptionId: string,
+  deps: ContractConversionDeps,
+): Promise<Awaited<ReturnType<typeof listExpandedSubscriptionItems>>> {
+  try {
+    return await listExpandedSubscriptionItems(subscriptionId, deps);
+  } catch (error) {
+    if (error instanceof UnreadableStripePage) {
+      refuseConversion('adopt_shape_mismatch', 'The subscription items could not be read.');
+    }
+    throw error;
+  }
 }
 
 function liveAutomaticTax(record: ConversionRecord): boolean | 'either' | undefined {
@@ -39,7 +54,7 @@ export async function assertApprovedShape(
     refuseConversion('invalid_subscription_id', 'Adopt mode needs a subscription id.');
   }
   const subscription = await deps.stripe.subscriptions.retrieve(subscriptionId);
-  const items = await listExpandedSubscriptionItems(subscriptionId, deps);
+  const items = await listedItems(subscriptionId, deps);
   const meterId = await activeMeterId(deps);
   const mismatch = adoptShapeMismatch({
     subscription,

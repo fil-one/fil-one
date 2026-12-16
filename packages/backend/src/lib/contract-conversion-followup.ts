@@ -9,6 +9,7 @@
 import type { ContractActorInput, ContractConversionDeps } from './contract-conversion-deps.ts';
 import { holdContractInvoice } from './contract-conversion-hold-invoice.ts';
 import {
+  followupOperationId,
   isClearFailure,
   rejectStoredMismatch,
   repairRejected,
@@ -17,10 +18,15 @@ import {
 } from './contract-conversion-release-repair.ts';
 import {
   holdReadBack,
+  invoiceLineFingerprint,
   invoiceMatchesApproved,
   loadInvoiceLines,
 } from './contract-conversion-invoice-match.ts';
-import { collectInvoiceForRelease, type ReviewedInvoice } from './contract-conversion-release.ts';
+import {
+  collectInvoiceForRelease,
+  keepApprovedCorrection,
+  type ReviewedInvoice,
+} from './contract-conversion-release.ts';
 import {
   conversionStore,
   type ConversionAudit,
@@ -30,6 +36,7 @@ import {
 import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
 export { holdContractInvoice };
+export { handoffContractConversion } from './contract-conversion-handoff.ts';
 
 export async function releaseFirstInvoice(
   input: {
@@ -58,22 +65,19 @@ export async function releaseFirstInvoice(
       'A review needs the digest of the invoice that was reviewed.',
     );
   }
+  const already = await releasedBeforeReads(record, input, deps);
+  if (already) return already;
   const rejected = await decideMismatchReview(record, input, deps);
   if (rejected) return rejected;
   const store = conversionStore(deps.dynamo, deps.billingTableName);
   const reviewed = reviewedBinding(record, input);
   const evidence = await releaseEvidence(record, deps);
-  const matchesApproved =
-    record.invoiceMismatch?.review === 'pending' && !input.review
-      ? await pendingResolved(record, deps)
-      : false;
   const begun = await store.beginRelease({
     orgId: record.orgId,
     conversionId: record.conversionId,
     actorId: input.actor.id,
     now: deps.now,
     ...(evidence ? { evidence } : {}),
-    ...(matchesApproved ? { matchesApproved } : {}),
     ...(reviewed ? { reviewed } : {}),
   });
   if (begun === 'already') {
@@ -85,6 +89,27 @@ export async function releaseFirstInvoice(
     refuseConversion('release_not_ready', 'Release needs a succeeded apply and a waiting invoice.');
   }
   return finishClaimedRelease(record, input.actor.id, deps, reviewed);
+}
+
+async function releasedBeforeReads(
+  record: ConversionRecord,
+  input: { review?: 'release' | 'reject' },
+  deps: ContractConversionDeps,
+): Promise<
+  { ok: true; action: 'release'; invoiceId: string; waitingForRelease: false } | undefined
+> {
+  if (input.review === 'reject') return undefined;
+  const released =
+    Boolean(record.releasedAt) ||
+    Boolean(record.firstInvoice?.releasedAt) ||
+    record.invoiceMismatch?.review === 'released';
+  if (!released) return undefined;
+  await repairReleaseAudit(record, deps);
+  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
+    record.orgId,
+    record.conversionId,
+  );
+  return releasedView(fresh ?? record);
 }
 
 async function releaseEvidence(
@@ -100,19 +125,27 @@ async function releaseEvidence(
 async function pendingResolved(
   record: ConversionRecord,
   deps: ContractConversionDeps,
-): Promise<boolean> {
+): Promise<NonNullable<ConversionRecord['approvedCorrection']> | undefined> {
   const mismatch = record.invoiceMismatch;
-  if (!mismatch) return false;
+  if (!mismatch) return undefined;
   if (
     mismatch.reason === 'stripe_already_invoiced' ||
     mismatch.reason === 'invoice_already_exists' ||
     mismatch.reason === 'adopted_invoice_ambiguous'
   ) {
-    return false;
+    return undefined;
   }
   const invoice = await deps.stripe.invoices.retrieve(mismatch.invoiceId);
   const lines = await loadInvoiceLines(invoice, deps);
-  return invoiceMatchesApproved(invoice, record, lines);
+  if (!invoiceMatchesApproved(invoice, record, lines)) return undefined;
+  const evidence = holdReadBack(invoice, lines);
+  return {
+    invoiceId: evidence.invoiceId,
+    amountCents: evidence.amountCents,
+    currency: evidence.currency,
+    lineFingerprint: invoiceLineFingerprint(lines),
+    snapshotDigest: evidence.snapshotDigest,
+  };
 }
 
 function reviewedBinding(
@@ -159,10 +192,6 @@ async function decideMismatchReview(
   deps: ContractConversionDeps,
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
   const mismatch = record.invoiceMismatch;
-  if (input.review === 'release' && (record.releasedAt || mismatch?.review === 'released')) {
-    await repairReleaseAudit(record, deps);
-    return undefined;
-  }
   if (mismatch?.review === 'rejected') return rejectedReview(record, input, mismatch, deps);
   if (!mismatch || mismatch.review !== 'pending') {
     if (input.review) {
@@ -210,7 +239,11 @@ async function pendingReview(
 ): Promise<{ ok: true; action: 'reject'; invoiceId: string } | undefined> {
   if (input.review === 'reject') return rejectStoredMismatch(record, input, deps);
   if (input.review !== 'release') {
-    if (await pendingResolved(record, deps)) return undefined;
+    const matched = await pendingResolved(record, deps);
+    if (matched) {
+      await keepApprovedCorrection(record, deps, matched);
+      return undefined;
+    }
     refuseConversion(
       'invoice_needs_review',
       'The held invoice does not match the approved first invoice. An approver has to release it after review or reject it.',
@@ -327,7 +360,7 @@ async function finishCollectedRelease(
     at,
     outcome: 'released',
     attempt: claimed.attempt,
-    operationId,
+    operationId: followupOperationId(claimed, operationId),
     ...(claimed.approverId ? { approverId: claimed.approverId } : {}),
   });
   return { ok: true, action: 'release', invoiceId: invoice.id, waitingForRelease: false };
@@ -382,52 +415,6 @@ async function releaseRecordedBySomeoneElse(
   refuseConversion('release_not_ready', 'The release was recorded by someone else.');
 }
 
-export async function handoffContractConversion(
-  input: { orgId: string; backendConversionId: string; actor: ContractActorInput },
-  deps: ContractConversionDeps,
-): Promise<{
-  ok: true;
-  action: 'handoff';
-  state: ConversionRecord['state'];
-  handedOffTo: string;
-  lastFailedStep: string | null;
-}> {
-  if (!deps.approverAllowlist.includes(input.actor.id)) {
-    refuseConversion('approver_not_allowed', 'The actor is not on the approver list.');
-  }
-  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
-  if (record.state === 'applying') {
-    refuseConversion('conversion_in_progress', 'Apply is still running. Hand off after it stops.');
-  }
-  if (record.state !== 'failed') {
-    refuseConversion('handoff_not_failed', 'Hand off only a failed conversion.');
-  }
-  if (!record.anythingWritten && !record.outcomeUncertain) {
-    refuseConversion('handoff_not_needed', 'Nothing was written. Close this conversion instead.');
-  }
-  const at = deps.now.toISOString();
-  record.handedOffTo = input.actor.id;
-  record.handedOffAt = at;
-  const store = conversionStore(deps.dynamo, deps.billingTableName);
-  await store.save(record);
-  await writeAudit(record, deps, {
-    kind: 'handoff',
-    actorId: input.actor.id,
-    at,
-    outcome: 'handed_off',
-    attempt: record.attempt,
-    approverId: input.actor.id,
-    operationId: `handoff-${record.version}-${at}`,
-  });
-  return {
-    ok: true,
-    action: 'handoff',
-    state: record.state,
-    handedOffTo: input.actor.id,
-    lastFailedStep: record.lastFailedStep ?? null,
-  };
-}
-
 async function recordUncollected(
   record: ConversionRecord,
   kind: 'unpaid' | 'uncertain',
@@ -470,7 +457,10 @@ async function recordUncollected(
     at: deps.now.toISOString(),
     outcome: kind,
     attempt: record.attempt,
-    operationId: record.releaseOperationId ?? `release-${kind}-${record.version}`,
+    operationId: followupOperationId(
+      record,
+      record.releaseOperationId ?? `release-${kind}-${record.version}`,
+    ),
   });
 }
 

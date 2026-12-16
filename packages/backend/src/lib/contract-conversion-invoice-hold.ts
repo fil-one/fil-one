@@ -1,8 +1,9 @@
 // invoice.created for a subscription this conversion created.
 //
 // The Stripe worker reads the subscription with the app key, which is allowed,
-// and invokes this function to do the write. The write stays behind the apply
-// switch. A later invoice is left alone once the first one is recorded.
+// and invokes this function to do the write. Holding still runs while apply is
+// off when the invoice is already waiting. A later invoice is left alone once
+// the first one is recorded.
 
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type Stripe from 'stripe';

@@ -47,7 +47,7 @@ export async function createSubscription(
   }
   const customer = await deps.stripe.customers.retrieve(customerId);
   const now = deps.clock?.() ?? deps.now;
-  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
+  if (Date.parse(record.material.anchorAt) < now.getTime()) {
     refuseConversion(
       'anchor_passed',
       'The stored billing anchor has passed. Preview again before applying.',

@@ -151,7 +151,7 @@ export function holdReadBack(
     amountCents: String(invoice.amount_due ?? 0),
     currency: invoice.currency ?? '',
     dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
-    snapshotDigest: invoiceSnapshotDigest(invoice, lines),
+    snapshotDigest: invoiceSnapshotDigest(digestInvoice(invoice), lines),
     lines: lines.map((line) => ({
       description: line.description ?? '',
       amountCents: String(line.amount ?? 0),
@@ -165,6 +165,11 @@ export function holdReadBack(
 
 export function stripeReadAt(deps: { now: Date; clock?: () => Date }): string {
   return (deps.clock?.() ?? deps.now).toISOString();
+}
+
+function digestInvoice(invoice: Stripe.Invoice): Stripe.Invoice {
+  if (invoice.status && invoice.status !== 'draft') return { ...invoice, due_date: null };
+  return invoice;
 }
 
 export function invoiceSnapshotDigest(

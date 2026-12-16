@@ -11,7 +11,10 @@
 import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
-import { revalidateDraftForWrite } from './contract-conversion-hold-recover.ts';
+import {
+  readBackCanBeConfirmed,
+  revalidateDraftForWrite,
+} from './contract-conversion-hold-recover.ts';
 import {
   assertApprovedPeriodClear,
   classifyLoadedDraft,
@@ -94,8 +97,9 @@ async function holdPlannedCycle(
   if (record.stripeSubscriptionId) {
     await assertApprovedPeriodClear(record, record.stripeSubscriptionId, invoice.id, deps);
   }
-  const lines = await loadInvoiceLines(invoice, deps);
-  const stored = storedCycle(invoice, record, lines);
+  const fresh = await revalidateDraftForWrite(record, invoice.id, deps);
+  const lines = await loadInvoiceLines(fresh, deps);
+  const stored = storedCycle(fresh, record, lines);
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claimFirstInvoice({
     orgId: record.orgId,
     conversionId: record.conversionId,
@@ -110,10 +114,9 @@ async function holdPlannedCycle(
     );
   }
   if (claimed === 'claimed') record.version += 1;
-  record.draftInvoiceId = invoice.id;
+  record.draftInvoiceId = fresh.id;
   record.firstInvoice = stored;
   record.invoiceHeld = false;
-  const fresh = await revalidateDraftForWrite(record, invoice.id, deps);
   await deps.stripe.invoices.update(fresh.id, {
     auto_advance: false,
     metadata: {
@@ -122,12 +125,20 @@ async function holdPlannedCycle(
       filone_invoice_role: 'first',
     },
   });
-  const read = await deps.stripe.invoices.retrieve(invoice.id);
+  const read = await deps.stripe.invoices.retrieve(fresh.id);
   const readAt = stripeReadAt(deps);
-  if (read.auto_advance !== false || read.status !== 'draft') {
+  const readLines = await loadInvoiceLines(read, deps);
+  if (
+    !readBackCanBeConfirmed({
+      record,
+      before: fresh,
+      beforeLines: lines,
+      after: read,
+      afterLines: readLines,
+    })
+  ) {
     refuseConversion('invoice_not_held', 'The cycle invoice was not held.');
   }
-  const readLines = await loadInvoiceLines(read, deps);
   const confirmedInvoice = { ...storedCycle(read, record, readLines), waitingForRelease: true };
   const holdSnapshot = { ...holdReadBack(read, readLines), readAt };
   const confirmed = await conversionStore(deps.dynamo, deps.billingTableName).confirmHold({

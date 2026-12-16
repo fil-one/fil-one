@@ -8,7 +8,10 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { freshDraftForHold, freezeBlockedClaim } from './contract-conversion-blocked-claim.ts';
-import { revalidateDraftForWrite } from './contract-conversion-hold-recover.ts';
+import {
+  readBackCanBeConfirmed,
+  revalidateDraftForWrite,
+} from './contract-conversion-hold-recover.ts';
 import {
   freezeUnmarkedDrafts,
   fullPeriodHold,
@@ -22,16 +25,15 @@ import {
   holdReadBack,
   invoiceMismatch,
   loadInvoiceLines,
-  pendingMismatchState,
   stripeReadAt,
 } from './contract-conversion-invoice-match.ts';
-import { adoptedStubChoice } from './contract-conversion-invoice-preflight.ts';
 import {
-  conversionStore,
-  type ConversionAudit,
-  type ConversionRecord,
-  type StoredInvoice,
-} from './contract-conversion-record.ts';
+  alertHeldMismatch,
+  requireHoldRecord,
+  storedFirstInvoice,
+} from './contract-conversion-hold-read.ts';
+import { adoptedStubChoice } from './contract-conversion-invoice-preflight.ts';
+import { conversionStore, type ConversionRecord } from './contract-conversion-record.ts';
 import { observeChangedHold } from './contract-conversion-hold-refresh.ts';
 import { ContractConversionRefused, refuseConversion } from './contract-conversion-terms.ts';
 
@@ -63,7 +65,7 @@ async function holdRequestedInvoice(
   input: { orgId: string; backendConversionId: string; invoiceId: string },
   deps: ContractConversionDeps,
 ): Promise<HoldInvoiceResult> {
-  const record = await requireRecord(input.orgId, input.backendConversionId, deps);
+  const record = await requireHoldRecord(input.orgId, input.backendConversionId, deps);
   const skipped = skipHold(record, input.invoiceId, deps);
   if (skipped) return skipped;
   const unfinished = await finishUnfrozenClaim(record, input.invoiceId, deps);
@@ -185,16 +187,25 @@ async function finishHold(
     if (ready === 'not_draft') {
       return { ...heldResult(invoice.id, false), alert: 'invoice_not_draft' };
     }
+    const beforeLines = await loadInvoiceLines(ready, deps);
     await holdDraft(ready, record, deps);
     const read = await deps.stripe.invoices.retrieve(ready.id);
     const readAt = stripeReadAt(deps);
-    if (read.auto_advance !== false || read.status !== 'draft') {
+    const lines = await loadInvoiceLines(read, deps);
+    if (
+      !readBackCanBeConfirmed({
+        record,
+        before: ready,
+        beforeLines,
+        after: read,
+        afterLines: lines,
+      })
+    ) {
       throw new Error('first_invoice_not_held');
     }
     record.invoiceHeld = true;
     record.awaitingCycle = false;
-    const lines = await loadInvoiceLines(read, deps);
-    const stored = { ...storedFirst(read, record, lines), waitingForRelease: true };
+    const stored = { ...storedFirstInvoice(read, record, lines), waitingForRelease: true };
     const holdSnapshot = { ...holdReadBack(read, lines), readAt };
     record.firstInvoice = stored;
     record.holdSnapshot = holdSnapshot;
@@ -206,8 +217,9 @@ async function finishHold(
       otherInvoiceId: record.otherInvoiceId,
       version: record.version,
     });
-    if (!confirmed)
-      return observeChangedHold({ record, read, stored, holdSnapshot, deps }, reportHeld);
+    if (!confirmed) {
+      return await observeChangedHold({ record, read, stored, holdSnapshot, deps }, reportHeld);
+    }
     record.version += 1;
     return await reportHeld(record, read, deps);
   } catch (error) {
@@ -230,14 +242,14 @@ async function claimCandidate(
   const claimed = await conversionStore(deps.dynamo, deps.billingTableName).claimFirstInvoice({
     orgId: record.orgId,
     conversionId: record.conversionId,
-    invoice: storedFirst(invoice, record),
+    invoice: storedFirstInvoice(invoice, record),
     invoiceId: invoice.id,
     otherInvoiceId: record.otherInvoiceId,
     version: record.version,
   });
   if (claimed === 'claimed' || claimed === 'same') {
     record.draftInvoiceId = invoice.id;
-    record.firstInvoice = storedFirst(invoice, record);
+    record.firstInvoice = storedFirstInvoice(invoice, record);
   }
   if (claimed === 'claimed') record.version += 1;
   if (claimed === 'same') {
@@ -363,73 +375,6 @@ async function onlyAdoptedCandidate(
   return choice.selectedInvoiceId === invoice.id;
 }
 
-async function alertHeldMismatch(
-  record: ConversionRecord,
-  invoice: Stripe.Invoice,
-  mismatch: string,
-  deps: ContractConversionDeps,
-): Promise<HoldInvoiceResult> {
-  const lines = await loadInvoiceLines(invoice, deps);
-  const state = mismatchSnapshot(invoice, record, lines, mismatch);
-  const noted = await conversionStore(deps.dynamo, deps.billingTableName).noteInvoiceMismatch({
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    mismatch: state,
-    version: record.version,
-  });
-  if (!noted) {
-    const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
-      record.orgId,
-      record.conversionId,
-    );
-    if (
-      fresh?.invoiceMismatch?.review === 'rejected' ||
-      fresh?.invoiceMismatch?.review === 'released'
-    ) {
-      return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id };
-    }
-    refuseConversion('invoice_not_held', 'The invoice review could not be stored.');
-  }
-  record.invoiceMismatch = state;
-  record.version += 1;
-  await writeHoldAudit(record, deps, {
-    kind: 'hold',
-    actorId: record.approverId ?? record.requesterId,
-    at: deps.now.toISOString(),
-    outcome: 'mismatch',
-    attempt: record.attempt,
-    operationId: `hold-${invoice.id}-${mismatch}`,
-  });
-  return { ok: true, action: 'hold_invoice', held: true, invoiceId: invoice.id, alert: mismatch };
-}
-
-function storedFirst(
-  invoice: Stripe.Invoice,
-  record: ConversionRecord,
-  lines: Stripe.InvoiceLineItem[] = [...(invoice.lines?.data ?? [])],
-): StoredInvoice {
-  return {
-    id: invoice.id,
-    amountCents: String(invoice.amount_due ?? 0),
-    currency: invoice.currency ?? record.material.terms.currency,
-    dueDate: invoice.due_date ? new Date(invoice.due_date * 1000).toISOString() : null,
-    lines: lines.map((line) => ({
-      description: line.description ?? '',
-      amountCents: String(line.amount ?? 0),
-    })),
-    waitingForRelease: false,
-  };
-}
-
-function mismatchSnapshot(
-  invoice: Stripe.Invoice,
-  record: ConversionRecord,
-  lines: Stripe.InvoiceLineItem[],
-  reason: string,
-) {
-  return pendingMismatchState(invoice, record, lines, reason);
-}
-
 function canBeFirstInvoice(invoice: Stripe.Invoice, record: ConversionRecord): boolean {
   if (isTaggedFirst(invoice, record)) return true;
   if (record.material.charges.firstInvoiceKind === 'full_period') return true;
@@ -508,30 +453,4 @@ function assertDraftHold(invoice: Stripe.Invoice): void {
   if (invoice.status !== 'draft') {
     refuseConversion('invoice_not_draft', 'Only a draft invoice can be held.');
   }
-}
-
-async function requireRecord(
-  orgId: string,
-  conversionId: string,
-  deps: ContractConversionDeps,
-): Promise<ConversionRecord> {
-  const record = await conversionStore(deps.dynamo, deps.billingTableName).get(orgId, conversionId);
-  if (!record || record.orgId !== orgId) {
-    refuseConversion('conversion_not_found', 'No conversion was stored for that id.');
-  }
-  return record;
-}
-
-async function writeHoldAudit(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-  event: Pick<ConversionAudit, 'kind' | 'actorId' | 'at' | 'outcome' | 'attempt' | 'operationId'>,
-): Promise<void> {
-  await conversionStore(deps.dynamo, deps.billingTableName).recordAudit({
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    previewHash: record.previewHash,
-    requesterId: record.requesterId,
-    ...event,
-  });
 }

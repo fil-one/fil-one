@@ -42,6 +42,7 @@ function itemMismatch(input: {
   material: PreviewMaterial;
   meterId: string;
 }): string | undefined {
+  if (input.items.length !== 2) return 'items';
   const licensed = input.items.filter((item) => item.price?.recurring?.usage_type === 'licensed');
   const metered = input.items.filter((item) => item.price?.recurring?.usage_type === 'metered');
   if (licensed.length !== 1 || metered.length !== 1) return 'items';

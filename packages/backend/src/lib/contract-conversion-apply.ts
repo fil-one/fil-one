@@ -219,7 +219,9 @@ function assertAnchorStillAhead(record: ConversionRecord, deps: ContractConversi
     Boolean(record.stripeSubscriptionId);
   if (subscriptionReady) return;
   const now = deps.clock?.() ?? deps.now;
-  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
+  // The exact anchor instant is still the full-period boundary. It has passed
+  // only when the clock is later than that instant.
+  if (Date.parse(record.material.anchorAt) < now.getTime()) {
     refuseConversion(
       'anchor_passed',
       'The stored billing anchor has passed. Preview again before applying.',

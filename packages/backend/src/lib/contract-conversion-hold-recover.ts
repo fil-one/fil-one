@@ -8,7 +8,7 @@ import type Stripe from 'stripe';
 
 import type { ContractConversionDeps } from './contract-conversion-deps.ts';
 import { invoiceSubscriptionId } from './contract-conversion-invoice-hold.ts';
-import { loadInvoiceLines } from './contract-conversion-invoice-match.ts';
+import { invoiceLineFingerprint, loadInvoiceLines } from './contract-conversion-invoice-match.ts';
 import {
   assertClearExcept,
   draftQualifiesForHold,
@@ -61,6 +61,35 @@ export async function revalidateDraftForWrite(
     );
   }
   return fresh;
+}
+
+/** The post-update read has to still be the invoice this conversion just held. */
+export function readBackCanBeConfirmed(input: {
+  record: ConversionRecord;
+  before: Stripe.Invoice;
+  beforeLines: Stripe.InvoiceLineItem[];
+  after: Stripe.Invoice;
+  afterLines: Stripe.InvoiceLineItem[];
+}): boolean {
+  const { record, before, beforeLines, after, afterLines } = input;
+  if (after.status !== 'draft' || after.auto_advance !== false) return false;
+  if (after.metadata?.filone_conversion_id !== record.conversionId) return false;
+  if (after.metadata?.filone_invoice_role !== 'first') return false;
+  if (afterLines.length === 0) return false;
+  if (!draftQualifiesForHold(after, afterLines, record)) return false;
+  return !heldLinesChanged(before, beforeLines, after, afterLines);
+}
+
+function heldLinesChanged(
+  before: Stripe.Invoice,
+  beforeLines: Stripe.InvoiceLineItem[],
+  after: Stripe.Invoice,
+  afterLines: Stripe.InvoiceLineItem[],
+): boolean {
+  if (String(before.amount_due ?? '') !== String(after.amount_due ?? '')) return true;
+  if (String(before.total ?? '') !== String(after.total ?? '')) return true;
+  if ((before.currency ?? '') !== (after.currency ?? '')) return true;
+  return invoiceLineFingerprint(beforeLines) !== invoiceLineFingerprint(afterLines);
 }
 
 function customerId(invoice: Stripe.Invoice): string | undefined {

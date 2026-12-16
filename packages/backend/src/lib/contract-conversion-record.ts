@@ -24,6 +24,7 @@ import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
 import type { HoldReadBack } from './contract-conversion-hold-snapshot.ts';
 import type { PreviewMaterial } from './contract-conversion-material.ts';
 import { writeAudit, type ConversionAudit } from './contract-conversion-record-audit.ts';
+import { noteCardReady, noteCardSetupSession } from './contract-conversion-record-card.ts';
 import { writePreviewRecord } from './contract-conversion-record-preview.ts';
 
 export type { ConversionAudit };
@@ -122,6 +123,23 @@ export interface ConversionRecord {
   emailSendPreparedAt?: string;
   /** The invoice read back after the hold, including paged lines. */
   holdSnapshot?: HoldReadBack;
+  /**
+   * A later read of a hold that was already confirmed. It does not replace
+   * holdSnapshot or the terminal payment and rejection fields.
+   */
+  changedHoldObservation?: {
+    invoice: StoredInvoice;
+    holdSnapshot: HoldReadBack;
+    version: number;
+  };
+  /** Kept when a pending mismatch is cleared because the live invoice matches. */
+  approvedCorrection?: {
+    invoiceId: string;
+    amountCents: string;
+    currency: string;
+    lineFingerprint: string;
+    snapshotDigest: string;
+  };
   rejectedBy?: string;
   rejectedAt?: string;
   rejectOperationId?: string;
@@ -217,6 +235,7 @@ export interface ConversionStore {
     orgId: string;
     conversionId: string;
     version: number;
+    correction?: NonNullable<ConversionRecord['approvedCorrection']>;
   }): Promise<boolean>;
   /** Stores a mismatch on the held invoice. A conditional miss is re-read. */
   noteInvoiceMismatch(input: {
@@ -253,8 +272,6 @@ export interface ConversionStore {
     now: Date;
     /** A fresh read of the held invoice. The stored snapshot is not evidence of itself. */
     evidence?: HoldReadBack;
-    /** The fresh invoice matches the approved first invoice. */
-    matchesApproved?: boolean;
     /** When set, the claim requires this pending mismatch, so reject cannot win too. */
     reviewed?: {
       invoiceId: string;
@@ -330,8 +347,8 @@ export function conversionStore(client: DynamoDBClient, tableName: string): Conv
     finishRelease: (input) => finishStoredRelease(client, tableName, input),
     markReleasePayment: (input) => markStoredReleasePayment(client, tableName, input),
     clearReleaseClaim: (input) => clearStoredReleaseClaim(client, tableName, input),
-    noteCardSetupSession: (input) => noteSession(client, tableName, input),
-    noteCardReady: (input) => noteReady(client, tableName, input),
+    noteCardSetupSession: (input) => noteCardSetupSession(client, tableName, input),
+    noteCardReady: (input) => noteCardReady(client, tableName, input),
     recordAudit: (item) => writeAudit(client, tableName, item),
   };
 }
@@ -390,6 +407,8 @@ const HOLD_RESULT_FIELDS = new Set([
   'invoiceHeld',
   'awaitingCycle',
   'holdSnapshot',
+  'changedHoldObservation',
+  'approvedCorrection',
   'otherInvoiceId',
   'resolveResidual',
   'feeInvoiceItemId',
@@ -432,6 +451,8 @@ async function writeRecord(
       HOLD_RESULT_FIELDS.has(key) ||
       key === 'version' ||
       key === 'invoiceMismatch' ||
+      key === 'approvedCorrection' ||
+      key === 'changedHoldObservation' ||
       value === undefined
     ) {
       continue;
@@ -482,91 +503,6 @@ async function releaseLease(
     );
   } catch (error) {
     if (isConditional(error)) return;
-    throw error;
-  }
-}
-
-const OPEN_CONVERSION = '#state IN (:previewed, :applying, :failed)';
-
-async function noteSession(
-  client: DynamoDBClient,
-  tableName: string,
-  input: {
-    orgId: string;
-    conversionId: string;
-    sessionId: string;
-    previewHash: string;
-    now: Date;
-  },
-): Promise<boolean> {
-  return updateCard(client, tableName, input, {
-    update:
-      'SET cardSetupSessionId = :session, cardSetupSessionIds = list_append(if_not_exists(cardSetupSessionIds, :empty), :one), updatedAt = :now, version = if_not_exists(version, :zero) + :step',
-    condition: `${OPEN_CONVERSION} AND previewHash = :hash AND attribute_not_exists(cardPaymentMethodId)`,
-    values: {
-      ':session': input.sessionId,
-      ':hash': input.previewHash,
-      ':now': input.now.toISOString(),
-      ':empty': [],
-      ':one': [input.sessionId],
-      ':zero': 0,
-      ':step': 1,
-    },
-  });
-}
-
-async function noteReady(
-  client: DynamoDBClient,
-  tableName: string,
-  input: {
-    orgId: string;
-    conversionId: string;
-    sessionId: string;
-    paymentMethodId: string;
-    previewHash: string;
-    now: Date;
-  },
-): Promise<boolean> {
-  return updateCard(client, tableName, input, {
-    update:
-      'SET cardPaymentMethodId = :pm, updatedAt = :now, version = if_not_exists(version, :zero) + :step',
-    condition: `contains(cardSetupSessionIds, :session) AND attribute_not_exists(cardPaymentMethodId) AND previewHash = :hash AND ${OPEN_CONVERSION}`,
-    values: {
-      ':session': input.sessionId,
-      ':pm': input.paymentMethodId,
-      ':hash': input.previewHash,
-      ':now': input.now.toISOString(),
-      ':zero': 0,
-      ':step': 1,
-    },
-  });
-}
-
-async function updateCard(
-  client: DynamoDBClient,
-  tableName: string,
-  input: { orgId: string; conversionId: string },
-  change: { update: string; condition: string; values: Record<string, unknown> },
-): Promise<boolean> {
-  try {
-    await client.send(
-      new UpdateItemCommand({
-        TableName: tableName,
-        Key: marshall(recordKey(input.orgId, input.conversionId)),
-        UpdateExpression: change.update,
-        ConditionExpression: change.condition,
-        ExpressionAttributeNames: { '#state': 'state' },
-        ExpressionAttributeValues: marshall({
-          ...change.values,
-          ':previewed': 'previewed',
-          ':applying': 'applying',
-          ':failed': 'failed',
-        }),
-      }),
-    );
-    return true;
-  } catch (error) {
-    if (isConditional(error)) return false;
     throw error;
   }
 }

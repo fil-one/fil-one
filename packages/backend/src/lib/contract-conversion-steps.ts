@@ -6,9 +6,7 @@
 // here voids, deletes, or marks an invoice uncollectible.
 
 import { decideContractMeter } from './contract-billing.ts';
-import { assertUsableDefaultCard, CARD_CHANGED_NEXT } from './contract-card-guard.ts';
-import { rememberCardIntent } from './contract-conversion-card-intent.ts';
-import { defaultPaymentMethodId } from './contract-conversion-load.ts';
+import { setCustomerCard } from './contract-conversion-card-step.ts';
 import { commitContractBillingRow } from './contract-conversion-commit.ts';
 import {
   approvedStopMetadata,
@@ -151,7 +149,7 @@ async function writeAuditIntent(
 
 async function markManual(record: ConversionRecord, deps: ContractConversionDeps): Promise<void> {
   const now = deps.clock?.() ?? deps.now;
-  if (Date.parse(record.material.anchorAt) <= now.getTime()) {
+  if (Date.parse(record.material.anchorAt) < now.getTime()) {
     refuseConversion(
       'anchor_passed',
       'The stored billing anchor has passed. Preview again before applying.',
@@ -404,116 +402,6 @@ async function postcheckMeter(
   });
   record.wouldMeter = decision.ok;
   if (!decision.ok) record.meterSkipReason = decision.reason;
-}
-
-async function setCustomerCard(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  if (record.material.terms.collectionMethod !== 'charge_automatically') return;
-  await recheckLiveSubscription(record, deps);
-  const methodId = record.cardPaymentMethodId ?? record.material.snapshot.defaultPaymentMethodId;
-  if (!methodId) return;
-  await assertUsableDefaultCard(record, deps);
-  const approved = record.cardSetIntentId ?? record.material.snapshot.defaultPaymentMethodId;
-  const live = await stableCustomerDefault(record, deps, approved);
-  if (record.cardSetIntentId === methodId && live === methodId) {
-    record.provenCardPaymentMethodId = methodId;
-    return;
-  }
-  const intent = await rememberCardIntent(deps.dynamo, deps.billingTableName, {
-    orgId: record.orgId,
-    conversionId: record.conversionId,
-    methodId,
-    version: record.version,
-  });
-  if (intent === 'conflict') {
-    refuseConversion(
-      'card_changed',
-      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
-    );
-  }
-  if (intent === 'stored') record.version += 1;
-  if (intent === 'present') await copyStoredVersion(record, deps);
-  record.cardSetIntentId = methodId;
-  const customerId = record.material.snapshot.storedStripeCustomerId;
-  await deps.stripe.customers.update(customerId, {
-    invoice_settings: { default_payment_method: methodId },
-  });
-  const confirmed = await deps.stripe.customers.retrieve(customerId);
-  assertConfirmedCard(confirmed, methodId);
-  record.provenCardPaymentMethodId = methodId;
-}
-
-function assertConfirmedCard(
-  confirmed: Awaited<ReturnType<ContractConversionDeps['stripe']['customers']['retrieve']>>,
-  methodId: string,
-): void {
-  const deleted = 'deleted' in confirmed && confirmed.deleted === true;
-  const confirmedId = deleted ? null : defaultPaymentMethodId(confirmed);
-  if (confirmedId !== methodId || deleted) {
-    refuseConversion(
-      'card_changed',
-      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
-    );
-  }
-  if (!deleted && confirmed.default_source) {
-    refuseConversion(
-      'legacy_card_source',
-      'The customer has a legacy default source. Remove that source before applying this conversion.',
-    );
-  }
-}
-
-async function stableCustomerDefault(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-  approved: string | null,
-): Promise<string | null> {
-  const customerId = record.material.snapshot.storedStripeCustomerId;
-  const seen: (string | null)[] = [];
-  for (let read = 0; read < 3; read += 1) {
-    const customer = await deps.stripe.customers.retrieve(customerId);
-    if ('deleted' in customer && customer.deleted) {
-      refuseConversion(
-        'card_changed',
-        `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
-      );
-    }
-    if (customer.default_source) {
-      refuseConversion(
-        'legacy_card_source',
-        'The customer has a legacy default source. Remove that source before applying this conversion.',
-      );
-    }
-    seen.push(defaultPaymentMethodId(customer));
-  }
-  const [first, second, third] = seen;
-  if (first !== second || second !== third) {
-    refuseConversion(
-      'card_changed',
-      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
-    );
-  }
-  const live = third ?? null;
-  if (live !== approved) {
-    refuseConversion(
-      'card_changed',
-      `The customer default card changed after it was set. ${CARD_CHANGED_NEXT}`,
-    );
-  }
-  return live;
-}
-
-async function copyStoredVersion(
-  record: ConversionRecord,
-  deps: ContractConversionDeps,
-): Promise<void> {
-  const fresh = await conversionStore(deps.dynamo, deps.billingTableName).get(
-    record.orgId,
-    record.conversionId,
-  );
-  if (fresh) record.version = fresh.version;
 }
 
 function requiredSubscription(record: ConversionRecord): string {
