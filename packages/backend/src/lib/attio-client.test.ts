@@ -8,10 +8,8 @@ vi.stubGlobal('fetch', mockFetch);
 
 import {
   AttioRequestError,
-  addListEntry,
   assertPerson,
   getPersonMarketingConsent,
-  hasListEntry,
   splitName,
 } from './attio-client.ts';
 
@@ -114,12 +112,12 @@ describe('assertPerson', () => {
     await assertPerson({
       email: 'any@example.com',
       name: 'any-name',
-      attributes: { landingPage: 'https://filone.com/any-page', referrer: undefined },
+      attributes: { marketingOptInAt: '2026-12-10T00:00:00.000Z', marketingOptOutAt: undefined },
     });
 
     const { values } = (sentRequest().body as { data: { values: Record<string, unknown> } }).data;
-    expect(values).toMatchObject({ landing_page: 'https://filone.com/any-page' });
-    expect(values).not.toHaveProperty('referrer');
+    expect(values).toMatchObject({ marketing_opt_in_at: '2026-12-10T00:00:00.000Z' });
+    expect(values).not.toHaveProperty('marketing_opt_out_at');
   });
 
   it('sends the key as a bearer token', async () => {
@@ -156,62 +154,6 @@ describe('assertPerson', () => {
 
     expect(error).toBeInstanceOf(AttioRequestError);
     expect(error).toMatchObject({ status: undefined });
-  });
-});
-
-describe('hasListEntry', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('asks the list for entries whose parent is the person', async () => {
-    answer({ data: [] });
-
-    await hasListEntry('any-list', 'any-record');
-
-    expect(sentRequest()).toStrictEqual({
-      url: 'https://api.attio.com/v2/lists/any-list/entries/query',
-      method: 'POST',
-      body: {
-        filter: {
-          path: [
-            ['any-list', 'parent_record'],
-            ['people', 'record_id'],
-          ],
-          constraints: { value: 'any-record' },
-        },
-        limit: 1,
-      },
-    });
-  });
-
-  it.each([
-    [true, 'finds an entry', [{ id: { entry_id: 'any-entry' } }]],
-    [false, 'finds none', []],
-  ])('returns %s when the query %s', async (expected, _case, entries) => {
-    answer({ data: entries });
-
-    await expect(hasListEntry('any-list', 'any-record')).resolves.toBe(expected);
-  });
-});
-
-describe('addListEntry', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('asserts an entry on the list with the person as its parent', async () => {
-    answer({ data: {} });
-
-    await addListEntry('any-list', 'any-record');
-
-    expect(sentRequest()).toStrictEqual({
-      url: 'https://api.attio.com/v2/lists/any-list/entries',
-      method: 'PUT',
-      body: {
-        data: { parent_record_id: 'any-record', parent_object: 'people', entry_values: {} },
-      },
-    });
   });
 });
 

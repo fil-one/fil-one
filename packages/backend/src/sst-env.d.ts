@@ -80,10 +80,6 @@ declare module "sst" {
       url: string;
       type: "sst.aws.Queue";
     };
-    TurnstileSecretKey: {
-      value: string;
-      type: "sst.Secret";
-    };
     UserInfoTable: {
       name: string;
       type: "sst.aws.Dynamo";

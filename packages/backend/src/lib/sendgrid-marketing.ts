@@ -6,8 +6,8 @@ import { splitName } from './attio-client.ts';
  * whether someone does:
  *
  * - The SendGrid Marketing list that marketing sends go to. Being on it is the
- *   only way to receive marketing email: a form signup who leaves the opt-in
- *   box unticked is never added.
+ *   only way to receive marketing email: someone who has not opted in is
+ *   never added.
  * - The marketing unsubscribe group (an ASM group). Every marketing send uses
  *   it, so its unsubscribe link adds the address to this group's suppressions,
  *   and SendGrid sends nothing in the group to a suppressed address, even after
@@ -66,10 +66,9 @@ export type MarketingContactResult =
   | { added: false; reason: 'request_failed' };
 
 /**
- * Add the person to the marketing list. Never throws: a form caller has
- * already saved the signup, and a failure leaves the person off the list,
- * which sends them nothing. The failure is logged so someone can add them by
- * hand.
+ * Add the person to the marketing list. Never throws: a failure leaves the
+ * person off the list, which sends them nothing, and is logged so someone can
+ * add them by hand.
  *
  * Without a name, SendGrid keeps the names the contact already has.
  */

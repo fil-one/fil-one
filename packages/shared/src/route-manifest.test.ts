@@ -69,7 +69,6 @@ describe('ROUTE_MANIFEST', () => {
       'auth-login',
       'auth-callback',
       'auth-logout',
-      'join-encryption-beta-waitlist',
     ]);
     expect(byCategory('webhook')).toStrictEqual(['stripe-webhook', 'sendgrid-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);
