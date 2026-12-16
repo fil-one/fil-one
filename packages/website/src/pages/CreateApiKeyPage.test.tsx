@@ -12,6 +12,12 @@ vi.mock('@tanstack/react-router', () => ({
 // Every test here is about a region serving the `iam` access model.
 vi.mock('../lib/access-model.js', () => ({ supportsIamMethods: () => true }));
 
+const createAccessKey = vi.hoisted(() => vi.fn());
+vi.mock('../lib/api.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/api.js')>()),
+  createAccessKey,
+}));
+
 import { CreateApiKeyPage } from './CreateApiKeyPage.js';
 
 function renderPage() {
@@ -37,5 +43,38 @@ describe('CreateApiKeyPage — on an iam region', () => {
     renderPage();
     fireEvent.click(await screen.findByLabelText(/Service key/));
     expect(await screen.findByText('Scope by bucket')).toBeInTheDocument();
+  });
+});
+
+describe('CreateApiKeyPage — a submit with something missing', () => {
+  it('keeps the create button enabled on an empty form', async () => {
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Create API key' })).toBeEnabled();
+  });
+
+  it('shows no missing-field error before the first submit', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: 'Create API key' });
+    expect(screen.queryByText('Enter a key name.')).not.toBeInTheDocument();
+  });
+
+  it('says under the field that the key name is missing, focuses it, and sends nothing', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Create API key' }));
+
+    expect(await screen.findByText('Enter a key name.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Key name')).toHaveFocus();
+    expect(createAccessKey).not.toHaveBeenCalled();
+  });
+
+  it('says the expiry date is missing when Custom is chosen without one, and sends nothing', async () => {
+    renderPage();
+    fireEvent.change(await screen.findByLabelText('Key name'), { target: { value: 'any-key' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+
+    expect(await screen.findByText('Pick an expiry date.')).toBeInTheDocument();
+    expect(screen.getByLabelText('Custom expiration date')).toHaveFocus();
+    expect(createAccessKey).not.toHaveBeenCalled();
   });
 });
