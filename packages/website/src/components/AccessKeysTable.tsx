@@ -72,7 +72,9 @@ export type AccessKeysTableProps = {
   /**
    * The full list `keys` was filtered from, where the details drawer finds its
    * key. A key that drops out of the current filters (it expires under an
-   * Active filter, say) stays open in the drawer. Omitted, it is `keys`.
+   * Active filter, say) stays open in the drawer. The columns are chosen from
+   * it too, so they stay the same from one page or filter to the next.
+   * Omitted, it is `keys`.
    */
   allKeys?: AccessKey[];
   showRegion?: boolean;
@@ -313,17 +315,18 @@ export function AccessKeysTable({
     const actions = actionsFor(key);
     return Boolean(actions.onRotate ?? actions.onDelete);
   };
-  const showActions = keys.some(rowHasAction);
+  const showActions = allKeys.some(rowHasAction);
   // Keys minted before attribution existed carry no `createdBy`, so a column
   // every row would em-dash is one nobody can read anything from. A rotation
   // names its rotator even on such a row, which is something to read.
-  const showCreatedBy = Boolean(creatorFor) && keys.some((key) => key.createdBy || key.rotatedBy);
+  const showCreatedBy =
+    Boolean(creatorFor) && allKeys.some((key) => key.createdBy || key.rotatedBy);
 
   // Only the keys this caller may delete can be selected, so a bulk delete
   // never carries one the row's own menu would refuse.
   const isDeletable = (key: AccessKey) => canDelete?.(key) ?? true;
   const deletableKeys = keys.filter(isDeletable);
-  const selectable = Boolean(onBulkDelete) && deletableKeys.length > 0;
+  const selectable = Boolean(onBulkDelete) && allKeys.some(isDeletable);
   const { selected, allSelected, someSelected, toggleAll, toggleOne, clearSelection } =
     useKeySelection(deletableKeys);
   // The id, not the key: the drawer reads the key from the current full list,

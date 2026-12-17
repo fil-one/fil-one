@@ -58,6 +58,11 @@ type BucketsTableProps = {
   regions: string[];
   matchCount: number;
   totalCount: number;
+  /**
+   * Whether `buckets` is still the result of an earlier search, filter or sort. The pager
+   * waits meanwhile, so Next cannot open page 2 of the matches about to be replaced.
+   */
+  isAwaitingResults?: boolean;
 };
 
 export function BucketsTable({
@@ -71,6 +76,7 @@ export function BucketsTable({
   regions,
   matchCount,
   totalCount,
+  isAwaitingResults = false,
 }: BucketsTableProps) {
   // A new search, filter or sort opens on its first page. The search as typed,
   // not as sent: the page turns back at once, while the previous matches stay
@@ -80,7 +86,7 @@ export function BucketsTable({
     BUCKETS_PAGE_SIZE,
     JSON.stringify([filters, sort]),
   );
-  const pageScroll = useListingPageScroll(paging);
+  const pageScroll = useListingPageScroll({ ...paging, changing: isAwaitingResults });
 
   // Short lists are scannable as they are, so they keep plain, inert headers.
   const sortProps = (key: BucketSortKey) =>

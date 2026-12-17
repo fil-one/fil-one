@@ -600,7 +600,7 @@ describe('ApiKeysPage: a list longer than one page', () => {
     expect(screen.getByText('50 selected on this page')).toBeInTheDocument();
   });
 
-  it('deletes only the keys on the current page when all are selected', async () => {
+  it('asks to delete only the 50 keys on the current page when all are selected', async () => {
     await renderKeys(manyKeys(60));
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all keys on this page' }));
@@ -615,7 +615,7 @@ describe('ApiKeysPage: a list longer than one page', () => {
 
     fireEvent.click(screen.getByTestId('listing-pager-next'));
 
-    expect(screen.queryByText(/selected on this page/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
   });
 
   it('keeps the plain selection wording when every key fits on one page', async () => {

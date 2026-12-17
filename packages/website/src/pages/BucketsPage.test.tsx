@@ -401,6 +401,26 @@ describe('BucketsPage: a list longer than one page', () => {
     expect(range()).toBe('Showing 1–50 of 120');
   });
 
+  it("holds Next until a new search's matches arrive", async () => {
+    await renderBuckets(120);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket' },
+    });
+
+    expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
+  });
+
+  it("offers Next again once a new search's matches arrive", async () => {
+    await renderBuckets(120);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket' },
+    });
+
+    await waitFor(() => expect(screen.getByTestId('listing-pager-next')).toBeEnabled());
+  });
+
   it('returns to the first page when the region filter changes', async () => {
     await renderBuckets(120);
     fireEvent.click(screen.getByTestId('listing-pager-next'));
