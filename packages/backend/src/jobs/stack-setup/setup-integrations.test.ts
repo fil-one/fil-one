@@ -271,12 +271,14 @@ describe('setup-integrations', () => {
       expect(mockStripeWebhookEndpoints.create).toHaveBeenCalledWith({
         url: 'https://app.example.com/api/stripe/webhook',
         enabled_events: [
+          'checkout.session.completed',
           'customer.updated',
           'customer.deleted',
           'customer.subscription.created',
           'customer.subscription.updated',
           'customer.subscription.deleted',
           'customer.subscription.trial_will_end',
+          'invoice.created',
           'invoice.payment_succeeded',
           'invoice.payment_failed',
           'invoice.overdue',

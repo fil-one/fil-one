@@ -95,7 +95,7 @@ describe('create-portal-session', () => {
     expect(mockSessionsCreate).not.toHaveBeenCalled();
   });
 
-  it('opens the portal for a contract while card setup is on', async () => {
+  it('refuses a contract while card setup is on', async () => {
     process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
     ddbMock.on(GetItemCommand).resolves(
       subscriptionRow({
@@ -104,15 +104,11 @@ describe('create-portal-session', () => {
         billingMode: 'contract',
       }),
     );
-    mockSessionsCreate.mockResolvedValue({ url: 'https://billing.stripe.com/session/contract' });
 
     const result = await baseHandler(portalEvent());
 
-    expect(result).toMatchObject({ statusCode: 200 });
-    expect(mockSessionsCreate).toHaveBeenCalledWith({
-      customer: 'cus_contract',
-      return_url: 'https://app.example.com/billing?portal_return=true',
-    });
+    expect(result).toMatchObject({ statusCode: 409 });
+    expect(mockSessionsCreate).not.toHaveBeenCalled();
   });
 
   it('still refuses an unmarked manual row while card setup is on', async () => {
