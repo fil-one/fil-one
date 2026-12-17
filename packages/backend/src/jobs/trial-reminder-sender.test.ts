@@ -7,7 +7,7 @@ import {
   UpdateItemCommand,
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
-import { SubscriptionStatus } from '@filone/shared';
+import { OrgRole, SubscriptionStatus } from '@filone/shared';
 
 vi.mock('sst', () => ({
   Resource: {
@@ -31,6 +31,11 @@ vi.mock('../lib/user-profile.ts', () => ({
   readUserProfile: (userId: string) => mockReadUserProfile(userId),
 }));
 
+const mockListMembers = vi.fn();
+vi.mock('../lib/org-membership.ts', () => ({
+  listMembers: (orgId: string) => mockListMembers(orgId),
+}));
+
 const ddbMock = mockClient(DynamoDBClient);
 
 import { sendTrialReminders } from './trial-reminder-sender.ts';
@@ -38,6 +43,8 @@ import { sendTrialReminders } from './trial-reminder-sender.ts';
 const DAY = 24 * 60 * 60 * 1000;
 const START = Date.parse('2026-12-01T10:00:00.000Z');
 const HALFWAY = START + 15 * DAY + 60 * 60 * 1000;
+// An hour into the grace period, when the trial-ended notice is due
+const TRIAL_ENDED = START + 30 * DAY + 60 * 60 * 1000;
 
 function row(overrides: Record<string, unknown> = {}) {
   return marshall(
@@ -64,6 +71,7 @@ beforeEach(() => {
   mockSendMail.mockReset().mockResolvedValue({ sent: true });
   mockIsOrgDeletedOrDeleting.mockReset().mockResolvedValue(false);
   mockReadUserProfile.mockReset().mockResolvedValue({ email: 'owner@example.com' });
+  mockListMembers.mockReset().mockResolvedValue([]);
   ddbMock.on(UpdateItemCommand).resolves({});
 });
 
@@ -197,5 +205,65 @@ describe('sendTrialReminders', () => {
 
     expect(summary.failed).toBe(1);
     expect(summary.outcomes).toEqual({ sent: 1 });
+  });
+
+  describe('a notice about losing access', () => {
+    function graceRow() {
+      return row({ subscriptionStatus: SubscriptionStatus.GracePeriod });
+    }
+
+    function sentTo() {
+      return mockSendMail.mock.calls.map(([message]) => (message as { to: string }).to);
+    }
+
+    beforeEach(() => {
+      ddbMock.on(ScanCommand).resolves({ Items: [graceRow()] });
+      mockReadUserProfile.mockImplementation((userId: string) =>
+        Promise.resolve({ email: `${userId}@example.com` }),
+      );
+    });
+
+    it('goes to every current Owner', async () => {
+      mockListMembers.mockResolvedValue([
+        { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+        { orgId: 'org-1', userId: 'other-owner', role: OrgRole.Owner },
+        { orgId: 'org-1', userId: 'any-admin', role: OrgRole.Admin },
+      ]);
+
+      await sendTrialReminders(TRIAL_ENDED);
+
+      expect(sentTo()).toStrictEqual(['any-owner@example.com', 'other-owner@example.com']);
+    });
+
+    it('goes to the member who started the trial when the org has no Owner', async () => {
+      await sendTrialReminders(TRIAL_ENDED);
+
+      expect(sentTo()).toStrictEqual(['user-1@example.com']);
+    });
+
+    it('keeps the claim when one Owner gets it and another does not', async () => {
+      mockListMembers.mockResolvedValue([
+        { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+        { orgId: 'other-org-owner', userId: 'other-owner', role: OrgRole.Owner },
+      ]);
+      mockSendMail
+        .mockResolvedValueOnce({ sent: true })
+        .mockResolvedValueOnce({ sent: false, reason: 'request_failed' });
+
+      const summary = await sendTrialReminders(TRIAL_ENDED);
+
+      expect(summary.outcomes).toStrictEqual({ sent: 1 });
+    });
+  });
+
+  it('sends a trial-phase email only to the member who started the trial', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+    mockListMembers.mockResolvedValue([
+      { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+    ]);
+
+    await sendTrialReminders(HALFWAY);
+
+    expect(mockListMembers).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
-import { SubscriptionStatus } from '@filone/shared';
+import { OrgRole, SubscriptionStatus } from '@filone/shared';
 import { sendMail } from '../lib/mailer.ts';
+import { listMembers } from '../lib/org-membership.ts';
 import { isOrgDeletedOrDeleting } from '../lib/org-profile.ts';
 import {
   type ScannedSubscription,
@@ -23,8 +24,10 @@ const LOG = `[${JOB}]`;
  * on docs.filone.com promises. Replaces HubSpot's "Welcome-Sequence (PROD)".
  *
  * Runs hourly. Each run scans the billing rows that started a trial, works out
- * which email each is owed (lib/trial-reminder-schedule.ts), and sends it to the
- * member who started the trial.
+ * which email each is owed (lib/trial-reminder-schedule.ts), and sends it. The
+ * trial-phase emails go to the member who started the trial. The notices about
+ * losing access go to the org's current Owners, who are the ones who can act on
+ * them, and to the member who started the trial when the org has no Owner.
  *
  * Every send is recorded on the row, in `trialRemindersSent`, before it goes
  * out: the conditional write is what keeps two runs, or a retried one, from
@@ -101,15 +104,22 @@ export async function handler(): Promise<void> {
   console.log(`${LOG} Complete`, summary);
 }
 
+/** The notices about losing access: an Owner is who can upgrade or reactivate. */
+const OWNER_NOTICES: ReadonlySet<TrialReminder> = new Set([
+  'trial_ended',
+  'grace_ending',
+  'disabled',
+]);
+
 async function processCandidate(candidate: Candidate, now: number): Promise<ReminderOutcome> {
   const reminder = dueTrialReminder(candidate, candidate.sent, now);
   if (!reminder) return 'not_due';
 
   if (await isOrgDeletedOrDeleting(candidate.orgId)) return 'org_deleting';
 
-  const email = (await readUserProfile(candidate.userId))?.email;
-  if (!email) {
-    console.warn(`${LOG} No address on the trial owner's profile, skipping`, {
+  const recipients = await getRecipients(candidate, reminder);
+  if (recipients.length === 0) {
+    console.warn(`${LOG} No address for any recipient, skipping`, {
       orgId: candidate.orgId,
       userId: candidate.userId,
       reminder,
@@ -119,31 +129,54 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
 
   if (!(await claim(candidate, reminder))) return 'already_claimed';
 
-  const result = await sendMail(
-    buildTrialReminderEmail(reminder, email, {
-      consoleUrl: process.env.WEBSITE_URL,
-      graceEndsAt: new Date(graceEndsAt(candidate)),
-    }),
-    {
-      source: JOB,
-      logFields: { orgId: candidate.orgId, userId: candidate.userId, reminder },
-    },
-  );
-
-  if (result.sent) {
-    console.log(`${LOG} Sent`, {
-      orgId: candidate.orgId,
-      userId: candidate.userId,
-      reminder,
-    });
-    return 'sent';
+  const results = [];
+  for (const recipient of recipients) {
+    const result = await sendMail(
+      buildTrialReminderEmail(reminder, recipient.email, {
+        consoleUrl: process.env.WEBSITE_URL,
+        graceEndsAt: new Date(graceEndsAt(candidate)),
+      }),
+      {
+        source: JOB,
+        logFields: { orgId: candidate.orgId, userId: recipient.userId, reminder },
+      },
+    );
+    if (result.sent) {
+      console.log(`${LOG} Sent`, { orgId: candidate.orgId, userId: recipient.userId, reminder });
+    }
+    results.push(result);
   }
+
+  // One delivered copy settles the reminder: retrying would send the others a second one.
+  if (results.some((result) => result.sent)) return 'sent';
   // Nothing to retry on a stage that sends no mail; the claim stands so the
   // run does not log the same reminder every hour.
-  if (result.reason === 'stage_sends_no_mail') return 'stage_sends_no_mail';
+  if (results.every((result) => !result.sent && result.reason === 'stage_sends_no_mail')) {
+    return 'stage_sends_no_mail';
+  }
 
   await release(candidate, reminder);
   return 'send_failed';
+}
+
+/** Who this reminder goes to, with an address each, as `OWNER_NOTICES` sets out. */
+async function getRecipients(
+  candidate: Candidate,
+  reminder: TrialReminder,
+): Promise<{ userId: string; email: string }[]> {
+  const ownerIds = OWNER_NOTICES.has(reminder)
+    ? (await listMembers(candidate.orgId))
+        .filter((member) => member.role === OrgRole.Owner)
+        .map((member) => member.userId)
+    : [];
+  const userIds = ownerIds.length > 0 ? ownerIds : [candidate.userId];
+
+  const recipients: { userId: string; email: string }[] = [];
+  for (const userId of userIds) {
+    const email = (await readUserProfile(userId))?.email;
+    if (email) recipients.push({ userId, email });
+  }
+  return recipients;
 }
 
 /**

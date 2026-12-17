@@ -1,5 +1,11 @@
 import validator from 'validator';
-import { EMAIL_COLORS, renderEmailLayout, renderParagraph } from './email-layout.ts';
+import {
+  EMAIL_COLORS,
+  renderButton,
+  renderEmailLayout,
+  renderLink,
+  renderParagraph,
+} from './email-layout.ts';
 import type { MailMessage } from './mailer.ts';
 import type { TrialReminder } from './trial-reminder-schedule.ts';
 
@@ -18,8 +24,6 @@ const PRICING_URL = 'https://filone.com/pricing';
 const BOOKING_URL = 'https://calendar.app.google/ZJxWj1LWhTDHiyeTA';
 const SUPPORT_EMAIL = 'support@filone.com';
 const FALLBACK_CONSOLE_URL = 'https://app.filone.com';
-
-const BRAND_600 = '#055eff';
 
 /** A run of text, some of it linked. */
 type Inline = string | { text: string; url: string };
@@ -314,19 +318,11 @@ function blockHtml(block: Block): string {
     case 'paragraph':
       return renderParagraph(
         block.content
-          .map((part) =>
-            typeof part === 'string'
-              ? esc(part)
-              : `<a href="${esc(part.url)}" style="color:${BRAND_600};text-decoration:none;">${esc(part.text)}</a>`,
-          )
+          .map((part) => (typeof part === 'string' ? esc(part) : renderLink(part.text, part.url)))
           .join(''),
       );
     case 'button':
-      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;">
-<tr><td align="center" style="border-radius:6px;background-color:${BRAND_600};">
-<a href="${esc(block.url)}" style="display:block;padding:0 16px;font-size:14px;line-height:44px;font-weight:500;color:${EMAIL_COLORS.white};text-decoration:none;border-radius:6px;">${esc(block.label)}</a>
-</td></tr>
-</table>`;
+      return renderButton(block.label, block.url);
     case 'table': {
       const cell = (text: string, header: boolean) =>
         `<td style="padding:8px 6px;border-top:1px solid ${EMAIL_COLORS.zinc200};font-size:13px;line-height:18px;vertical-align:top;color:${header ? EMAIL_COLORS.zinc900 : EMAIL_COLORS.zinc600};${header ? 'font-weight:500;' : ''}">${esc(text)}</td>`;

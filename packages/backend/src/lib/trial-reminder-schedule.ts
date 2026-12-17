@@ -127,9 +127,11 @@ export function graceEndsAt(dates: TrialDates, trialEnds = Date.parse(dates.tria
 }
 
 /**
- * Whether this grace period is the trial's, not a paid plan's. A paying org that
- * started on a trial keeps `trialEndsAt` on its row, and must not be told its
- * trial ended when its paid plan is canceled.
+ * Whether this grace period is the trial's, not a paid plan's. Activating from
+ * Billing removes `trialEndsAt` (billing-activation.ts), but a subscription that
+ * Stripe moves to active itself only sets fields (`updateBillingRecord` in
+ * stripe-event-worker.ts), so that paying org keeps it on its row and must not
+ * be told its trial ended when its paid plan is canceled.
  */
 function isTrialGrace(trialEnds: number, graceEnds: number): boolean {
   return graceEnds <= trialEnds + TRIAL_GRACE_DAYS * DAY_MS + TRIAL_GRACE_SLACK_MS;
