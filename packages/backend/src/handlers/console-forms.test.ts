@@ -83,11 +83,11 @@ describe('console forms', () => {
         'any-record',
         'Contact sales (console)',
         [
+          'Fil One organization ID: org-1',
           'Contact name: Ada Lovelace',
           'Contact email: ada@example.com',
           'Company: AE',
           'How can we help: Hi',
-          'Fil One organization ID: org-1',
         ].join('\n\n'),
       );
     });
@@ -125,17 +125,35 @@ describe('console forms', () => {
       );
     });
 
-    it('refuses a body without a company', async () => {
-      await expect(contactSales(event({ ...body, company: '' }))).resolves.toMatchObject({
+    it('accepts a body with no company and no address, as the dialog sends for most logins', async () => {
+      const { company: _company, email: _email, ...nameAndMessage } = body;
+
+      await expect(contactSales(event(nameAndMessage))).resolves.toMatchObject(RECEIVED);
+    });
+
+    it('refuses a request with no address at all', async () => {
+      const { email: _email, ...noAddress } = body;
+
+      await expect(contactSales(event(noAddress, { email: undefined }))).resolves.toMatchObject({
         statusCode: 400,
+        body: JSON.stringify({ message: 'Enter an email address.' }),
       });
-      expect(attio.assertPerson).not.toHaveBeenCalled();
     });
 
     it('answers 502 when Attio refuses the list entry', async () => {
       attio.createListEntry.mockRejectedValue(new Error('any Attio failure'));
 
-      await expect(contactSales(event(body))).resolves.toMatchObject({ statusCode: 502 });
+      await expect(contactSales(event(body))).resolves.toMatchObject({
+        statusCode: 502,
+        body: JSON.stringify({ message: "We couldn't send your message. Try again in a minute." }),
+      });
+    });
+
+    it('writes nothing to Attio on a stage without it, and still answers received', async () => {
+      process.env.FILONE_STAGE = 'any-dev-stage';
+
+      await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
+      expect(attio.assertPerson).not.toHaveBeenCalled();
     });
 
     it('still answers received when only the note fails, since the entry is saved', async () => {
@@ -148,17 +166,36 @@ describe('console forms', () => {
   describe('support request', () => {
     const body = { categories: ['PRODUCT_ISSUE'], message: 'Broken' };
 
-    it("names the session's org and uses the login's address", async () => {
-      await expect(
-        supportRequest(event({ ...body, email: 'other@example.com' }, { name: 'Ada Lovelace' })),
-      ).resolves.toMatchObject(RECEIVED);
+    it("saves the login's address, not a typed one, as the person", async () => {
+      await supportRequest(
+        event({ ...body, email: 'other@example.com' }, { name: 'Ada Lovelace' }),
+      );
 
-      expect(resolveOrgName).toHaveBeenCalledWith('org-1');
       expect(attio.assertPerson).toHaveBeenCalledWith({
         email: 'login@example.com',
         name: 'Ada Lovelace',
         attributes: {},
       });
+    });
+
+    it('puts the organization ahead of the typed description in the note', async () => {
+      await supportRequest(event(body));
+
+      expect(attio.addPersonNote).toHaveBeenCalledWith(
+        'any-record',
+        'Support request (console)',
+        [
+          'Fil One organization: Analytical Engines',
+          'Fil One organization ID: org-1',
+          'Categories: Product issue',
+          'Description: Broken',
+        ].join('\n\n'),
+      );
+    });
+
+    it("names the session's org on the support list entry", async () => {
+      await expect(supportRequest(event(body))).resolves.toMatchObject(RECEIVED);
+
       expect(attio.createListEntry).toHaveBeenCalledWith('support', 'any-record', {
         categories: ['Product issue'],
         description: 'Broken',
@@ -199,6 +236,7 @@ describe('console forms', () => {
     it('refuses a request with no address at all', async () => {
       await expect(supportRequest(event(body, { email: undefined }))).resolves.toMatchObject({
         statusCode: 400,
+        body: JSON.stringify({ message: 'Enter an email address.' }),
       });
     });
 

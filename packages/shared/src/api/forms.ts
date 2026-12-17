@@ -15,15 +15,16 @@ export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number];
 
 /**
  * Contact sales from the console's billing page. The caller is signed in, so
- * there is no spam check. The name and address are the ones they typed, which
- * may differ from their login: the person in Attio is the login, and the typed
- * contact is kept in the note.
+ * there is no spam check. The name is the one they typed, which may differ from
+ * their login: the person in Attio is the login, and the typed name is kept in
+ * the note. `email` is sent only when the login has no address, and the company
+ * may be left empty, as HubSpot allowed.
  */
 export const ConsoleContactSalesRequestSchema = z
   .object({
     name: z.string().trim().min(1).max(200),
-    company: z.string().trim().min(1).max(200),
-    email: z.email().max(254),
+    company: z.string().trim().max(200).optional(),
+    email: z.email().max(254).optional(),
     message: z.string().trim().max(5000).optional(),
   })
   .strict();

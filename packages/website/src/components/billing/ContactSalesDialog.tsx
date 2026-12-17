@@ -69,8 +69,9 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
     try {
       await submitContactSalesForm({
         name: trimmedName,
-        company: company.trim(),
-        email,
+        company: company.trim() || undefined,
+        // Only a login without an address needs to send one; the server uses the login's
+        email: email || undefined,
         message: message.trim() || undefined,
       });
       toast.success("Message sent. We'll be in touch.");
@@ -146,6 +147,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
               value={message}
               onChange={setMessage}
               rows={3}
+              maxLength={5000}
               placeholder="Tell us about your storage needs, expected volume, or any questions…"
             />
           </div>
@@ -159,6 +161,8 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
           variant="primary"
           icon={PaperPlaneTiltIcon}
           onClick={() => void handleSubmit()}
+          // The reply address comes from the account, so the form waits for it
+          disabled={!me}
           loading={submitting}
           loadingLabel="Sending"
           className="flex-1"

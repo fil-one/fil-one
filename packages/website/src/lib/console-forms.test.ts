@@ -38,6 +38,6 @@ describe('submitSupportForm', () => {
 
     await expect(
       submitSupportForm({ categories: ['BILLING_ISSUE'], message: 'x' }),
-    ).rejects.toThrow();
+    ).rejects.toThrow('any failure');
   });
 });

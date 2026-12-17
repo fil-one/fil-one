@@ -228,6 +228,7 @@ export function SupportPage() {
                   }}
                   placeholder="How can we help?"
                   rows={4}
+                  maxLength={10000}
                 />
               </FormField>
 

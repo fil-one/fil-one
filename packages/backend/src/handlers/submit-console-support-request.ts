@@ -55,11 +55,13 @@ export async function baseHandler(
       organization_id: orgId,
     },
     noteTitle: 'Support request (console)',
+    // What the session vouches for first, the typed description last, so the
+    // description cannot pass as an organization line
     noteLines: [
-      ...answer('Categories', categories),
-      ...answer('Description', form.message),
       ...answer('Fil One organization', orgName),
       ...answer('Fil One organization ID', orgId),
+      ...answer('Categories', categories),
+      ...answer('Description', form.message),
     ],
   });
 }

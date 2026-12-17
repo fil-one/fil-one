@@ -65,8 +65,9 @@ export function getMemberOrgId(user: UserInfo): string | undefined {
  * accepted the terms at sign-up, and did not arrive from a landing page.
  *
  * Only the person and the entry can fail the request. Once the entry is saved,
- * a failed note is logged and the person still sees success, so a retry
- * cannot add a second entry.
+ * a failed note is logged and the person still sees success, so a failed note
+ * never leads to a second entry. An entry Attio saves after its request timed
+ * out can still be added twice on a retry, which these lists can live with.
  */
 export async function recordConsoleForm(params: {
   log: string;
