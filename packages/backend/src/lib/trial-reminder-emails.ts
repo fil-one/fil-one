@@ -1,0 +1,339 @@
+import validator from 'validator';
+import {
+  EMAIL_COLORS,
+  renderButton,
+  renderEmailLayout,
+  renderLink,
+  renderParagraph,
+} from './email-layout.ts';
+import type { MailMessage } from './mailer.ts';
+import type { TrialReminder } from './trial-reminder-schedule.ts';
+
+/**
+ * The trial emails, as text and HTML.
+ *
+ * The copy is HubSpot's "Welcome-Sequence (PROD)" with its facts brought in line
+ * with docs.filone.com's Trial page: the days, the $5.99 price, and what happens
+ * after the grace period (the account is disabled and an Owner can reactivate;
+ * nothing is purged). The sender is a no-reply address, so "reply to this email"
+ * became a support ticket.
+ */
+
+const DOCS_URL = 'https://docs.filone.com';
+const PRICING_URL = 'https://filone.com/pricing';
+const BOOKING_URL = 'https://calendar.app.google/ZJxWj1LWhTDHiyeTA';
+const SUPPORT_EMAIL = 'support@filone.com';
+const FALLBACK_CONSOLE_URL = 'https://app.filone.com';
+
+/** A run of text, some of it linked. */
+type Inline = string | { text: string; url: string };
+
+type Block =
+  | { kind: 'paragraph'; content: Inline[] }
+  | { kind: 'button'; label: string; url: string }
+  | { kind: 'table'; header: string[]; rows: string[][] };
+
+interface TrialEmail {
+  subject: string;
+  preheader: string;
+  heading: string;
+  blocks: Block[];
+}
+
+export interface TrialEmailContext {
+  /** The console's origin, e.g. https://app.filone.com. */
+  consoleUrl: string | undefined;
+  /** When the grace period ends, for the emails that name the day. */
+  graceEndsAt: Date;
+}
+
+export function buildTrialReminderEmail(
+  reminder: TrialReminder,
+  to: string,
+  context: TrialEmailContext,
+): MailMessage {
+  const email = TEMPLATES[reminder](buildLinks(context.consoleUrl), formatDay(context.graceEndsAt));
+  return {
+    to,
+    subject: email.subject,
+    text: [...email.blocks.map(renderBlockText), 'The Fil One team'].join('\n\n'),
+    html: renderEmailLayout({
+      heading: email.heading,
+      preheader: email.preheader,
+      contentHtml: [...email.blocks.map(renderBlockHtml), renderParagraph('The Fil One team')].join(
+        '\n',
+      ),
+      footer: "You're receiving this because you started a Fil One trial.",
+      consoleUrl: context.consoleUrl,
+    }),
+    fromName: 'Fil One',
+  };
+}
+
+interface Links {
+  app: string;
+  billing: string;
+  support: string;
+}
+
+function buildLinks(consoleUrl: string | undefined): Links {
+  const app = getConsoleOrigin(consoleUrl);
+  return { app, billing: `${app}/billing`, support: `${app}/support` };
+}
+
+function getConsoleOrigin(consoleUrl: string | undefined): string {
+  if (!consoleUrl) return FALLBACK_CONSOLE_URL;
+  try {
+    return new URL(consoleUrl).origin;
+  } catch {
+    return FALLBACK_CONSOLE_URL;
+  }
+}
+
+/** "December 21", in UTC, the clock the enforcer runs on. */
+function formatDay(date: Date): string {
+  return date.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+const paragraph = (...content: Inline[]): Block => ({ kind: 'paragraph', content });
+const buttonBlock = (label: string, url: string): Block => ({
+  kind: 'button',
+  label,
+  url,
+});
+const inlineLink = (text: string, url: string): Inline => ({ text, url });
+
+const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialEmail> = {
+  welcome: (l) => ({
+    subject: 'Welcome to Fil One: your 30-day trial has started',
+    preheader: '1 TB of storage, 2 TB of downloads, and no credit card needed.',
+    heading: 'Welcome to Fil One',
+    blocks: [
+      paragraph('Hi there,'),
+      paragraph(
+        "Your 30-day free trial has started. You get 1 TB of storage and 2 TB of downloads, and you don't need a credit card.",
+      ),
+      paragraph(
+        'You can upload files straight from your dashboard, or connect the tools you already use. Fil One is S3-compatible, so your existing SDKs and command-line tools work with it.',
+      ),
+      buttonBlock('Go to your dashboard', l.app),
+      paragraph(
+        'Not sure where to start? ',
+        inlineLink('Our documentation', DOCS_URL),
+        ' walks you through setup step by step.',
+      ),
+      paragraph(
+        'If you get stuck, ',
+        inlineLink('open a support ticket', l.support),
+        ' or ',
+        inlineLink('book a call with our team', BOOKING_URL),
+        '.',
+      ),
+    ],
+  }),
+
+  setup_help: (l) => ({
+    subject: "Stuck on setup? Let's fix that in 15 minutes",
+    preheader: 'Most setup issues take one short call to resolve.',
+    heading: 'Stuck on setup?',
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph("You're four days into your Fil One trial!"),
+      paragraph(
+        "If your data's already flowing: nice. Try pointing a second tool or bucket at your endpoint and see how it handles your workload.",
+      ),
+      paragraph(
+        "If you haven't started yet: the most common blocker is endpoint configuration, and it usually takes one 15-minute call to resolve. Grab a slot that suits you.",
+      ),
+      buttonBlock('Book a 15-minute setup call', BOOKING_URL),
+      paragraph(
+        'Prefer self-serve? ',
+        inlineLink('The docs', DOCS_URL),
+        ' cover every step, and ',
+        inlineLink('support', l.support),
+        ' typically responds within 1 business day.',
+      ),
+    ],
+  }),
+
+  halfway: (l) => ({
+    subject: 'Halfway through your trial: what to test next',
+    preheader: "Here's what to test before you decide.",
+    heading: "You're halfway through your trial",
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph("You're halfway through your Fil One trial."),
+      paragraph(
+        "If you've been using Fil One, this is the time to test the things that make it different:",
+      ),
+      paragraph(
+        'Download your data. Your trial includes 2 TB of downloads, and on a paid plan egress is $0. Compare that with what your current provider charges for the same transfer.',
+      ),
+      paragraph(
+        'Run the numbers. Storage is $5.99/TB/month, flat. ',
+        inlineLink('Our pricing page', PRICING_URL),
+        ' has a side-by-side comparison.',
+      ),
+      paragraph(
+        "If you haven't started yet, your 1 TB is still waiting and there's plenty of time.",
+      ),
+      buttonBlock('Open your dashboard', l.app),
+      paragraph(
+        'Ready to keep going? ',
+        inlineLink('Upgrade your plan', l.billing),
+        ' any time. Anything blocking you? ',
+        inlineLink('Open a support ticket', l.support),
+        " and we'll sort it out.",
+      ),
+    ],
+  }),
+
+  five_days_left: (l) => ({
+    subject: '5 days left: keep your data live',
+    preheader: 'Upgrade in ~2 minutes. Your data stays exactly where it is.',
+    heading: '5 days left on your trial',
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph("Your Fil One trial ends in 5 days. Here's exactly what happens next:"),
+      {
+        kind: 'table',
+        header: ['Days', 'Status', 'What it means'],
+        rows: [
+          ['0–30', 'Active trial', 'Full access: upload, download, manage data.'],
+          ['31–37', 'Grace period', 'Read-only. Download your data or upgrade. No new uploads.'],
+          [
+            '38+',
+            'Disabled',
+            'No access to data, uploads, or API keys. An Owner can still reactivate from Billing.',
+          ],
+        ],
+      },
+      paragraph(
+        'Upgrading takes about two minutes and nothing moves. Your buckets, keys, and data stay exactly as they are, at $5.99/TB/month with no egress fees.',
+      ),
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph(
+        'Questions about pricing or what happens to your data? ',
+        inlineLink('Book a call with our team', BOOKING_URL),
+        " and we'll walk you through it.",
+      ),
+    ],
+  }),
+
+  trial_ended: (l, graceEndDay) => ({
+    subject: 'Your trial has ended. Your data is read-only for now',
+    preheader: 'Nothing has been deleted. Here are your two options.',
+    heading: 'Your trial has ended',
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph(
+        `Your Fil One trial has ended. Your data is intact and readable until ${graceEndDay}. Nothing has been deleted.`,
+      ),
+      paragraph('You have two options during this grace period:'),
+      paragraph(
+        'Keep everything as-is. Activate a plan and full access resumes immediately: same buckets, same keys, $5.99/TB/month.',
+      ),
+      paragraph(
+        `Take your data with you. Your account is read-only, so you can download everything before your grace period ends on ${graceEndDay}. No exit fees, ever.`,
+      ),
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph(
+        'Want to talk it through first? ',
+        inlineLink('Book a quick call', BOOKING_URL),
+        ' or ',
+        inlineLink('open a support ticket', l.support),
+        '.',
+      ),
+    ],
+  }),
+
+  grace_ending: (l, graceEndDay) => ({
+    subject: 'Final notice: your Fil One grace period ends in 48 hours',
+    preheader: 'Upgrade or download your data before your account is disabled.',
+    heading: 'Your grace period ends in 48 hours',
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph(
+        `This is our final reminder: your grace period ends on ${graceEndDay}. After that, your Fil One account is disabled, and your data and access keys can't be reached until an Owner reactivates it from Billing.`,
+      ),
+      paragraph('Two things you can still do today:'),
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph('Activate a plan and everything stays exactly as it is.'),
+      buttonBlock('Download your data', l.app),
+      paragraph(
+        'Your account is read-only but fully accessible. Need help migrating out? ',
+        inlineLink('Open a support ticket', l.support),
+        " today and we'll prioritize it.",
+      ),
+      paragraph('Questions? ', inlineLink('Our team is available', BOOKING_URL), '.'),
+    ],
+  }),
+
+  disabled: (l) => ({
+    subject: 'Your Fil One account is disabled',
+    preheader: 'Nothing has been deleted. An Owner can reactivate from Billing.',
+    heading: 'Your account is disabled',
+    blocks: [
+      paragraph('Hey there,'),
+      paragraph(
+        "Your trial's grace period has ended, so your Fil One account is now disabled. Your data and access keys can't be reached through the API or the dashboard.",
+      ),
+      paragraph(
+        'Nothing has been deleted. To restore access, an organization Owner opens Billing and clicks Reactivate. Full access returns immediately.',
+      ),
+      buttonBlock('Reactivate your account', l.billing),
+      paragraph(
+        "If you'd rather have your data removed, email ",
+        inlineLink(SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`),
+        '.',
+      ),
+    ],
+  }),
+};
+
+function renderBlockText(block: Block): string {
+  switch (block.kind) {
+    case 'paragraph':
+      return block.content
+        .map((part) =>
+          typeof part === 'string'
+            ? part
+            : part.url.startsWith('mailto:')
+              ? part.text
+              : `${part.text} (${part.url})`,
+        )
+        .join('');
+    case 'button':
+      return `${block.label}: ${block.url}`;
+    case 'table':
+      return block.rows.map((row) => `${row[0]}  ${row[1]}: ${row[2]}`).join('\n');
+  }
+}
+
+function renderBlockHtml(block: Block): string {
+  const esc = validator.escape;
+  switch (block.kind) {
+    case 'paragraph':
+      return renderParagraph(
+        block.content
+          .map((part) => (typeof part === 'string' ? esc(part) : renderLink(part.text, part.url)))
+          .join(''),
+      );
+    case 'button':
+      return renderButton(block.label, block.url);
+    case 'table': {
+      const cell = (text: string, header: boolean) =>
+        `<td style="padding:8px 6px;border-top:1px solid ${EMAIL_COLORS.zinc200};font-size:13px;line-height:18px;vertical-align:top;color:${header ? EMAIL_COLORS.zinc900 : EMAIL_COLORS.zinc600};${header ? 'font-weight:500;' : ''}">${esc(text)}</td>`;
+      const row = (cells: string[], header: boolean) =>
+        `<tr>${cells.map((c) => cell(c, header)).join('')}</tr>`;
+      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;border-collapse:collapse;">
+${row(block.header, true)}
+${block.rows.map((r) => row(r, false)).join('\n')}
+</table>`;
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
-import { renderEmailLayout } from './email-layout.ts';
+import { renderButton, renderEmailLayout, renderLink } from './email-layout.ts';
 import type { EmailLayoutParams } from './email-layout.ts';
 
 function layout(over: Partial<EmailLayoutParams> = {}): EmailLayoutParams {
@@ -44,5 +44,17 @@ describe('renderEmailLayout', () => {
     const html = renderEmailLayout(layout({ contentHtml: '<p id="any-content">a</p>' }));
 
     expect(html).toContain('<p id="any-content">a</p>');
+  });
+});
+
+describe.each([
+  { name: 'renderLink', render: renderLink },
+  { name: 'renderButton', render: renderButton },
+])('$name', ({ render }) => {
+  it('escapes the text and the address', () => {
+    const html = render('Acme <b>', 'https://any.example/?a="x"');
+
+    expect(html).toContain('Acme &lt;b&gt;');
+    expect(html).toContain('href="https:&#x2F;&#x2F;any.example&#x2F;?a=&quot;x&quot;"');
   });
 });
