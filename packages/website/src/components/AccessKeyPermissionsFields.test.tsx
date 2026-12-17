@@ -139,8 +139,8 @@ describe('AccessKeyPermissionsFields — what a role may grant', () => {
     renderFields(S3Region.UsEast1, OrgRole.Admin);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
 
-    expect(screen.queryByTestId('granular-permission-PutObjectRetention')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('granular-permission-PutObjectLegalHold')).not.toBeInTheDocument();
+    // Retention and legal hold are Write's only finer options, so none are left to open
+    expect(screen.queryByTestId('granular-toggle-write')).not.toBeInTheDocument();
   });
 
   it('offers the retention granulars to an Owner', () => {

@@ -58,23 +58,77 @@ describe('CreateApiKeyPage — a submit with something missing', () => {
     expect(screen.queryByText('Enter a key name.')).not.toBeInTheDocument();
   });
 
-  it('says under the field that the key name is missing, focuses it, and sends nothing', async () => {
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Create API key' }));
+  // Each case leaves one field empty, on a form that is otherwise complete
+  const MISSING_FIELDS = [
+    {
+      field: 'the key name',
+      message: 'Enter a key name.',
+      focused: () => screen.getByLabelText('Key name'),
+      leaveEmpty: () => {},
+    },
+    {
+      field: 'the buckets of a service key scoped to specific buckets',
+      message: 'Select at least one bucket.',
+      focused: () => document.getElementById('key-buckets'),
+      leaveEmpty: () => {
+        fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
+        fireEvent.click(screen.getByLabelText(/Service key/));
+        fireEvent.click(screen.getByRole('radio', { name: 'Specific buckets' }));
+      },
+    },
+    {
+      field: 'the date of a custom expiry',
+      message: 'Pick an expiry date.',
+      focused: () => screen.getByLabelText('Custom expiration date'),
+      leaveEmpty: () => {
+        fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
+        fireEvent.click(screen.getByRole('radio', { name: 'Custom' }));
+      },
+    },
+  ];
 
-    expect(await screen.findByText('Enter a key name.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Key name')).toHaveFocus();
+  async function submitWithout(leaveEmpty: () => void) {
+    renderPage();
+    await screen.findByRole('button', { name: 'Create API key' });
+    leaveEmpty();
+    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+  }
+
+  it.each(MISSING_FIELDS)('says under the field that $field is missing', async (missing) => {
+    await submitWithout(missing.leaveEmpty);
+
+    expect(await screen.findByText(missing.message)).toBeInTheDocument();
+  });
+
+  it.each(MISSING_FIELDS)('focuses the field when $field is missing', async (missing) => {
+    await submitWithout(missing.leaveEmpty);
+
+    expect(missing.focused()).toHaveFocus();
+  });
+
+  it.each(MISSING_FIELDS)('sends nothing when $field is missing', async (missing) => {
+    createAccessKey.mockClear();
+    await submitWithout(missing.leaveEmpty);
+
     expect(createAccessKey).not.toHaveBeenCalled();
   });
 
-  it('says the expiry date is missing when Custom is chosen without one, and sends nothing', async () => {
-    renderPage();
-    fireEvent.change(await screen.findByLabelText('Key name'), { target: { value: 'any-key' } });
-    fireEvent.click(screen.getByRole('radio', { name: 'Custom' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Create API key' }));
+  it('focuses the key name when it holds a character the name does not allow', async () => {
+    await submitWithout(() => {
+      // A slash is not allowed in a key name
+      fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any/key' } });
+    });
 
-    expect(await screen.findByText('Pick an expiry date.')).toBeInTheDocument();
-    expect(screen.getByLabelText('Custom expiration date')).toHaveFocus();
-    expect(createAccessKey).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Key name')).toHaveFocus();
+  });
+
+  it('says in a toast why a service key with no permission is refused', async () => {
+    await submitWithout(() => {
+      fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
+      fireEvent.click(screen.getByLabelText(/Service key/));
+      for (const box of screen.getAllByRole('checkbox', { checked: true })) fireEvent.click(box);
+    });
+
+    expect(await screen.findByTestId('toast')).toHaveTextContent(/permission/i);
   });
 });
