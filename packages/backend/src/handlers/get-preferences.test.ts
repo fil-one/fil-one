@@ -8,9 +8,9 @@ import { sstResourceMock } from '../test/sst-resource-mock.ts';
 // Mocks
 // ---------------------------------------------------------------------------
 
-const mockIsSubscribedToMarketing = vi.fn<(email: string) => Promise<boolean>>();
-vi.mock('../lib/sendgrid-marketing.ts', () => ({
-  isSubscribedToMarketing: (email: string) => mockIsSubscribedToMarketing(email),
+const mockIsOptedInToMarketing = vi.fn<(email: string) => Promise<boolean>>();
+vi.mock('../lib/marketing-consent.ts', () => ({
+  isOptedInToMarketing: (email: string) => mockIsOptedInToMarketing(email),
 }));
 
 vi.mock('sst', () => sstResourceMock());
@@ -104,8 +104,8 @@ describe('GET /api/me/preferences handler', () => {
       });
   });
 
-  it('returns marketingEmailsOptedIn: true when SendGrid sends the user marketing email', async () => {
-    mockIsSubscribedToMarketing.mockResolvedValue(true);
+  it('returns marketingEmailsOptedIn: true when the user has marketing email on', async () => {
+    mockIsOptedInToMarketing.mockResolvedValue(true);
 
     const result = await handler(authenticatedEvent(), buildContext());
 
@@ -113,11 +113,11 @@ describe('GET /api/me/preferences handler', () => {
       statusCode: 200,
       body: JSON.stringify({ marketingEmailsOptedIn: true }),
     });
-    expect(mockIsSubscribedToMarketing).toHaveBeenCalledWith(MOCK_EMAIL);
+    expect(mockIsOptedInToMarketing).toHaveBeenCalledWith(MOCK_EMAIL);
   });
 
-  it('returns marketingEmailsOptedIn: false when SendGrid does not send the user marketing email', async () => {
-    mockIsSubscribedToMarketing.mockResolvedValue(false);
+  it('returns marketingEmailsOptedIn: false when the user has marketing email off', async () => {
+    mockIsOptedInToMarketing.mockResolvedValue(false);
 
     const result = await handler(authenticatedEvent(), buildContext());
 
@@ -127,7 +127,7 @@ describe('GET /api/me/preferences handler', () => {
     });
   });
 
-  it('returns false without asking SendGrid when the authenticated user has no email', async () => {
+  it('returns false without a lookup when the authenticated user has no email', async () => {
     // Auth middleware derives email from the JWT; omit it from the payload here.
     mockJwtVerify.mockResolvedValue({
       payload: { sub: MOCK_SUB, email_verified: true },
@@ -139,11 +139,11 @@ describe('GET /api/me/preferences handler', () => {
       statusCode: 200,
       body: JSON.stringify({ marketingEmailsOptedIn: false }),
     });
-    expect(mockIsSubscribedToMarketing).not.toHaveBeenCalled();
+    expect(mockIsOptedInToMarketing).not.toHaveBeenCalled();
   });
 
-  it('returns 500 when the SendGrid read throws', async () => {
-    mockIsSubscribedToMarketing.mockRejectedValue(new Error('any SendGrid failure'));
+  it('returns 500 when the Attio or SendGrid read throws', async () => {
+    mockIsOptedInToMarketing.mockRejectedValue(new Error('any read failure'));
 
     const result = await handler(authenticatedEvent(), buildContext());
 

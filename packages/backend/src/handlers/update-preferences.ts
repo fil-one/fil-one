@@ -13,11 +13,18 @@ import { csrfMiddleware } from '../middleware/csrf.ts';
 import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
 /**
- * Turn the signed-in user's marketing email on or off. SendGrid is changed
- * first, because it decides what is sent; a SendGrid failure fails the request
- * so the toggle does not show a choice that did not take. Attio then records
- * the choice. Its failure is logged rather than returned: the choice is in
- * effect, and the record can be repaired from the log.
+ * Turn the signed-in user's marketing email on or off. Each step is ordered so
+ * that a failure part-way leaves the toggle reading off (get-preferences.ts
+ * reads the group suppression and Attio) and nobody receiving marketing email
+ * with the toggle off.
+ *
+ * - On: Attio records the opt-in first, since it is what the toggle reads;
+ *   then SendGrid clears the group suppression. A failure of either fails the
+ *   request. The list add that follows is best-effort: until the list exists
+ *   it adds nobody, and Attio keeps the opt-in to add them from later.
+ * - Off: SendGrid suppresses the address first, since that stops the sends
+ *   and turns the toggle off; its failure fails the request. Attio's record of
+ *   the opt-out is then logged on failure rather than returned.
  */
 async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyResultV2> {
   const { email } = getUserInfo(event);
@@ -48,19 +55,22 @@ async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyRe
   }
 
   const { marketingEmailsOptedIn } = parsed.data;
+  const at = new Date();
   if (marketingEmailsOptedIn) {
-    await subscribeToMarketing({ email });
+    await recordMarketingConsent({ email, optedIn: true, at });
+    const listAdd = await subscribeToMarketing({ email });
+    if (!listAdd.added) {
+      console.log('[update-preferences] Opted in without a marketing list add', {
+        reason: listAdd.reason,
+      });
+    }
   } else {
     await unsubscribeFromMarketing([email]);
-  }
-
-  try {
-    await recordMarketingConsent({ email, optedIn: marketingEmailsOptedIn, at: new Date() });
-  } catch (err) {
-    console.error('[update-preferences] Attio consent record failed', {
-      optedIn: marketingEmailsOptedIn,
-      error: err,
-    });
+    try {
+      await recordMarketingConsent({ email, optedIn: false, at });
+    } catch (err) {
+      console.error('[update-preferences] Attio opt-out record failed', { error: err });
+    }
   }
 
   return new ResponseBuilder()

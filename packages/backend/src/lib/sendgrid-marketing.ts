@@ -18,6 +18,11 @@ import { splitName } from './attio-client.ts';
  * suppressed in the group, and turning it back on has to clear the
  * suppression as well as add them to the list.
  *
+ * The console does not read the list to show someone's choice: the list ID
+ * can be a placeholder (below) and the contact search needs Marketing
+ * Campaigns. It reads the group suppression and Attio's consent times instead
+ * (lib/marketing-consent.ts).
+ *
  * Only staging and production have the key, the list and the group
  * (sst.config.ts); other stages call nothing. On those two stages the list ID
  * holds a placeholder until we pay for Marketing Campaigns and create the
@@ -116,32 +121,21 @@ export async function addMarketingContact(person: {
 }
 
 /**
- * Whether marketing email reaches this address: it is on the marketing list
- * and not suppressed in the marketing group. False on a stage with no list.
- * Throws a {@link SendGridRequestError} when SendGrid cannot answer.
- *
- * A contact added in the last few minutes may not show on the list yet:
- * SendGrid applies additions as a background job.
- */
-export async function isSubscribedToMarketing(email: string): Promise<boolean> {
-  if (!isSendGridMarketingEnabled()) return false;
-
-  const [listIds, suppressed] = await Promise.all([
-    getContactListIds(email),
-    getSuppressedInMarketingGroup([email]),
-  ]);
-  const { Resource } = await import('sst');
-  return listIds.includes(Resource.SendGridMarketingListId.value) && suppressed.length === 0;
-}
-
-/**
  * Turn marketing email on: clear the address's suppression in the marketing
  * group, then add it to the list. Throws a {@link SendGridRequestError} when
- * either step fails, so the caller can report that nothing changed for sure.
+ * the suppression cannot be cleared. The list add is best-effort: its result
+ * is returned and logged rather than thrown, because Attio holds the opt-in
+ * (lib/marketing-consent.ts) and anyone it missed can be added from there,
+ * which is also how the people who opt in before the list exists get on it.
  * Does nothing on a stage with no list.
  */
-export async function subscribeToMarketing(person: { email: string; name?: string }) {
-  if (!isSendGridMarketingEnabled()) return;
+export async function subscribeToMarketing(person: {
+  email: string;
+  name?: string;
+}): Promise<MarketingContactResult> {
+  if (!isSendGridMarketingEnabled()) {
+    return { added: false, reason: 'stage_has_no_marketing_list' };
+  }
   const { Resource } = await import('sst');
 
   // Answers 204 whether or not the address was suppressed.
@@ -150,14 +144,7 @@ export async function subscribeToMarketing(person: { email: string; name?: strin
     'DELETE',
     `/v3/asm/groups/${Resource.SendGridMarketingGroupId.value}/suppressions/${encodeURIComponent(person.email)}`,
   );
-  const result = await addMarketingContact(person);
-  if (!result.added && result.reason !== 'stage_has_no_marketing_list') {
-    throw new SendGridRequestError(
-      'add contact',
-      result.reason === 'rejected' ? result.status : undefined,
-      result.reason,
-    );
-  }
+  return addMarketingContact(person);
 }
 
 /**
@@ -178,22 +165,6 @@ export async function unsubscribeFromMarketing(emails: string[]): Promise<void> 
   );
 }
 
-/** The marketing list ids the contact is on; none when SendGrid has no such contact. */
-async function getContactListIds(email: string): Promise<string[]> {
-  const body = await request<{
-    result?: Record<string, { contact?: { list_ids?: string[] } }>;
-  }>('search contacts', 'POST', '/v3/marketing/contacts/search/emails', {
-    body: { emails: [email] },
-    notFoundIsEmpty: true,
-  });
-  // SendGrid keys the result by the address as stored, which it lowercases.
-  return (
-    body?.result?.[email]?.contact?.list_ids ??
-    body?.result?.[email.toLowerCase()]?.contact?.list_ids ??
-    []
-  );
-}
-
 /** The addresses among `emails` that are suppressed in the marketing group. */
 export async function getSuppressedInMarketingGroup(emails: string[]): Promise<string[]> {
   const { Resource } = await import('sst');
@@ -206,16 +177,12 @@ export async function getSuppressedInMarketingGroup(emails: string[]): Promise<s
   return body ?? [];
 }
 
-/**
- * One SendGrid call. Returns the parsed JSON body, or undefined for an empty
- * one. `notFoundIsEmpty` treats a 404 as an empty answer: a contact search
- * that matches no contact can answer 404 rather than an empty result.
- */
+/** One SendGrid call. Returns the parsed JSON body, or undefined for an empty one. */
 async function request<T>(
   operation: string,
   method: string,
   path: string,
-  options: { body?: unknown; notFoundIsEmpty?: boolean } = {},
+  options: { body?: unknown } = {},
 ): Promise<T | undefined> {
   // Imported here rather than at module scope, as in mailer.ts: the secrets
   // exist only on staging and production.
@@ -236,7 +203,6 @@ async function request<T>(
     throw new SendGridRequestError(operation, undefined, String(err));
   }
 
-  if (response.status === 404 && options.notFoundIsEmpty) return undefined;
   if (!response.ok) {
     // SendGrid's error body says what was wrong and never echoes the key.
     throw new SendGridRequestError(operation, response.status, await response.text());

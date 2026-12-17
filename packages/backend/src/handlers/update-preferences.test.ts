@@ -83,7 +83,7 @@ describe('PATCH /api/me/preferences handler', () => {
       userId: MOCK_USER_ID,
       role: OrgRole.Owner,
     });
-    mockSubscribeToMarketing.mockResolvedValue(undefined);
+    mockSubscribeToMarketing.mockResolvedValue({ added: true });
     mockUnsubscribeFromMarketing.mockResolvedValue(undefined);
     mockRecordMarketingConsent.mockResolvedValue(undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -140,7 +140,7 @@ describe('PATCH /api/me/preferences handler', () => {
     });
   });
 
-  it('subscribes the address in SendGrid and records the opt-in in Attio', async () => {
+  it('records the opt-in in Attio before subscribing the address in SendGrid', async () => {
     const result = await handler(
       preferencesEvent({ marketingEmailsOptedIn: true }),
       buildContext(),
@@ -157,9 +157,52 @@ describe('PATCH /api/me/preferences handler', () => {
       optedIn: true,
       at: expect.any(Date),
     });
+    expect(mockRecordMarketingConsent.mock.invocationCallOrder[0]).toBeLessThan(
+      mockSubscribeToMarketing.mock.invocationCallOrder[0],
+    );
   });
 
-  it('returns 500 and records nothing when SendGrid refuses the change', async () => {
+  it('returns the opt-in when the list add is skipped, as it is before the list exists', async () => {
+    mockSubscribeToMarketing.mockResolvedValue({
+      added: false,
+      reason: 'stage_has_no_marketing_list',
+    });
+
+    const result = await handler(
+      preferencesEvent({ marketingEmailsOptedIn: true }),
+      buildContext(),
+    );
+
+    expect(result).toMatchObject({
+      statusCode: 200,
+      body: JSON.stringify({ marketingEmailsOptedIn: true }),
+    });
+  });
+
+  it('returns 500 and changes nothing in SendGrid when Attio cannot record an opt-in', async () => {
+    mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
+
+    const result = await handler(
+      preferencesEvent({ marketingEmailsOptedIn: true }),
+      buildContext(),
+    );
+
+    expect(result).toMatchObject({ statusCode: 500 });
+    expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 when SendGrid cannot clear the suppression for an opt-in', async () => {
+    mockSubscribeToMarketing.mockRejectedValue(new Error('any SendGrid failure'));
+
+    const result = await handler(
+      preferencesEvent({ marketingEmailsOptedIn: true }),
+      buildContext(),
+    );
+
+    expect(result).toMatchObject({ statusCode: 500 });
+  });
+
+  it('returns 500 and records nothing when SendGrid refuses an opt-out', async () => {
     mockUnsubscribeFromMarketing.mockRejectedValue(new Error('any SendGrid failure'));
 
     const result = await handler(
@@ -171,17 +214,17 @@ describe('PATCH /api/me/preferences handler', () => {
     expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
   });
 
-  it('returns the new preference when only the Attio record fails', async () => {
+  it('returns the opt-out when only the Attio record fails', async () => {
     mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
 
     const result = await handler(
-      preferencesEvent({ marketingEmailsOptedIn: true }),
+      preferencesEvent({ marketingEmailsOptedIn: false }),
       buildContext(),
     );
 
     expect(result).toMatchObject({
       statusCode: 200,
-      body: JSON.stringify({ marketingEmailsOptedIn: true }),
+      body: JSON.stringify({ marketingEmailsOptedIn: false }),
     });
   });
 
