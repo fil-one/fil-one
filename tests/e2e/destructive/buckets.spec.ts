@@ -76,8 +76,10 @@ async function createBucketWithKey(page: Page, bucketName: string, region: Regio
   // Through the API Keys tab rather than the empty state's button: the empty state offers
   // View API keys instead whenever a key already reaches the bucket, as a creator's own keys
   // do on an iam region.
+  // A bucket no key reaches offers only the empty state's button; one that a key reaches
+  // offers Add key above the list.
   await page.getByTestId('bucket-keys-tab').click();
-  await page.locator('#bucket-add-key-button').click();
+  await page.locator('#bucket-add-key-button, [data-testid="create-first-key-button"]').click();
   await page.locator('#key-name').fill(`${bucketName}-key`);
   await page.locator('#add-bucket-key-submit-button').click();
   await page.locator('#save-credentials-done-button').click();

@@ -329,7 +329,12 @@ export function AccessKeysTable({
         <p className="mb-1 text-sm font-medium text-zinc-900">{emptyTitle}</p>
         <p className="mb-4 max-w-xs text-sm text-balance text-zinc-500">{emptyDescription}</p>
         {onCreateOpen && (
-          <Button variant="primary" icon={PlusIcon} onClick={onCreateOpen}>
+          <Button
+            variant="primary"
+            icon={PlusIcon}
+            onClick={onCreateOpen}
+            data-testid="create-first-key-button"
+          >
             Create your first key
           </Button>
         )}
