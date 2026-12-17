@@ -1,13 +1,11 @@
 import { useState } from 'react';
-import { TrashIcon } from '@phosphor-icons/react/dist/ssr';
 
 import type { BulkDeleteJob, S3Region } from '@filone/shared';
 
-import { Button } from './Button';
 import { EmptyBucketDialog } from './EmptyBucketDialog';
 import { useBulkDeleteJob } from '../lib/use-bulk-delete-job.js';
 
-export type EmptyBucketActionProps = {
+export type EmptyBucketActionOptions = {
   bucketName: string;
   region: S3Region;
   /** From analytics, so it covers the whole bucket rather than one listing page. */
@@ -16,38 +14,27 @@ export type EmptyBucketActionProps = {
 };
 
 /**
- * The "empty bucket" entry point: button plus its confirmation dialog. Both live
- * here so the job state stays in one place; the dialog renders in a portal, so
- * its position in the tree does not matter.
+ * The "empty bucket" action: a way to open its confirmation, and the dialog to
+ * render. A hook rather than a button so the entry point can be a menu item;
+ * the job state stays here either way, and the dialog renders in a portal, so
+ * where the caller puts it does not matter.
  */
-export function EmptyBucketAction({
+export function useEmptyBucketAction({
   bucketName,
   region,
   totalObjectCount,
   onFinished,
-}: EmptyBucketActionProps) {
-  const [open, setOpen] = useState(false);
+}: EmptyBucketActionOptions) {
+  const [isOpen, setIsOpen] = useState(false);
   const bulkDelete = useBulkDeleteJob({ bucketName, region, onFinished });
 
-  return (
-    <>
-      {/* iconSize matches the Upload button beside it: `sm` defaults to 14, and
-          that button overrides to 18, which also makes it taller. */}
-      <Button
-        id="empty-bucket-button"
-        variant="ghost"
-        size="sm"
-        icon={TrashIcon}
-        iconSize={18}
-        onClick={() => setOpen(true)}
-      >
-        Empty bucket
-      </Button>
-
+  return {
+    open: () => setIsOpen(true),
+    dialog: (
       <EmptyBucketDialog
-        open={open}
+        open={isOpen}
         onClose={() => {
-          setOpen(false);
+          setIsOpen(false);
           bulkDelete.reset();
         }}
         bucketName={bucketName}
@@ -57,6 +44,6 @@ export function EmptyBucketAction({
         starting={bulkDelete.starting}
         isRunning={bulkDelete.isRunning}
       />
-    </>
-  );
+    ),
+  };
 }

@@ -181,7 +181,8 @@ test.describe('as the member', { tag: '@serial' }, () => {
 
     await openBucket(page, bucket);
     await expect(page.locator('[data-testid="object-row"]')).toHaveCount(2);
-    await page.locator('#empty-bucket-button').click();
+    await page.getByTestId('bucket-action-menu-trigger').click();
+    await page.getByTestId('bucket-action-menu-empty-bucket').click();
     await page.locator('#empty-bucket-confirm').fill(bucket);
     const started = page.waitForResponse(
       (r) =>
