@@ -284,6 +284,20 @@ function useKeySelection(keys: AccessKey[]) {
   };
 }
 
+/**
+ * The key whose details drawer is open. It holds the id, not the key: the
+ * drawer reads the key from the current full list, so a refetch updates it and
+ * a key deleted elsewhere closes it.
+ */
+function useDetailKey(allKeys: readonly AccessKey[]) {
+  const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
+  const detailKey = allKeys.find((key) => key.id === detailKeyId) ?? null;
+  useEffect(() => {
+    if (detailKeyId !== null && detailKey === null) setDetailKeyId(null);
+  }, [detailKeyId, detailKey]);
+  return { detailKey, setDetailKeyId };
+}
+
 export function AccessKeysTable({
   keys,
   allKeys = keys,
@@ -329,13 +343,7 @@ export function AccessKeysTable({
   const selectable = Boolean(onBulkDelete) && allKeys.some(isDeletable);
   const { selected, allSelected, someSelected, toggleAll, toggleOne, clearSelection } =
     useKeySelection(deletableKeys);
-  // The id, not the key: the drawer reads the key from the current full list,
-  // so a refetch updates it and a key deleted elsewhere closes it.
-  const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
-  const detailKey = allKeys.find((key) => key.id === detailKeyId) ?? null;
-  useEffect(() => {
-    if (detailKeyId !== null && detailKey === null) setDetailKeyId(null);
-  }, [detailKeyId, detailKey]);
+  const { detailKey, setDetailKeyId } = useDetailKey(allKeys);
 
   if (keys.length === 0) {
     return (
