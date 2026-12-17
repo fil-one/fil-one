@@ -1,4 +1,6 @@
+import type { MarketingConsentTimes } from './attio-client.ts';
 import { assertPerson, getPersonMarketingConsent, isAttioEnabled } from './attio-client.ts';
+import { getSuppressedInMarketingGroup, isSendGridMarketingEnabled } from './sendgrid-marketing.ts';
 
 /**
  * Mirror a marketing email choice onto the person's Attio record, as the time
@@ -33,4 +35,33 @@ export async function recordMarketingConsent(choice: {
     email: choice.email,
     attributes: choice.optedIn ? { marketingOptInAt: at } : { marketingOptOutAt: at },
   });
+}
+
+/**
+ * Whether the person has marketing email turned on, for the Settings toggle.
+ *
+ * A suppression in SendGrid's marketing group means off, whatever Attio says:
+ * it is what stops the sends, and an unsubscribe link sets it before its
+ * webhook event reaches Attio. Otherwise Attio decides: on when the person's
+ * latest opt-in is newer than their latest opt-out.
+ *
+ * Neither read needs the marketing list or Marketing Campaigns, so the answer
+ * is right before the list exists. False on a stage with no Attio or SendGrid
+ * marketing group. Throws an `AttioRequestError` or a `SendGridRequestError`
+ * when either cannot answer.
+ */
+export async function isOptedInToMarketing(email: string): Promise<boolean> {
+  if (!isAttioEnabled() || !isSendGridMarketingEnabled()) return false;
+
+  const [consent, suppressed] = await Promise.all([
+    getPersonMarketingConsent(email),
+    getSuppressedInMarketingGroup([email]),
+  ]);
+  return suppressed.length === 0 && isLatestChoiceOptIn(consent);
+}
+
+function isLatestChoiceOptIn({ marketingOptInAt, marketingOptOutAt }: MarketingConsentTimes) {
+  if (marketingOptInAt === undefined) return false;
+  if (marketingOptOutAt === undefined) return true;
+  return Date.parse(marketingOptInAt) > Date.parse(marketingOptOutAt);
 }

@@ -95,13 +95,17 @@ export function getMarketingGroupChange(
   if (typeof email !== 'string' || email === '') return undefined;
 
   // Unix seconds. SendGrid's reference types it as a string, its examples as a
-  // number; an event without one is dated on arrival.
+  // number. An event without one is dropped: dated on arrival, a redelivery
+  // would carry a new time, so it would queue again and could look newer than
+  // a choice the person made since.
   const seconds = Number(timestamp);
-  return {
-    email,
-    optedIn: type === 'group_resubscribe',
-    at: Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : new Date(),
-  };
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    console.warn('[sendgrid-webhook] Dropped a marketing group event with no timestamp', {
+      type,
+    });
+    return undefined;
+  }
+  return { email, optedIn: type === 'group_resubscribe', at: new Date(seconds * 1000) };
 }
 
 /**

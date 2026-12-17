@@ -87,6 +87,16 @@ describe('sendgrid-webhook handler', () => {
     ]);
   });
 
+  it('drops a marketing group event that has no timestamp', async () => {
+    const { timestamp: _timestamp, ...untimed } = unsubscribe;
+
+    await handler(delivery([untimed, { ...unsubscribe, email: 'other@example.com' }]));
+
+    expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
+      { email: 'other@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
+    ]);
+  });
+
   it('refuses a delivery without a signature and queues nothing', async () => {
     const result = await handler(delivery([unsubscribe], null));
 

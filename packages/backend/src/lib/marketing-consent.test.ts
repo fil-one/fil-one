@@ -9,7 +9,13 @@ vi.mock('./attio-client.ts', async (importOriginal) => ({
   getPersonMarketingConsent: (...args: unknown[]) => mockGetPersonMarketingConsent(...args),
 }));
 
-import { recordMarketingConsent } from './marketing-consent.ts';
+const mockGetSuppressedInMarketingGroup = vi.fn();
+vi.mock('./sendgrid-marketing.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sendgrid-marketing.ts')>()),
+  getSuppressedInMarketingGroup: (...args: unknown[]) => mockGetSuppressedInMarketingGroup(...args),
+}));
+
+import { isOptedInToMarketing, recordMarketingConsent } from './marketing-consent.ts';
 
 const ORIGINAL_STAGE = process.env.FILONE_STAGE;
 const AT = new Date('2026-12-10T12:00:00.000Z');
@@ -19,6 +25,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockAssertPerson.mockResolvedValue('any-record');
   mockGetPersonMarketingConsent.mockResolvedValue(NOTHING_RECORDED);
+  mockGetSuppressedInMarketingGroup.mockResolvedValue([]);
   process.env.FILONE_STAGE = Stage.Production;
 });
 
@@ -89,5 +96,57 @@ describe('recordMarketingConsent', () => {
 
     expect(mockGetPersonMarketingConsent).not.toHaveBeenCalled();
     expect(mockAssertPerson).not.toHaveBeenCalled();
+  });
+});
+
+describe('isOptedInToMarketing', () => {
+  const EARLIER = '2026-12-10T12:00:00.000Z';
+  const LATER = '2026-12-10T12:03:00.000Z';
+
+  it.each([
+    { case: 'nothing recorded', recorded: {}, expected: false },
+    { case: 'only an opt-in', recorded: { marketingOptInAt: EARLIER }, expected: true },
+    { case: 'only an opt-out', recorded: { marketingOptOutAt: EARLIER }, expected: false },
+    {
+      case: 'an opt-in newer than the opt-out',
+      recorded: { marketingOptInAt: LATER, marketingOptOutAt: EARLIER },
+      expected: true,
+    },
+    {
+      case: 'an opt-out newer than the opt-in',
+      recorded: { marketingOptInAt: EARLIER, marketingOptOutAt: LATER },
+      expected: false,
+    },
+  ])('returns $expected for an unsuppressed address with $case', async (c) => {
+    mockGetPersonMarketingConsent.mockResolvedValue({ ...NOTHING_RECORDED, ...c.recorded });
+
+    await expect(isOptedInToMarketing('any@example.com')).resolves.toBe(c.expected);
+    expect(mockGetSuppressedInMarketingGroup).toHaveBeenCalledWith(['any@example.com']);
+  });
+
+  it('returns false for a suppressed address even when Attio holds a newer opt-in', async () => {
+    // An unsubscribe link suppresses the address before its webhook event
+    // reaches Attio.
+    mockGetPersonMarketingConsent.mockResolvedValue({
+      marketingOptInAt: LATER,
+      marketingOptOutAt: EARLIER,
+    });
+    mockGetSuppressedInMarketingGroup.mockResolvedValue(['any@example.com']);
+
+    await expect(isOptedInToMarketing('any@example.com')).resolves.toBe(false);
+  });
+
+  it('returns false without a lookup on a stage with no Attio or marketing group', async () => {
+    process.env.FILONE_STAGE = 'any-dev-stage';
+
+    await expect(isOptedInToMarketing('any@example.com')).resolves.toBe(false);
+    expect(mockGetPersonMarketingConsent).not.toHaveBeenCalled();
+    expect(mockGetSuppressedInMarketingGroup).not.toHaveBeenCalled();
+  });
+
+  it('throws when the suppression read fails', async () => {
+    mockGetSuppressedInMarketingGroup.mockRejectedValue(new Error('any SendGrid failure'));
+
+    await expect(isOptedInToMarketing('any@example.com')).rejects.toThrow('any SendGrid failure');
   });
 });

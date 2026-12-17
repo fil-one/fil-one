@@ -18,7 +18,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 import {
   addMarketingContact,
-  isSubscribedToMarketing,
+  isMarketingListSet,
   MARKETING_LIST_ID_PLACEHOLDER,
   subscribeToMarketing,
   unsubscribeFromMarketing,
@@ -37,6 +37,18 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env.FILONE_STAGE = ORIGINAL_STAGE;
+});
+
+describe('isMarketingListSet', () => {
+  it('is true once the list ID holds a list', async () => {
+    await expect(isMarketingListSet()).resolves.toBe(true);
+  });
+
+  it('is false while the list ID holds the placeholder', async () => {
+    marketingListId.value = MARKETING_LIST_ID_PLACEHOLDER;
+
+    await expect(isMarketingListSet()).resolves.toBe(false);
+  });
 });
 
 describe('addMarketingContact', () => {
@@ -125,67 +137,6 @@ function answerByRoute(routes: Record<string, Response | (() => Response)>): voi
   });
 }
 
-const CONTACT_SEARCH = 'POST /v3/marketing/contacts/search/emails';
-const SUPPRESSION_SEARCH = 'POST /v3/asm/groups/any-group/suppressions/search';
-
-function contactOnLists(listIds: string[]): Response {
-  return Response.json({ result: { 'any@example.com': { contact: { list_ids: listIds } } } });
-}
-
-describe('isSubscribedToMarketing', () => {
-  it.each([
-    {
-      case: 'on the list and not suppressed',
-      lists: ['any-list-id'],
-      suppressed: [],
-      expected: true,
-    },
-    {
-      case: 'on the list but suppressed in the marketing group',
-      lists: ['any-list-id'],
-      suppressed: ['any@example.com'],
-      expected: false,
-    },
-    { case: 'only on another list', lists: ['other-list'], suppressed: [], expected: false },
-  ])('returns $expected for an address $case', async ({ lists, suppressed, expected }) => {
-    answerByRoute({
-      [CONTACT_SEARCH]: contactOnLists(lists),
-      [SUPPRESSION_SEARCH]: Response.json(suppressed),
-    });
-
-    await expect(isSubscribedToMarketing('any@example.com')).resolves.toBe(expected);
-  });
-
-  it('returns false for an address SendGrid has no contact for', async () => {
-    answerByRoute({
-      [CONTACT_SEARCH]: new Response('{"errors":[]}', { status: 404 }),
-      [SUPPRESSION_SEARCH]: Response.json([]),
-    });
-
-    await expect(isSubscribedToMarketing('any@example.com')).resolves.toBe(false);
-  });
-
-  it('returns false without calling SendGrid on a stage with no marketing list', async () => {
-    process.env.FILONE_STAGE = 'any-dev-stage';
-
-    await expect(isSubscribedToMarketing('any@example.com')).resolves.toBe(false);
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it("throws SendGrid's status when it refuses the read", async () => {
-    answerByRoute({
-      [CONTACT_SEARCH]: contactOnLists(['any-list-id']),
-      [SUPPRESSION_SEARCH]: new Response('{"errors":[]}', { status: 403 }),
-    });
-
-    await expect(isSubscribedToMarketing('any@example.com')).rejects.toMatchObject({
-      name: 'SendGridRequestError',
-      operation: 'search group suppressions',
-      status: 403,
-    });
-  });
-});
-
 describe('subscribeToMarketing', () => {
   it('clears the group suppression and then adds the contact to the list', async () => {
     answerByRoute({
@@ -194,7 +145,9 @@ describe('subscribeToMarketing', () => {
       'PUT /v3/marketing/contacts': () => new Response('{"job_id":"any-job"}', { status: 202 }),
     });
 
-    await subscribeToMarketing({ email: 'any+tag@example.com' });
+    await expect(subscribeToMarketing({ email: 'any+tag@example.com' })).resolves.toStrictEqual({
+      added: true,
+    });
 
     expect(mockFetch.mock.calls.map(([url, init]) => `${init?.method} ${url}`)).toStrictEqual([
       'DELETE https://api.sendgrid.com/v3/asm/groups/any-group/suppressions/any%2Btag%40example.com',
@@ -202,18 +155,32 @@ describe('subscribeToMarketing', () => {
     ]);
   });
 
-  it('throws when SendGrid refuses to add the contact', async () => {
+  it('reports a refused list add without throwing, once the suppression is cleared', async () => {
     answerByRoute({
       'DELETE /v3/asm/groups/any-group/suppressions/any%40example.com': () =>
         new Response(null, { status: 204 }),
-      'PUT /v3/marketing/contacts': () => new Response('{"errors":[]}', { status: 400 }),
+      'PUT /v3/marketing/contacts': () => new Response('{"errors":[]}', { status: 403 }),
     });
 
-    await expect(subscribeToMarketing({ email: 'any@example.com' })).rejects.toMatchObject({
-      name: 'SendGridRequestError',
-      operation: 'add contact',
-      status: 400,
+    await expect(subscribeToMarketing({ email: 'any@example.com' })).resolves.toStrictEqual({
+      added: false,
+      reason: 'rejected',
+      status: 403,
     });
+  });
+
+  it('clears the suppression and adds nobody while the list ID is the placeholder', async () => {
+    marketingListId.value = MARKETING_LIST_ID_PLACEHOLDER;
+    answerByRoute({
+      'DELETE /v3/asm/groups/any-group/suppressions/any%40example.com': () =>
+        new Response(null, { status: 204 }),
+    });
+
+    await expect(subscribeToMarketing({ email: 'any@example.com' })).resolves.toStrictEqual({
+      added: false,
+      reason: 'stage_has_no_marketing_list',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('adds nobody when clearing the suppression fails', async () => {
