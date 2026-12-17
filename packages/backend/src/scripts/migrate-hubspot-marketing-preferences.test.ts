@@ -44,6 +44,7 @@ beforeEach(() => {
   hubspotStatuses.clear();
   mockGetPersonMarketingConsent.mockResolvedValue(NO_ATTIO_CHOICE);
   mockIsMarketingListSet.mockResolvedValue(true);
+  mockSubscribeToMarketing.mockResolvedValue({ added: true });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
 });
@@ -135,6 +136,17 @@ describe('migrateMarketingPreferences', () => {
 
     expect(report).toMatchObject({ optedOut: 1, failed: ['in@example.com'] });
     expect(mockUnsubscribeFromMarketing).toHaveBeenCalledWith(['out@example.com']);
+  });
+
+  it('reports a contact SendGrid refused to add and records no consent for it', async () => {
+    mockSubscribeToMarketing.mockResolvedValue({ added: false, reason: 'rejected', status: 403 });
+
+    const report = await migrateMarketingPreferences({ apply: true, now: NOW });
+
+    expect(report).toMatchObject({ failed: ['in@example.com'] });
+    expect(mockRecordMarketingConsent.mock.calls).toStrictEqual([
+      [{ email: 'out@example.com', optedIn: false, at: NOW }],
+    ]);
   });
 });
 

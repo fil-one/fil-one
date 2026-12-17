@@ -118,7 +118,16 @@ async function migrateOne(
 
     if (apply) {
       if (move.optedIn) {
-        await subscribeToMarketing({ email });
+        // The list add does not throw: a refused or failed add comes back as a result
+        const result = await subscribeToMarketing({ email });
+        if (!result.added) {
+          console.error('[migrate-marketing] Not added to the marketing list', {
+            email,
+            reason: result.reason,
+          });
+          report.failed.push(email);
+          return;
+        }
       } else {
         await unsubscribeFromMarketing([email]);
       }

@@ -30,9 +30,10 @@ const TIMESTAMP = '1765368000';
 function delivery(
   events: unknown,
   signature: string | null = signedBy(TIMESTAMP, JSON.stringify(events)),
+  timestamp = TIMESTAMP,
 ): APIGatewayProxyEventV2 {
   const headers: Record<string, string> = {
-    'x-twilio-email-event-webhook-timestamp': TIMESTAMP,
+    'x-twilio-email-event-webhook-timestamp': timestamp,
   };
   if (signature !== null) headers['x-twilio-email-event-webhook-signature'] = signature;
   return {
@@ -60,13 +61,42 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   mockEnqueueMarketingConsentChanges.mockResolvedValue(undefined);
   process.env.FILONE_STAGE = Stage.Production;
+  // Deliveries are checked against the clock, so it stands at the delivery's time
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Number(TIMESTAMP) * 1000);
 });
 
 afterEach(() => {
   process.env.FILONE_STAGE = ORIGINAL_STAGE;
+  vi.useRealTimers();
 });
 
 describe('sendgrid-webhook handler', () => {
+  it.each([
+    { when: 'more than a day old', offsetSeconds: -26 * 60 * 60 },
+    { when: 'more than a day ahead', offsetSeconds: 26 * 60 * 60 },
+  ])('refuses a signed delivery $when and queues nothing', async ({ offsetSeconds }) => {
+    const body = JSON.stringify([unsubscribe]);
+    const timestamp = String(Number(TIMESTAMP) + offsetSeconds);
+
+    const result = await handler(delivery([unsubscribe], signedBy(timestamp, body), timestamp));
+
+    expect(result).toStrictEqual({
+      statusCode: 400,
+      body: JSON.stringify({ message: 'Delivery too old' }),
+    });
+    expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
+  });
+
+  it('accepts a signed delivery SendGrid retried within the day', async () => {
+    const body = JSON.stringify([unsubscribe]);
+    const timestamp = String(Number(TIMESTAMP) - 23 * 60 * 60);
+
+    const result = await handler(delivery([unsubscribe], signedBy(timestamp, body), timestamp));
+
+    expect(result).toMatchObject({ statusCode: 200 });
+  });
+
   it('queues a marketing unsubscribe at the time of the event', async () => {
     const result = await handler(delivery([unsubscribe]));
 
