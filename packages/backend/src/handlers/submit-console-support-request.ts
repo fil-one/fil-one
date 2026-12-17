@@ -5,6 +5,7 @@ import { ConsoleSupportRequestSchema } from '@filone/shared';
 import {
   answer,
   errorResponse,
+  getMemberOrgId,
   getSessionName,
   parseConsoleForm,
   recordConsoleForm,
@@ -21,9 +22,9 @@ import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 export const SUPPORT_ATTIO_LIST = 'support';
 
 /**
- * A support request from the console. The organization comes from the
- * session, so it is the one the person is signed in to. The address is the
- * login's; the body carries one only when the login has none.
+ * A support request from the console. It names the active organization only
+ * when the person is a member of it. The address is the login's; the body
+ * carries one only when the login has none.
  */
 export async function baseHandler(
   event: AuthenticatedEvent,
@@ -36,7 +37,8 @@ export async function baseHandler(
   const email = user.email ?? form.email;
   if (!email) return errorResponse(400, 'Enter an email address.');
   const name = getSessionName(user);
-  const orgName = await resolveOrgName(user.orgId);
+  const orgId = getMemberOrgId(user);
+  const orgName = orgId ? await resolveOrgName(orgId) : '';
   const categories = form.categories.map((c) => SUPPORT_CATEGORY_TITLES[c]);
 
   return recordConsoleForm({
@@ -50,14 +52,14 @@ export async function baseHandler(
       source: 'Console',
       language: 'English',
       organization_name: orgName || undefined,
-      organization_id: user.orgId,
+      organization_id: orgId,
     },
     noteTitle: 'Support request (console)',
     noteLines: [
       ...answer('Categories', categories),
       ...answer('Description', form.message),
       ...answer('Fil One organization', orgName),
-      ...answer('Fil One organization ID', user.orgId),
+      ...answer('Fil One organization ID', orgId),
     ],
   });
 }

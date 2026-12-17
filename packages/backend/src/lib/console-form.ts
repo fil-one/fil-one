@@ -48,6 +48,18 @@ export function getSessionName(user: UserInfo): string {
 }
 
 /**
+ * The active org's id when the caller is a member of it, or undefined when not.
+ *
+ * The console form routes skip the membership check, so someone whose
+ * membership is what went wrong can still write in. That also lets the org
+ * header name any org, so only a member's org is named to the team: otherwise
+ * a request could pass as coming from an org its sender is not in.
+ */
+export function getMemberOrgId(user: UserInfo): string | undefined {
+  return user.membership ? user.orgId : undefined;
+}
+
+/**
  * Write a console form to Attio: the person, a new entry on the list and a
  * note. No consent or source fields: the person is a signed-in customer who
  * accepted the terms at sign-up, and did not arrive from a landing page.

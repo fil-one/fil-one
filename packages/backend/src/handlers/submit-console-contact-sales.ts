@@ -4,6 +4,7 @@ import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { ConsoleContactSalesRequestSchema } from '@filone/shared';
 import {
   answer,
+  getMemberOrgId,
   getSessionName,
   parseConsoleForm,
   recordConsoleForm,
@@ -23,7 +24,8 @@ export const CONTACT_SALES_ATTIO_LIST = 'contact_sales';
  *
  * The person in Attio is the signed-in one: the address and name typed in the
  * dialog are only what sales should reply to, and go in the note, so a typed
- * address cannot write to someone else's record.
+ * address cannot write to someone else's record. A login without an address
+ * has only the typed contact to go by, so it takes the typed name too.
  */
 export async function baseHandler(
   event: AuthenticatedEvent,
@@ -35,9 +37,8 @@ export async function baseHandler(
 
   return recordConsoleForm({
     log: 'console-contact-sales',
-    // A login without an address has only the typed one to go by.
     email: user.email ?? form.email,
-    name: getSessionName(user) || form.name,
+    name: user.email ? getSessionName(user) : getSessionName(user) || form.name,
     list: CONTACT_SALES_ATTIO_LIST,
     entryValues: { message: form.message, source: 'Console', language: 'English' },
     noteTitle: 'Contact sales (console)',
@@ -46,7 +47,7 @@ export async function baseHandler(
       ...answer('Contact email', form.email),
       ...answer('Company', form.company),
       ...answer('How can we help', form.message),
-      ...answer('Fil One organization ID', user.orgId),
+      ...answer('Fil One organization ID', getMemberOrgId(user)),
     ],
   });
 }
