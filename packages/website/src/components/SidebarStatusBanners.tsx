@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { formatBytes } from '@filone/shared';
 
 import { daysRemainingLabel, formatTrialDaysLeft } from '../lib/time.js';
+import { CAP_CRITICAL_RATIO, CAP_WARNING_RATIO } from '../pages/dashboard/attention.js';
 import { Button } from './Button.js';
 
 export type StatusBannersProps = {
@@ -77,6 +78,8 @@ export function StatusBanners({
               />
               <span className="truncate">
                 {trialDays !== null ? formatTrialDaysLeft(trialDays) : 'Trial active'}
+                {/* The dot's colour is not the only sign: the fuller cap is named too */}
+                {nearestCapNote({ storagePct, egressPct })}
               </span>
             </p>
             <Button
@@ -136,11 +139,24 @@ export function StatusBanners({
 
 type CapLevel = 'ok' | 'warning' | 'critical';
 
-/** The same thresholds the dashboard's attention list uses: 80% and 95%. */
+/** The same thresholds the dashboard's attention list uses. */
 function capLevel(percent: number): CapLevel {
-  if (percent >= 95) return 'critical';
-  if (percent >= 80) return 'warning';
+  if (percent >= CAP_CRITICAL_RATIO * 100) return 'critical';
+  if (percent >= CAP_WARNING_RATIO * 100) return 'warning';
   return 'ok';
+}
+
+/** ", Egress 82%" for the fuller cap once it reaches a warning, otherwise nothing. */
+function nearestCapNote({
+  storagePct,
+  egressPct,
+}: {
+  storagePct: number;
+  egressPct: number;
+}): string | null {
+  const [noun, percent] = egressPct >= storagePct ? ['Egress', egressPct] : ['Storage', storagePct];
+  if (capLevel(percent) === 'ok') return null;
+  return ` · ${noun} ${Math.round(percent)}%`;
 }
 
 const CAP_DOT: Record<CapLevel, string> = {

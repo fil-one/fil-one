@@ -1,7 +1,12 @@
 import { PlusIcon } from '@phosphor-icons/react/dist/ssr';
 import { useQuery } from '@tanstack/react-query';
 
-import { getTrialCapLimits, type BillingInfo, type UsageResponse } from '@filone/shared';
+import {
+  getTrialCapLimits,
+  type AccessKey,
+  type BillingInfo,
+  type UsageResponse,
+} from '@filone/shared';
 
 import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
@@ -87,6 +92,13 @@ export function DashboardPage() {
       : null;
   const showSetup = pendingSetup !== null;
 
+  const attentionItems = getDashboardAttention({
+    billing,
+    mayManageBilling,
+    usage,
+    keys: keysQuery.data?.keys,
+  });
+
   return (
     <PageLayout
       eyebrow="Dashboard"
@@ -113,29 +125,23 @@ export function DashboardPage() {
           // Usage is `buckets.read`, which every role holds, so a failure here
           // is the request failing, not a permission. The old page sat on its
           // skeleton forever in this state.
-          <Alert
-            variant="red"
-            title="The dashboard could not load"
-            description="Usage figures did not arrive. Your data is not affected."
-            action={
-              <Button variant="ghost" size="sm" onClick={() => void usageQuery.refetch()}>
-                Try again
-              </Button>
-            }
-          />
+          <div className="flex flex-col gap-6">
+            <AttentionList items={attentionItems} />
+            <Alert
+              variant="red"
+              title="The dashboard could not load"
+              description="Usage figures did not arrive. Your data is not affected."
+              action={
+                <Button variant="ghost" size="sm" onClick={() => void usageQuery.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
+          </div>
         )
       ) : (
         <div className="flex flex-col gap-6">
-          <AttentionList
-            items={getAttentionItems({
-              billing,
-              mayManageBilling,
-              storageUsedBytes: usage.storage.usedBytes,
-              egressUsedBytes: usage.egress.usedBytes,
-              ...trialCaps(billing),
-              keys: keysQuery.data?.keys,
-            })}
-          />
+          <AttentionList items={attentionItems} />
 
           {/* A ReadOnly user cannot act on any step, so they get usage instead. */}
           {pendingSetup ? (
@@ -183,6 +189,31 @@ function getSetupProgress(usage: UsageResponse): SetupProgress {
 }
 
 /** The trial's caps, from the org's own overrides where it has them. */
+/**
+ * Billing and key rows need no usage figures, so they still show when usage
+ * fails to load: a failed payment must not hide behind a usage error.
+ */
+function getDashboardAttention({
+  billing,
+  mayManageBilling,
+  usage,
+  keys,
+}: {
+  billing: BillingInfo | undefined;
+  mayManageBilling: boolean;
+  usage: UsageResponse | undefined;
+  keys: readonly AccessKey[] | undefined;
+}) {
+  return getAttentionItems({
+    billing,
+    mayManageBilling,
+    storageUsedBytes: usage?.storage.usedBytes ?? 0,
+    egressUsedBytes: usage?.egress.usedBytes ?? 0,
+    ...trialCaps(billing),
+    keys,
+  });
+}
+
 function trialCaps(billing: BillingInfo | undefined) {
   const caps = getTrialCapLimits(billing?.subscription);
   return {

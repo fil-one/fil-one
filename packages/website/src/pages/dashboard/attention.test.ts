@@ -19,7 +19,11 @@ function trialEndingIn(days: number) {
   });
 }
 
-function key(id: string, expiresAt: string | null): AccessKey {
+function key(
+  id: string,
+  expiresAt: string | null,
+  status: AccessKey['status'] = 'active',
+): AccessKey {
   return {
     type: 'principal',
     principalId: 'any-principal',
@@ -27,7 +31,7 @@ function key(id: string, expiresAt: string | null): AccessKey {
     keyName: `key-${id}`,
     accessKeyId: `AKIA${id}`,
     createdAt: '2026-01-01T00:00:00Z',
-    status: 'active',
+    status,
     regions: [],
     expiresAt,
   } as AccessKey;
@@ -83,6 +87,21 @@ describe('getAttentionItems', () => {
   });
 
   it.each([
+    [2, 'warning'],
+    [1, 'critical'],
+  ])('rates a trial ending in %i days as %s', (days, severity) => {
+    expect(getAttentionItems(input({ billing: trialEndingIn(days) }))).toMatchObject([
+      { id: 'trial-ending', severity },
+    ]);
+  });
+
+  it('flags a trial cap of zero as reached', () => {
+    expect(
+      getAttentionItems(input({ billing: trialEndingIn(20), trialEgressLimitBytes: 0 })),
+    ).toMatchObject([{ id: 'trial-egress-cap', severity: 'critical' }]);
+  });
+
+  it.each([
     [0.79, null],
     [0.8, 'warning'],
     [0.95, 'critical'],
@@ -133,6 +152,27 @@ describe('getAttentionItems', () => {
     );
     expect(items).toMatchObject([
       { id: 'keys-expiring', severity: 'housekeeping', title: '2 API keys expire this week.' },
+    ]);
+  });
+
+  it('names the key when only one expires this week', () => {
+    expect(getAttentionItems(input({ keys: [key('a', '2026-12-09')] }))).toMatchObject([
+      { id: 'keys-expiring', title: 'API key key-a expires this week.' },
+    ]);
+  });
+
+  it.each([
+    ['a key marked expired', key('a', '2026-12-09', 'expired')],
+    ['a key that already expired', key('a', '2026-12-01')],
+  ])('leaves out %s from the expiring keys', (_case, expired) => {
+    expect(getAttentionItems(input({ keys: [expired] }))).toStrictEqual([]);
+  });
+
+  it('lists a critical item above a warning built before it', () => {
+    // The trial-ending row is built first, as a warning; the egress row after it is critical
+    expect(ids({ billing: trialEndingIn(3), egressUsedBytes: 1.97 * TB })).toStrictEqual([
+      'trial-egress-cap',
+      'trial-ending',
     ]);
   });
 

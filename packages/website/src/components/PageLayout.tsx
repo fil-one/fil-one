@@ -52,8 +52,8 @@ export function PageLayout({
             tag="h1"
             size="xl"
             description={description}
-            className="wrap-anywhere"
-            {...(headingRef ? { tabIndex: -1, className: 'outline-none' } : {})}
+            className={cn('wrap-anywhere', headingRef && 'outline-none')}
+            {...(headingRef ? { tabIndex: -1 } : {})}
           >
             {title}
           </Heading>

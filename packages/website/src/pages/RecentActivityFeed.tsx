@@ -2,9 +2,11 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import {
   ArchiveIcon,
   ClockCounterClockwiseIcon,
+  FileIcon,
   KeyIcon,
   PlusIcon,
 } from '@phosphor-icons/react/dist/ssr';
+import type { Icon } from '@phosphor-icons/react';
 import { AUDIT_RETENTION_DAYS, getActivityActionLabel } from '@filone/shared';
 import type { RecentActivity, RecentActivityResponse } from '@filone/shared';
 
@@ -109,8 +111,7 @@ export function RecentActivityFeed({
         // a meta line, time on the right), so the two lists line up row for row.
         <ul className="divide-y divide-zinc-100">
           {activities.map((activity) => {
-            const isKey = activity.resourceType === 'key';
-            const Icon = isKey ? KeyIcon : ArchiveIcon;
+            const { icon: Icon, noun } = RESOURCE_DISPLAY[activity.resourceType];
             return (
               <li key={activity.id} className="flex items-center gap-3 px-4 py-2.5">
                 <Icon size={16} aria-hidden="true" className="shrink-0 text-zinc-400" />
@@ -119,7 +120,7 @@ export function RecentActivityFeed({
                     {activity.resourceName}
                   </p>
                   <p className="flex min-w-0 items-center gap-1 truncate text-meta text-zinc-500">
-                    <span>{isKey ? 'API key' : 'Bucket'}</span>
+                    <span>{noun}</span>
                     <span aria-hidden="true">·</span>
                     <span>{getActivityLabel(activity)}</span>
                   </p>
@@ -150,3 +151,10 @@ function getActivityLabel(activity: RecentActivity): string {
   }
   return getActivityActionLabel(activity.action);
 }
+
+// Keyed by every resource type, so a new one fails to compile until it has a label
+const RESOURCE_DISPLAY: Record<RecentActivity['resourceType'], { icon: Icon; noun: string }> = {
+  bucket: { icon: ArchiveIcon, noun: 'Bucket' },
+  object: { icon: FileIcon, noun: 'Object' },
+  key: { icon: KeyIcon, noun: 'API key' },
+};

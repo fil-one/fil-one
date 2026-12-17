@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { getMeterTone } from './UsagePanel.js';
+import { getMeterPercent, getMeterTone } from './UsagePanel.js';
+
+describe('getMeterPercent', () => {
+  it.each([
+    [0, 100, 0],
+    [333, 1000, 33],
+    [150, 100, 150],
+    [0, 0, 100],
+  ] as const)('shows %i of %i as %i%', (used, cap, percent) => {
+    expect(getMeterPercent(used, cap)).toBe(percent);
+  });
+});
 
 describe('getMeterTone', () => {
   it.each([

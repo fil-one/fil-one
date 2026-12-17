@@ -291,6 +291,16 @@ describe('DashboardPage — needs attention', () => {
     expect(within(await findUsagePanel()).queryByText(/payment failed/i)).not.toBeInTheDocument();
   });
 
+  it('still shows a failed payment when usage fails to load', async () => {
+    mockGetUsage.mockRejectedValue(new Error('any usage error'));
+    mockGetBilling.mockResolvedValue({
+      subscription: { ...payAsYouGoBilling().subscription, status: SubscriptionStatus.PastDue },
+    });
+    renderPage(OrgRole.Owner);
+
+    expect(await screen.findByTestId('attention-payment-failed')).toBeInTheDocument();
+  });
+
   it('tells an Admin who cannot manage billing to ask an owner', async () => {
     mockGetBilling.mockResolvedValue({
       subscription: { ...payAsYouGoBilling().subscription, status: SubscriptionStatus.PastDue },

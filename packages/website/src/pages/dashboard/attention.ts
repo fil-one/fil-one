@@ -155,8 +155,8 @@ function getTrialCapItems(input: AttentionInput): AttentionItem[] {
   ];
 
   for (const cap of caps) {
-    if (cap.limit <= 0) continue;
-    const severity = capSeverity(cap.used / cap.limit);
+    // A cap of zero is a real setting, not a missing one: it is already reached
+    const severity = capSeverity(cap.limit > 0 ? cap.used / cap.limit : 1);
     if (!severity) continue;
     items.push({
       id: cap.id,
