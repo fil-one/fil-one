@@ -74,6 +74,7 @@ export async function enqueueMarketingConsentChanges(
 
 /** Read a change back from the body `enqueueMarketingConsentChanges` sent. */
 export function parseMarketingConsentMessage(body: string): MarketingConsentChange {
+  // Only enqueueMarketingConsentChanges writes to this queue, so the body is its message
   const message = JSON.parse(body) as MarketingConsentMessage;
   return { email: message.email, optedIn: message.optedIn, at: new Date(message.at) };
 }

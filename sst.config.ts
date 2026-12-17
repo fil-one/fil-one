@@ -1616,10 +1616,11 @@ export default $config({
       'get-preferences': {
         extraLink: marketingPreferenceLinks,
       },
-      // A SendGrid write, then an Attio read and write, each limited to five
-      // seconds.
+      // Up to four calls, each limited to five seconds: turning it on reads and
+      // writes Attio, then clears the SendGrid suppression and adds the contact.
+      // Room to spare above 20 seconds, under API Gateway's 30.
       'update-preferences': {
-        timeout: '20 seconds',
+        timeout: '25 seconds',
         extraLink: marketingPreferenceLinks,
       },
       'resend-verification': {

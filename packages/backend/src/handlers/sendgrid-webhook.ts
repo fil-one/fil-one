@@ -26,6 +26,13 @@ import { isSendGridMarketingEnabled } from '../lib/sendgrid-marketing.ts';
 const SIGNATURE_HEADER = 'x-twilio-email-event-webhook-signature';
 const TIMESTAMP_HEADER = 'x-twilio-email-event-webhook-timestamp';
 
+/**
+ * How far a signed delivery's timestamp may be from now. SendGrid retries a
+ * delivery for up to 24 hours; an hour more covers clock skew. Older or future
+ * deliveries are refused, so a captured request cannot be replayed later.
+ */
+const DELIVERY_WINDOW_MS = 25 * 60 * 60 * 1000;
+
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const signature = event.headers[SIGNATURE_HEADER];
   const timestamp = event.headers[TIMESTAMP_HEADER];
@@ -45,6 +52,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   if (!isValidSignature(Resource.SendGridWebhookPublicKey.value, signature, timestamp, rawBody)) {
     console.warn('[sendgrid-webhook] Signature verification failed');
     return response(400, 'Invalid signature');
+  }
+  const deliveredAt = Number(timestamp) * 1000;
+  if (!Number.isFinite(deliveredAt) || Math.abs(Date.now() - deliveredAt) > DELIVERY_WINDOW_MS) {
+    console.warn('[sendgrid-webhook] Delivery outside the replay window', { timestamp });
+    return response(400, 'Delivery too old');
   }
 
   let events: unknown;
@@ -88,6 +100,7 @@ export function getMarketingGroupChange(
   marketingGroupId: string,
 ): MarketingConsentChange | undefined {
   if (typeof event !== 'object' || event === null) return undefined;
+  // Checked to be a non-null object above; its fields are each checked below
   const { event: type, email, timestamp, asm_group_id: groupId } = event as Record<string, unknown>;
 
   if (type !== 'group_unsubscribe' && type !== 'group_resubscribe') return undefined;
