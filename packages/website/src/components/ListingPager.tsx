@@ -6,6 +6,11 @@ export type ListingPagerProps = {
   /** One-based position of the page's first and last rows. */
   rangeStart: number;
   rangeEnd: number;
+  /**
+   * How many rows there are in all, when the source knows. A cursor-paged
+   * listing does not, so it leaves this out and the label gives the range only.
+   */
+  total?: number;
   hasPrevious: boolean;
   hasNext: boolean;
   onPrevious: () => void;
@@ -19,13 +24,15 @@ export type ListingPagerProps = {
 /**
  * Previous and next for a list whose source hands out one page at a time.
  *
- * There are no page numbers and no total: a cursor-paged source such as an S3
- * listing knows only whether a next page exists, so the label gives the rows
- * on screen instead. Renders nothing when everything fits on one page.
+ * There are no page numbers: a cursor-paged source such as an S3 listing knows
+ * only whether a next page exists, so the label gives the rows on screen, and
+ * the total only when the caller holds the whole list. Renders nothing when
+ * everything fits on one page.
  */
 export function ListingPager({
   rangeStart,
   rangeEnd,
+  total,
   hasPrevious,
   hasNext,
   onPrevious,
@@ -44,7 +51,9 @@ export function ListingPager({
         data-testid="listing-pager-range"
       >
         {rangeEnd >= rangeStart
-          ? `Showing ${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()}`
+          ? `Showing ${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()}${
+              total === undefined ? '' : ` of ${total.toLocaleString()}`
+            }`
           : 'No rows on this page'}
       </p>
       <div className="flex items-center gap-2">
