@@ -276,5 +276,5 @@ export const Loading: Story = {
  * wrapper: `sm:grid-cols-2` keys off the viewport, not the container.
  */
 export const Mobile: Story = {
-  parameters: { viewport: { defaultViewport: 'mobile1' } },
+  globals: { viewport: { value: 'mobile1' } },
 };

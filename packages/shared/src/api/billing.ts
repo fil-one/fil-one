@@ -38,6 +38,20 @@ export const PlanId = {
 } as const;
 export type PlanId = (typeof PlanId)[keyof typeof PlanId];
 
+/**
+ * How a manual billing row is billed, when it is not ordinary self-serve.
+ *
+ * Absent on a self-serve row and on a manual row that is not a contract.
+ * `contract` does not replace `subscriptionStatus`: the row stays `manual`,
+ * which is what keeps the account from being locked or canceled. Stripe
+ * carries the same value as metadata `billing_mode` on the subscription and
+ * the customer. That key is not Stripe's own subscription billing mode.
+ */
+export const BillingMode = {
+  Contract: 'contract',
+} as const;
+export type BillingMode = (typeof BillingMode)[keyof typeof BillingMode];
+
 export const SubscriptionStatus = {
   Trialing: 'trialing',
   Active: 'active',
@@ -45,9 +59,9 @@ export const SubscriptionStatus = {
   Canceled: 'canceled',
   GracePeriod: 'grace_period',
   /**
-   * Billed by hand under a sales agreement, outside Stripe. Set only by ops
-   * (`bin/set-manual-billing.ts`), never by a Stripe event, and never returned
-   * by `mapStripeStatus`.
+   * Billed by hand under a sales agreement, outside Stripe. Set by ops
+   * (`bin/set-manual-billing.ts`) or by the contract conversion, never by a
+   * Stripe event, and never returned by `mapStripeStatus`.
    */
   Manual: 'manual',
   /**
@@ -72,6 +86,13 @@ export interface Plan {
 export interface Subscription {
   planId: PlanId;
   status: SubscriptionStatus;
+  /**
+   * Present only for a manual contract while contract card setup is enabled.
+   * The console offers adding or updating a card when this is `contract`.
+   * Absent for every other account, and for a contract while that flag is
+   * off, so the billing response does not change until the flag is turned on.
+   */
+  billingMode?: BillingMode;
   trialEndsAt?: string;
   /**
    * Effective trial storage cap in bytes. `GET /api/billing` resolves it

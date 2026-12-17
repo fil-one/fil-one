@@ -101,13 +101,15 @@ export function CreateOrganizationDialog({ open, onClose }: CreateOrganizationDi
           Cancel
         </Button>
         <Button
+          loading={create.isPending}
+          loadingLabel="Creating organization"
           id="create-org-save-button"
           variant="primary"
           size="md"
           onClick={save}
           disabled={busy || !name.trim()}
         >
-          {create.isPending ? 'Creating...' : 'Create organization'}
+          Create organization
         </Button>
       </ModalFooter>
     </Modal>

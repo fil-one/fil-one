@@ -8,7 +8,7 @@ import { marshall } from '@aws-sdk/util-dynamodb';
 import { SubscriptionStatus } from '@filone/shared';
 
 import { TRIAL_CHANGE_LOCK_LOST, refuse } from './extend-trial-error.ts';
-import { PROFILE_SK, SUBSCRIPTION_SK, orgPk } from './extend-trial-rows.ts';
+import { PROFILE_SK, SUBSCRIPTION_SK, TRIAL_CHANGE_SK_PREFIX, orgPk } from './extend-trial-rows.ts';
 import type { ExtendTrialDeps, TrialLimitSnapshot } from './extend-trial.ts';
 
 interface ApplyRequest {
@@ -22,10 +22,8 @@ export interface TrialApplyPlan {
   before: TrialLimitSnapshot;
   after: TrialLimitSnapshot;
   subscriptionId: string;
-  currentTrialEndsAt: string;
   currentStorage?: number;
   currentEgress?: number;
-  setTrialEnd: boolean;
   setStorage: boolean;
   setEgress: boolean;
   clearStorage: boolean;
@@ -36,8 +34,9 @@ export interface TrialApplyPlan {
 }
 
 /**
- * Update Stripe when the trial end moves forward, then commit the billing row
- * and the audit row in one transaction. The transaction also requires the
+ * Update Stripe when the trial end moves forward, then commit the cap changes
+ * and the audit row in one transaction. The billing row's trialEndsAt is the
+ * Stripe webhook's to write, from the trial_end set here. The transaction also requires the
  * profile to still exist and not be deleting. A failed condition rolls the
  * billing write and the audit back together.
  */
@@ -107,15 +106,10 @@ function billingWrite(
   const values: Record<string, AttributeValue> = {
     ':trialing': { S: SubscriptionStatus.Trialing },
     ':subscriptionId': { S: plan.subscriptionId },
-    ':currentTrialEndsAt': { S: plan.currentTrialEndsAt },
     ':now': { S: (deps.now?.() ?? new Date()).toISOString() },
   };
   const sets = ['updatedAt = :now'];
   const removes: string[] = [];
-  if (plan.setTrialEnd) {
-    sets.push('trialEndsAt = :trialEndsAt');
-    values[':trialEndsAt'] = { S: plan.after.trialEndsAt };
-  }
   writeCap(sets, removes, values, {
     set: plan.setStorage,
     clear: plan.clearStorage,
@@ -137,7 +131,6 @@ function billingWrite(
     'attribute_not_exists(deletedAt)',
     'subscriptionStatus = :trialing',
     'subscriptionId = :subscriptionId',
-    'trialEndsAt = :currentTrialEndsAt',
   ];
   lockCap(conditions, values, {
     changing: plan.setStorage || plan.clearStorage,
@@ -211,7 +204,7 @@ function auditWrite(
       Item: marshall(
         {
           pk: orgPk(request.accountId),
-          sk: `TRIAL_CHANGE#${createdAt}#${request.requestId}`,
+          sk: `${TRIAL_CHANGE_SK_PREFIX}${createdAt}#${request.requestId}`,
           orgId: request.accountId,
           requestId: request.requestId,
           actorId: request.actor.id,

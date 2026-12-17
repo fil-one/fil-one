@@ -45,7 +45,7 @@ export function Link({
     <BaseLink
       href={href}
       className={clsx(
-        'inline-flex items-center font-medium',
+        'inline-flex items-center rounded-md font-medium transition-colors duration-150 focus-visible:brand-outline',
         LeadingIcon ? 'group gap-1.5' : 'gap-1',
         variantClasses[variant],
         className,
