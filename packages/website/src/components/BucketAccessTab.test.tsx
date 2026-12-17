@@ -100,6 +100,12 @@ describe('BucketAccessTab — the keys list', () => {
     expect(screen.queryByRole('button', { name: 'Add key' })).not.toBeInTheDocument();
   });
 
+  it('shows no Add key while the keys load', () => {
+    renderTab({ accessKeysLoading: true });
+
+    expect(screen.queryByRole('button', { name: 'Add key' })).not.toBeInTheDocument();
+  });
+
   it('keeps Add key above the table once the bucket has keys', () => {
     renderTab({ accessKeys: [key()] });
 

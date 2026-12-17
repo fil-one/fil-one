@@ -16,7 +16,7 @@ import { Button } from './Button';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Heading } from './Heading/Heading.js';
 import { ListingPager } from './ListingPager';
-import { TableSkeleton, ACTIONS_COLUMN } from './Table/TableSkeleton';
+import { TableSkeleton, ACTIONS_COLUMN, type SkeletonColumn } from './Table/TableSkeleton';
 import { useClientPages } from '../lib/use-client-pages.js';
 import { useListingPageScroll } from '../lib/use-listing-page-scroll.js';
 
@@ -25,7 +25,7 @@ export const KEYS_PAGE_SIZE = 25;
 
 // Mirrors AccessKeysTable as this tab shows it (Name, Permissions, Status), at
 // the same breakpoints, so the table keeps its columns when the keys arrive.
-const SKELETON_COLUMNS = [
+const SKELETON_COLUMNS: SkeletonColumn[] = [
   { label: 'Name' },
   { label: 'Permissions', className: 'hidden md:table-cell' },
   { label: 'Status', className: 'hidden sm:table-cell' },
@@ -180,8 +180,9 @@ export function BucketAccessTab({
           API keys
         </Heading>
         {/* Left out while the empty state offers the same action, so an empty
-            bucket shows one way to create a key rather than two. */}
-        {!isEmpty && (
+            bucket shows one way to create a key rather than two, and while the
+            keys load, so it does not show and then leave on an empty bucket. */}
+        {!accessKeysLoading && !isEmpty && (
           <RequirePermission permission="keys.create">
             <Button
               id="bucket-add-key-button"

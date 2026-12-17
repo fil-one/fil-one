@@ -18,13 +18,20 @@ describe('useClientPages', () => {
     });
   });
 
-  it('moves to the next page and back', () => {
+  it('shows the next page after Next', () => {
     const { result } = renderHook(() => useClientPages(items(7), 3));
 
     act(() => result.current.paging.onNext());
+
     expect(result.current.pageItems).toStrictEqual([4, 5, 6]);
+  });
+
+  it('returns to the page before after Previous', () => {
+    const { result } = renderHook(() => useClientPages(items(7), 3));
+    act(() => result.current.paging.onNext());
 
     act(() => result.current.paging.onPrevious());
+
     expect(result.current.pageItems).toStrictEqual([1, 2, 3]);
   });
 
