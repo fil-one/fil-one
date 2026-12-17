@@ -91,8 +91,14 @@ export async function prefetchNewBucketPage(
     getPageQueryOptions({ bucketName, region, versioning, prefix: '', search: '' }).queryKey,
     { versions: [], folders: [] },
   );
+  // A cached entry under a name created a moment ago can only belong to a bucket deleted
+  // earlier under the same name, so both are fetched even when that entry still reads fresh.
   await Promise.all([
-    queryClient.prefetchQuery(getBucketQueryOptions(bucketName, region)),
-    mayListKeys && queryClient.prefetchQuery(getBucketAccessKeysQueryOptions(bucketName, region)),
+    queryClient.prefetchQuery({ ...getBucketQueryOptions(bucketName, region), staleTime: 0 }),
+    mayListKeys &&
+      queryClient.prefetchQuery({
+        ...getBucketAccessKeysQueryOptions(bucketName, region),
+        staleTime: 0,
+      }),
   ]);
 }

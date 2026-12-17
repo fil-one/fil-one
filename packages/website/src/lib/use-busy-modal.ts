@@ -15,7 +15,7 @@ export interface BusyModalTiming {
 // close, because going on early lets the dialog take focus back afterwards.
 const CLOSE_LIMIT_MS = 1000;
 
-function wait(ms: number) {
+export function wait(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 

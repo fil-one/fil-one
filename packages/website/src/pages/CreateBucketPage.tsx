@@ -23,7 +23,7 @@ import { Input } from '../components/Input';
 import { RegionSelect } from '../components/RegionSelect';
 import { useAvailableRegions } from '../lib/use-available-regions.js';
 import { prefetchNewBucketPage } from '../lib/bucket-page-queries.js';
-import { useBusyModal } from '../lib/use-busy-modal.js';
+import { useBusyModal, wait } from '../lib/use-busy-modal.js';
 import { useKeyActionScope } from '../lib/use-key-scope.js';
 import { CreatingBucketModal } from '../components/CreatingBucketModal';
 import { ObjectSettingsFields } from '../components/ObjectSettingsFields';
@@ -76,10 +76,6 @@ const CREATING_MODAL_TIMING = { showAfterMs: 400, minVisibleMs: 700, slowAfterMs
 // The new bucket page's data is loaded behind the modal for at most this long; past it the
 // page opens anyway and loads what is missing itself.
 const PREFETCH_LIMIT_MS = 1500;
-
-function wait(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
-}
 
 // ---------------------------------------------------------------------------
 // Component

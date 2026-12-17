@@ -334,7 +334,7 @@ describe('CreateBucketPage — while the bucket is being created', () => {
 });
 
 describe('CreateBucketPage — the creating modal', () => {
-  const REGION_BUCKET_DETAILS = { bucket: { bucketName: BUCKET, versioning: false } };
+  const NEW_BUCKET_DETAILS = { bucket: { bucketName: BUCKET, versioning: false } };
   const BUCKET_KEYS = { keys: [{ id: 'any-key' }] };
 
   /**
@@ -359,7 +359,7 @@ describe('CreateBucketPage — the creating modal', () => {
           : after(createMs, { bucket: { bucketName: BUCKET } });
       }
       if (path.startsWith('/access-keys')) return after(pageMs, BUCKET_KEYS);
-      return after(pageMs, REGION_BUCKET_DETAILS);
+      return after(pageMs, NEW_BUCKET_DETAILS);
     });
   }
 
@@ -423,7 +423,7 @@ describe('CreateBucketPage — the creating modal', () => {
     expect(getRequestedPaths().filter((path) => path === '/buckets')).toHaveLength(1);
   });
 
-  it('shows no spinner on the button while the create is out', () => {
+  it('marks the button busy while the create is out', () => {
     answerRequests({ createMs: 5_000 });
     renderPage();
 
@@ -433,6 +433,14 @@ describe('CreateBucketPage — the creating modal', () => {
       'aria-busy',
       'true',
     );
+  });
+
+  it('shows no spinner on the button while the create is out', () => {
+    answerRequests({ createMs: 5_000 });
+    renderPage();
+
+    submitBucket();
+
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
@@ -449,7 +457,27 @@ describe('CreateBucketPage — the creating modal', () => {
     expect({
       bucket: qc.getQueryData(queryKeys.bucket(BUCKET, S3_REGION)),
       keys: qc.getQueryData(queryKeys.bucketAccessKeys(BUCKET, S3_REGION)),
-    }).toStrictEqual({ bucket: REGION_BUCKET_DETAILS, keys: BUCKET_KEYS });
+    }).toStrictEqual({ bucket: NEW_BUCKET_DETAILS, keys: BUCKET_KEYS });
+  });
+
+  it('replaces what is cached from a deleted bucket of the same name', async () => {
+    answerRequests({ createMs: 100, pageMs: 600 });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // Still fresh: a bucket of this name was deleted moments before
+    qc.setQueryData(queryKeys.bucket(BUCKET, S3_REGION), {
+      bucket: { bucketName: BUCKET, versioning: true },
+    });
+    qc.setQueryData(queryKeys.bucketAccessKeys(BUCKET, S3_REGION), { keys: [] });
+    renderPage(qc);
+    submitBucket();
+
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+
+    expect({
+      bucket: qc.getQueryData(queryKeys.bucket(BUCKET, S3_REGION)),
+      keys: qc.getQueryData(queryKeys.bucketAccessKeys(BUCKET, S3_REGION)),
+    }).toStrictEqual({ bucket: NEW_BUCKET_DETAILS, keys: BUCKET_KEYS });
   });
 
   it('fills in the new bucket as empty without asking for its objects or usage', async () => {

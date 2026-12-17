@@ -325,7 +325,7 @@ confirm a clear ring does.
 - Standard easing: `ease-out` for entering, `ease-in` for leaving.
 - Nothing animates on page load. Nothing loops except a genuine progress indicator.
 - A looping progress illustration may run longer than 200ms per cycle, because its cycle is
-  not a response to the user. The one today is `bucket-block-drop` with `bucket-settle` in
+  not a response to the user. The one today is `bucket-block-drop-1` to `-3` with `bucket-settle` in
   `CreatingBucketModal` (1800ms). It enters and leaves with the standard 150 and 200ms.
 - Respect `prefers-reduced-motion`: movement is removed, opacity may remain.
 
