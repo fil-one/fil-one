@@ -1,15 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { UseQueryResult } from '@tanstack/react-query';
 import type { UsageDataPoint, UsageTrendsResponse } from '@filone/shared';
 
-import { UsageTrends } from './UsageTrends.js';
-
-const mockGetUsageTrends = vi.fn();
-
-vi.mock('../lib/api.js', () => ({
-  getUsageTrends: (...args: unknown[]) => mockGetUsageTrends(...args),
-}));
+import { UsageChart, getTrendsState, normalizeSeries, type UsageMetric } from './UsageTrends.js';
 
 // ---------------------------------------------------------------------------
 // Fixtures + helpers
@@ -25,159 +19,108 @@ function series(values: number[]): UsageDataPoint[] {
   }));
 }
 
-function renderTrends() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <UsageTrends />
-    </QueryClientProvider>,
-  );
+function trends(overrides: Partial<UsageTrendsResponse> = {}): UsageTrendsResponse {
+  return {
+    storage: series([10, 20, 30]),
+    objects: series([1, 2, 3]),
+    egress: series([100, 200, 300]),
+    complete: true,
+    ...overrides,
+  };
 }
 
-describe('UsageTrends', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+/** Only the fields the chart reads; the rest of a query result does not matter here. */
+function queryResult(
+  state: Partial<UseQueryResult<UsageTrendsResponse>>,
+): UseQueryResult<UsageTrendsResponse> {
+  // The chart reads three fields of a large union type; building a full result
+  // for each test would bury what the test is about.
+  return {
+    isPending: false,
+    data: undefined,
+    refetch: vi.fn(),
+    ...state,
+  } as UseQueryResult<UsageTrendsResponse>;
+}
+
+function renderChart(metric: UsageMetric, state: Partial<UseQueryResult<UsageTrendsResponse>>) {
+  return render(<UsageChart metric={metric} query={queryResult(state)} />);
+}
+
+// ---------------------------------------------------------------------------
+// State selection
+// ---------------------------------------------------------------------------
+
+describe('getTrendsState', () => {
+  it.each<[string, UsageTrendsResponse | undefined, UsageMetric, string]>([
+    ['no response', undefined, 'storage', 'no-data'],
+    ['no days reported', trends({ storage: [], egress: [] }), 'storage', 'no-data'],
+    ['an incomplete response', trends({ complete: false }), 'storage', 'no-data'],
+    [
+      'all-zero storage on a complete response',
+      trends({ storage: series([0, 0]) }),
+      'storage',
+      'no-usage',
+    ],
+    [
+      'all-zero egress on a complete response',
+      trends({ egress: series([0, 0]) }),
+      'egress',
+      'no-usage',
+    ],
+    ['storage with readings', trends(), 'storage', 'ready'],
+    ['egress with readings', trends(), 'egress', 'ready'],
+  ])('treats %s as the expected state', (_name, response, metric, expected) => {
+    expect(getTrendsState(normalizeSeries(response), metric)).toBe(expected);
   });
 
-  it('renders both charts with their window figures', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10, 20, 30]),
-      objects: series([1, 2, 3]),
-      egress: series([100, 200, 300]),
-      complete: true,
-    } satisfies UsageTrendsResponse);
+  it('treats a response with no egress series as no data rather than no egress', () => {
+    // An older handler omits the field entirely: a gap, not zero traffic.
+    const response = { storage: series([10]), objects: series([1]), complete: true };
+    expect(getTrendsState(normalizeSeries(response as UsageTrendsResponse), 'egress')).toBe(
+      'no-data',
+    );
+  });
+});
 
-    renderTrends();
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
 
-    // Storage is a stock, so the last reading. Egress is a flow, so the sum.
-    expect(await screen.findByText('30 B')).toBeInTheDocument();
-    expect(screen.getByText('600 B')).toBeInTheDocument();
+describe('UsageChart', () => {
+  it('lists only the selected metric by day for screen readers', () => {
+    renderChart('egress', { data: trends() });
+
+    const table = screen.getByRole('table', { name: 'Egress by day' });
+    expect(table).toHaveTextContent('300 B');
+    expect(table).not.toHaveTextContent('30 B');
   });
 
-  it('charts egress rather than object count when the handler provides it', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10]),
-      objects: series([7]),
-      egress: series([5]),
-      complete: true,
-    } satisfies UsageTrendsResponse);
+  it('shows a skeleton while the series loads', () => {
+    renderChart('storage', { isPending: true });
 
-    renderTrends();
-
-    expect(await screen.findByText('Storage')).toBeInTheDocument();
-    expect(screen.getByText('Egress')).toBeInTheDocument();
-    expect(screen.queryByText('Objects')).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Loading usage chart' })).toBeInTheDocument();
   });
 
-  /**
-   * The dashboard went to the error boundary against a deployed handler that
-   * predated the egress series: `trends.egress.length` threw on the absent
-   * field. The response type says egress is required, which is exactly why this
-   * has to be tested rather than trusted.
-   */
-  it('survives a response with no egress series, as an older backend sends', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10, 20, 30]),
-      objects: series([1, 2, 3]),
-    } as UsageTrendsResponse);
+  it('retries when the series never loaded', () => {
+    const refetch = vi.fn();
+    renderChart('storage', { data: undefined, refetch });
 
-    renderTrends();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
-    expect(await screen.findByText('Storage')).toBeInTheDocument();
-    expect(screen.getByText('30 B')).toBeInTheDocument();
+    expect(refetch).toHaveBeenCalledOnce();
   });
 
-  /**
-   * An absent egress series must never be drawn as "0 B": that reports no
-   * traffic on an account that may be serving plenty, on the metric that
-   * disables accounts over the trial cap. Object count is sent by every
-   * deployed handler, so the second slot falls back to it.
-   */
-  it('falls back to the objects chart when the response carries no egress', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10, 20, 30]),
-      objects: series([1, 2, 3]),
-    } as UsageTrendsResponse);
+  it('names the next step when the account has stored nothing', () => {
+    renderChart('storage', { data: trends({ storage: series([0, 0, 0]) }) });
 
-    renderTrends();
-
-    expect(await screen.findByText('Objects')).toBeInTheDocument();
-    expect(screen.getByText('3 total')).toBeInTheDocument();
-    expect(screen.queryByText('Egress')).not.toBeInTheDocument();
-    expect(screen.queryByText('0 B')).not.toBeInTheDocument();
+    expect(screen.getByText('No storage yet')).toBeInTheDocument();
   });
 
-  it('charts a genuinely empty egress series, which is a fact rather than a gap', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10, 20, 30]),
-      objects: series([1, 2, 3]),
-      egress: series([0, 0, 0]),
-      complete: true,
-    } satisfies UsageTrendsResponse);
+  it('does not claim the account is empty when a region did not report', () => {
+    renderChart('storage', { data: trends({ storage: series([0, 0]), complete: false }) });
 
-    renderTrends();
-
-    expect(await screen.findByText('Egress')).toBeInTheDocument();
-    expect(screen.getByText('0 B')).toBeInTheDocument();
-  });
-
-  it('names the next step when every reported day is zero', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([0, 0, 0]),
-      objects: series([0, 0, 0]),
-      egress: series([0, 0, 0]),
-      complete: true,
-    } satisfies UsageTrendsResponse);
-
-    renderTrends();
-
-    expect(await screen.findByText('No usage yet')).toBeInTheDocument();
-  });
-
-  it('does not claim the account is empty when no days were reported', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: [],
-      objects: [],
-      egress: [],
-      complete: true,
-    } satisfies UsageTrendsResponse);
-
-    renderTrends();
-
-    expect(await screen.findByText('No usage data for this period')).toBeInTheDocument();
-    expect(screen.queryByText('No usage yet')).not.toBeInTheDocument();
-  });
-
-  /**
-   * A region outage zero-fills the same shape as a genuinely empty account
-   * (FIL-1098): the handler's `complete: false` is the only thing telling
-   * these two apart, and losing it would tell a returning customer to
-   * "upload your first object."
-   */
-  it('does not claim the account is empty when the handler reports an incomplete response', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([0, 0, 0]),
-      objects: series([0, 0, 0]),
-      egress: series([0, 0, 0]),
-      complete: false,
-    } satisfies UsageTrendsResponse);
-
-    renderTrends();
-
-    expect(await screen.findByText('No usage data for this period')).toBeInTheDocument();
-    expect(screen.queryByText('No usage yet')).not.toBeInTheDocument();
-  });
-
-  it('requests the selected period', async () => {
-    mockGetUsageTrends.mockResolvedValue({
-      storage: series([10]),
-      objects: series([1]),
-      egress: series([2]),
-      complete: true,
-    } satisfies UsageTrendsResponse);
-
-    renderTrends();
-
-    await waitFor(() => expect(mockGetUsageTrends).toHaveBeenCalledWith('7d'));
+    expect(screen.getByText('No usage data for this period')).toBeInTheDocument();
+    expect(screen.queryByText('No storage yet')).not.toBeInTheDocument();
   });
 });

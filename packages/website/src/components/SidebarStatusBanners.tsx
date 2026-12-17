@@ -1,8 +1,10 @@
+import { clsx } from 'clsx';
+
 import { formatBytes } from '@filone/shared';
 
 import { daysRemainingLabel, formatTrialDaysLeft } from '../lib/time.js';
+import { CAP_CRITICAL_RATIO, CAP_WARNING_RATIO } from '../pages/dashboard/attention.js';
 import { Button } from './Button.js';
-import { ProgressBar } from './ProgressBar.js';
 
 export type StatusBannersProps = {
   collapsed: boolean;
@@ -51,42 +53,44 @@ export function StatusBanners({
   return (
     <>
       {!collapsed && isTrialing && limitsKnown && (
+        // One line and the way out. The meters, and what reaching each cap
+        // does, live on the dashboard: the sidebar is the always-visible
+        // reminder, not a second copy of the figures. The dot warms as the
+        // nearer cap fills, so a glance from any page still says "look".
         <div className="px-2 py-3">
-          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
-            <p className="text-xs font-medium text-zinc-900" title={trialEndsLabel}>
-              {trialDays !== null ? formatTrialDaysLeft(trialDays) : 'Trial active'}
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 py-2 pr-2 pl-3">
+            <p
+              className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-zinc-900"
+              title={capTitle({
+                storageUsed,
+                storageLimitBytes,
+                egressUsed,
+                egressLimitBytes,
+                trialEndsLabel,
+              })}
+            >
+              <span
+                aria-hidden="true"
+                className={clsx(
+                  'size-1.5 shrink-0 rounded-full',
+                  CAP_DOT[capLevel(Math.max(storagePct, egressPct))],
+                )}
+              />
+              <span className="truncate">
+                {trialDays !== null ? formatTrialDaysLeft(trialDays) : 'Trial active'}
+                {/* The dot's colour is not the only sign: the fuller cap is named too */}
+                {nearestCapNote({ storagePct, egressPct })}
+              </span>
             </p>
-            <div className="mt-2.5 space-y-2.5">
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs">
-                  <span className="text-zinc-500">Storage</span>
-                  <span className="tabular-nums text-zinc-700">
-                    {formatBytes(storageUsed)} / {formatBytes(storageLimitBytes)}
-                  </span>
-                </div>
-                <ProgressBar value={storagePct} size="sm" label="Storage usage" />
-              </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs">
-                  <span className="text-zinc-500">Egress</span>
-                  <span className="tabular-nums text-zinc-700">
-                    {formatBytes(egressUsed)} / {formatBytes(egressLimitBytes)}
-                  </span>
-                </div>
-                <ProgressBar value={egressPct} size="sm" label="Egress usage" />
-              </div>
-            </div>
-            <div className="mt-3">
-              <Button
-                id={showTestIds ? 'sidebar-upgrade-button' : undefined}
-                variant="ghost"
-                size="sm"
-                href="/billing"
-                className="w-full justify-center"
-              >
-                Upgrade
-              </Button>
-            </div>
+            <Button
+              id={showTestIds ? 'sidebar-upgrade-button' : undefined}
+              variant="ghost"
+              size="sm"
+              href="/billing"
+              className="shrink-0"
+            >
+              Upgrade
+            </Button>
           </div>
         </div>
       )}
@@ -131,4 +135,55 @@ export function StatusBanners({
       )}
     </>
   );
+}
+
+type CapLevel = 'ok' | 'warning' | 'critical';
+
+/** The same thresholds the dashboard's attention list uses. */
+function capLevel(percent: number): CapLevel {
+  if (percent >= CAP_CRITICAL_RATIO * 100) return 'critical';
+  if (percent >= CAP_WARNING_RATIO * 100) return 'warning';
+  return 'ok';
+}
+
+/** ", Egress 82%" for the fuller cap once it reaches a warning, otherwise nothing. */
+function nearestCapNote({
+  storagePct,
+  egressPct,
+}: {
+  storagePct: number;
+  egressPct: number;
+}): string | null {
+  const [noun, percent] = egressPct >= storagePct ? ['Egress', egressPct] : ['Storage', storagePct];
+  if (capLevel(percent) === 'ok') return null;
+  return ` · ${noun} ${Math.round(percent)}%`;
+}
+
+const CAP_DOT: Record<CapLevel, string> = {
+  ok: 'bg-brand-600',
+  warning: 'bg-amber-500',
+  critical: 'bg-red-600',
+};
+
+/** The figures the card no longer draws, on hover, for anyone who wants them here. */
+function capTitle({
+  storageUsed,
+  storageLimitBytes,
+  egressUsed,
+  egressLimitBytes,
+  trialEndsLabel,
+}: {
+  storageUsed: number;
+  storageLimitBytes: number;
+  egressUsed: number;
+  egressLimitBytes: number;
+  trialEndsLabel: string | undefined;
+}): string {
+  return [
+    trialEndsLabel,
+    `Storage ${formatBytes(storageUsed)} of ${formatBytes(storageLimitBytes)}`,
+    `Egress ${formatBytes(egressUsed)} of ${formatBytes(egressLimitBytes)}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
