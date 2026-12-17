@@ -18,7 +18,9 @@ vi.mock('../lib/attio-client.ts', () => ({
 
 const mockSubscribeToMarketing = vi.fn();
 const mockUnsubscribeFromMarketing = vi.fn();
+const mockIsMarketingListSet = vi.fn();
 vi.mock('../lib/sendgrid-marketing.ts', () => ({
+  isMarketingListSet: () => mockIsMarketingListSet(),
   subscribeToMarketing: (...args: unknown[]) => mockSubscribeToMarketing(...args),
   unsubscribeFromMarketing: (...args: unknown[]) => mockUnsubscribeFromMarketing(...args),
 }));
@@ -41,6 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   hubspotStatuses.clear();
   mockGetPersonMarketingConsent.mockResolvedValue(NO_ATTIO_CHOICE);
+  mockIsMarketingListSet.mockResolvedValue(true);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
 });
@@ -132,5 +135,24 @@ describe('migrateMarketingPreferences', () => {
 
     expect(report).toMatchObject({ optedOut: 1, failed: ['in@example.com'] });
     expect(mockUnsubscribeFromMarketing).toHaveBeenCalledWith(['out@example.com']);
+  });
+});
+
+describe('migrateMarketingPreferences with no marketing list set', () => {
+  beforeEach(() => {
+    mockIsMarketingListSet.mockResolvedValue(false);
+    hubspotStatuses.set('any@example.com', { status: 'SUBSCRIBED', timestamp: NOW.toISOString() });
+  });
+
+  it('refuses to apply', async () => {
+    await expect(migrateMarketingPreferences({ apply: true, now: NOW })).rejects.toThrow(
+      'Set SendGridMarketingListId on this stage before running with --apply.',
+    );
+  });
+
+  it('still runs a dry run', async () => {
+    await expect(migrateMarketingPreferences({ apply: false, now: NOW })).resolves.toMatchObject({
+      optedIn: 1,
+    });
   });
 });

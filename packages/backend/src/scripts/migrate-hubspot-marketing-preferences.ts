@@ -3,7 +3,11 @@ import type { MarketingConsentTimes } from '../lib/attio-client.ts';
 import type { HubSpotMarketingStatus } from '../lib/hubspot-client.ts';
 import { getMarketingSubscriptionStatus, listContactEmails } from '../lib/hubspot-client.ts';
 import { recordMarketingConsent } from '../lib/marketing-consent.ts';
-import { subscribeToMarketing, unsubscribeFromMarketing } from '../lib/sendgrid-marketing.ts';
+import {
+  isMarketingListSet,
+  subscribeToMarketing,
+  unsubscribeFromMarketing,
+} from '../lib/sendgrid-marketing.ts';
 
 /**
  * One-off move of marketing email choices out of HubSpot (sc-1272). Before the
@@ -67,6 +71,11 @@ export async function migrateMarketingPreferences(options: {
   apply: boolean;
   now?: Date;
 }): Promise<MigrationReport> {
+  // An opt-in moved without a list would be counted, and recorded in Attio, but
+  // add nobody to the list marketing sends go to
+  if (options.apply && !(await isMarketingListSet())) {
+    throw new Error('Set SendGridMarketingListId on this stage before running with --apply.');
+  }
   const now = options.now ?? new Date();
   const report: MigrationReport = {
     contacts: 0,

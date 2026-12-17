@@ -44,6 +44,13 @@ export function isSendGridMarketingEnabled(): boolean {
   return stage === Stage.Production || stage === Stage.Staging;
 }
 
+/** Whether the marketing list ID secret holds a real list rather than the placeholder. */
+export async function isMarketingListSet(): Promise<boolean> {
+  if (!isSendGridMarketingEnabled()) return false;
+  const { Resource } = await import('sst');
+  return Resource.SendGridMarketingListId.value !== MARKETING_LIST_ID_PLACEHOLDER;
+}
+
 export class SendGridRequestError extends Error {
   readonly operation: string;
   /** SendGrid's HTTP status, or undefined when the request got no answer. */
