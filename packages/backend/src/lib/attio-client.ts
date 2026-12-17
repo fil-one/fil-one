@@ -132,6 +132,51 @@ export async function getPersonMarketingConsent(email: string): Promise<Marketin
 }
 
 /**
+ * A value for a list entry attribute: text, a select option's title, or the
+ * titles of a multi-select's options. Attio matches a select by its title.
+ */
+export type ListEntryValue = string | string[];
+
+/**
+ * Add a new entry for the person on `list`, even when they already have one:
+ * the console forms are one request each, and each submission keeps its own
+ * answers. Undefined and empty values are left out.
+ */
+export async function createListEntry(
+  list: string,
+  personRecordId: string,
+  entryValues: Record<string, ListEntryValue | undefined>,
+): Promise<void> {
+  const values: Record<string, ListEntryValue> = {};
+  for (const [key, value] of Object.entries(entryValues)) {
+    if (value !== undefined && value.length > 0) values[key] = value;
+  }
+  await request('create list entry', 'POST', `/v2/lists/${encodeURIComponent(list)}/entries`, {
+    data: { parent_record_id: personRecordId, parent_object: 'people', entry_values: values },
+  });
+}
+
+/**
+ * Add a note to the person's record. The text is plain: Attio would read
+ * Markdown in what the person typed as formatting.
+ */
+export async function addPersonNote(
+  personRecordId: string,
+  title: string,
+  text: string,
+): Promise<void> {
+  await request('add note', 'POST', '/v2/notes', {
+    data: {
+      parent_object: 'people',
+      parent_record_id: personRecordId,
+      title,
+      format: 'plaintext',
+      content: text,
+    },
+  });
+}
+
+/**
  * Attio stores first and last names apart. A single word is a first name; the
  * first word is the first name and the rest the last name otherwise, which
  * suits most names and leaves the full name, written alongside, intact for

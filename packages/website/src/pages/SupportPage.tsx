@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DOCS_URL } from '@filone/shared';
+import type { SupportCategory } from '@filone/shared';
 import { z } from 'zod';
 
 import { PageLayout } from '../components/PageLayout.js';
@@ -18,7 +19,7 @@ import { Skeleton } from '../components/Skeleton';
 import { Textarea } from '../components/TextArea';
 import { useToast } from '../components/Toast';
 import { getMe } from '../lib/api.js';
-import { submitSupportForm } from '../lib/hubspot.js';
+import { submitSupportForm } from '../lib/console-forms.js';
 import { queryKeys, ME_STALE_TIME } from '../lib/query-client.js';
 
 // ---------------------------------------------------------------------------
@@ -30,7 +31,7 @@ const CATEGORY_OPTIONS = [
   { label: 'Billing issue', value: 'BILLING_ISSUE' },
   { label: 'General inquiry', value: 'GENERAL_INQUIRY' },
   { label: 'Feature request', value: 'FEATURE_REQUEST' },
-] as const;
+] as const satisfies readonly { label: string; value: SupportCategory }[];
 
 const FAQ_ITEMS: AccordionItem[] = [
   {
@@ -120,7 +121,7 @@ export function SupportPage() {
 
   // Contact form state
   const [formEmail, setFormEmail] = useState('');
-  const [formCategory, setFormCategory] = useState('');
+  const [formCategory, setFormCategory] = useState<SupportCategory | ''>('');
   const [formMessage, setFormMessage] = useState('');
   const [errors, setErrors] = useState<SupportFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -136,13 +137,15 @@ export function SupportPage() {
       message: formMessage,
     });
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    // getSupportFormErrors reports a missing category; the second check tells
+    // the compiler one is chosen.
+    if (Object.keys(nextErrors).length > 0 || !formCategory) return;
     setSubmitting(true);
     try {
+      // The API takes the name, address and organization from the session;
+      // an account without an address sends the one typed here.
       await submitSupportForm({
-        name: me?.name,
-        organization: me && { name: me.orgName, id: me.orgId },
-        email: me?.email || formEmail.trim(),
+        ...(me?.email ? {} : { email: formEmail.trim() }),
         categories: [formCategory],
         message: formMessage.trim(),
       });
@@ -225,6 +228,7 @@ export function SupportPage() {
                   }}
                   placeholder="How can we help?"
                   rows={4}
+                  maxLength={10000}
                 />
               </FormField>
 

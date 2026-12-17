@@ -594,7 +594,7 @@ export default $config({
             // Without it they fall back to default-src and never load.
             // connect-src: both status hosts, so the status badge keeps working when the
             // Instatus page moves from status.fil.one to status.filone.com (FIL-1379).
-            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin} ${s3GatewayUrls}; media-src ${s3GatewayUrls}; font-src 'self'; connect-src 'self' https://api.stripe.com https://api.hsforms.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
+            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin} ${s3GatewayUrls}; media-src ${s3GatewayUrls}; font-src 'self'; connect-src 'self' https://api.stripe.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
             override: true,
           },
           frameOptions: {
@@ -1793,6 +1793,15 @@ export default $config({
           ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
           ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
         ],
+      },
+      // Console forms: a session instead of a spam check, and Attio only.
+      'submit-console-contact-sales': {
+        timeout: '30 seconds',
+        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
+      },
+      'submit-console-support-request': {
+        timeout: '30 seconds',
+        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
       },
       'stripe-webhook': {
         extraEnv: {

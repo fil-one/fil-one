@@ -1,0 +1,121 @@
+import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import type { ErrorResponse, FormSubmittedResponse } from '@filone/shared';
+import type { ListEntryValue } from './attio-client.ts';
+import { addPersonNote, assertPerson, createListEntry, isAttioEnabled } from './attio-client.ts';
+import { ResponseBuilder } from './response-builder.ts';
+import type { UserInfo } from './user-context.ts';
+
+/** What `parseConsoleForm` needs of a schema: zod's `safeParse`. */
+export interface FormSchema<S> {
+  safeParse(
+    data: unknown,
+  ): { success: true; data: S } | { success: false; error: { issues: unknown[] } };
+}
+
+/**
+ * Parse a console form's body, or the 400 to answer with. The console builds
+ * the body, so a refusal is a bug, not something the person can fix.
+ */
+export function parseConsoleForm<S>(
+  body: string | undefined,
+  schema: FormSchema<S>,
+): { ok: true; data: S } | { ok: false; response: APIGatewayProxyStructuredResultV2 } {
+  let json: unknown;
+  try {
+    json = JSON.parse(body ?? '');
+  } catch {
+    return { ok: false, response: errorResponse(400, 'Invalid JSON body.') };
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      response: new ResponseBuilder()
+        .status(400)
+        .body({ message: 'Invalid request body.', issues: parsed.error.issues })
+        .build(),
+    };
+  }
+  return { ok: true, data: parsed.data };
+}
+
+/**
+ * The signed-in person's name, or '' when they have none. A password account
+ * that never set a name has its address as one.
+ */
+export function getSessionName(user: UserInfo): string {
+  return user.name && !user.name.includes('@') ? user.name : '';
+}
+
+/**
+ * The active org's id when the caller is a member of it, or undefined when not.
+ *
+ * The console form routes skip the membership check, so someone whose
+ * membership is what went wrong can still write in. That also lets the org
+ * header name any org, so only a member's org is named to the team: otherwise
+ * a request could pass as coming from an org its sender is not in.
+ */
+export function getMemberOrgId(user: UserInfo): string | undefined {
+  return user.membership ? user.orgId : undefined;
+}
+
+/**
+ * Write a console form to Attio: the person, a new entry on the list and a
+ * note. No consent or source fields: the person is a signed-in customer who
+ * accepted the terms at sign-up, and did not arrive from a landing page.
+ *
+ * Only the person and the entry can fail the request. Once the entry is saved,
+ * a failed note is logged and the person still sees success, so a failed note
+ * never leads to a second entry. An entry Attio saves after its request timed
+ * out can still be added twice on a retry, which these lists can live with.
+ */
+export async function recordConsoleForm(params: {
+  log: string;
+  email: string;
+  name: string;
+  list: string;
+  entryValues: Record<string, ListEntryValue | undefined>;
+  noteTitle: string;
+  noteLines: string[];
+}): Promise<APIGatewayProxyStructuredResultV2> {
+  if (!isAttioEnabled()) {
+    console.log(`[${params.log}] Stage writes no Attio records`, {
+      stage: process.env.FILONE_STAGE,
+    });
+    return receivedResponse();
+  }
+  let personId: string;
+  try {
+    personId = await assertPerson({ email: params.email, name: params.name, attributes: {} });
+    await createListEntry(params.list, personId, params.entryValues);
+  } catch (err) {
+    console.error(`[${params.log}] Attio write failed`, { error: err });
+    return errorResponse(502, "We couldn't send your message. Try again in a minute.");
+  }
+  try {
+    await addPersonNote(personId, params.noteTitle, params.noteLines.join('\n\n'));
+  } catch (err) {
+    console.error(`[${params.log}] Attio note failed; the list entry is saved`, {
+      personId,
+      error: err,
+    });
+  }
+  return receivedResponse();
+}
+
+/** A note line for an answer, or none when the person left it empty. */
+export function answer(label: string, value: string | string[] | undefined): string[] {
+  const text = Array.isArray(value) ? value.join(', ') : value;
+  return text ? [`${label}: ${text}`] : [];
+}
+
+function receivedResponse(): APIGatewayProxyStructuredResultV2 {
+  return new ResponseBuilder()
+    .status(200)
+    .body<FormSubmittedResponse>({ status: 'received' })
+    .build();
+}
+
+export function errorResponse(status: number, message: string): APIGatewayProxyStructuredResultV2 {
+  return new ResponseBuilder().status(status).body<ErrorResponse>({ message }).build();
+}
