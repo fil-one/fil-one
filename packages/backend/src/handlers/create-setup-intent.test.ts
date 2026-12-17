@@ -108,7 +108,7 @@ describe('create-setup-intent baseHandler', () => {
     expect(mockSetupIntentsCreate).not.toHaveBeenCalled();
   });
 
-  it('creates a setup intent for a contract while card setup is on', async () => {
+  it('refuses a contract while card setup is on and does not create a setup intent', async () => {
     process.env.CONTRACT_CARD_SETUP_ENABLED = 'true';
     ddbMock.on(GetItemCommand).resolves(
       subscriptionItem(ORG_KEY, {
@@ -120,8 +120,8 @@ describe('create-setup-intent baseHandler', () => {
 
     const result = await baseHandler(setupIntentEvent());
 
-    expect(result).toMatchObject({ statusCode: 200 });
-    expect(mockSetupIntentsCreate).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ statusCode: 409 });
+    expect(mockSetupIntentsCreate).not.toHaveBeenCalled();
     expect(mockCustomersCreate).not.toHaveBeenCalled();
   });
 
