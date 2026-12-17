@@ -25,9 +25,11 @@ export function useClientPages<Item>(
   // shows, so the old page never appears under the new search. Putting an
   // earlier search back then also opens on page 1, not on its old page.
   const [chosen, setChosen] = useState({ page: 0, resetKey });
-  if (chosen.resetKey !== resetKey) setChosen({ page: 0, resetKey });
   const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
-  const page = Math.min(chosen.page, pageCount - 1);
+  const page = chosen.resetKey === resetKey ? Math.min(chosen.page, pageCount - 1) : 0;
+  // The clamped page is stored too, so a list that shrank and then grew again stays on
+  // the page shown rather than jumping back to the one chosen before it shrank.
+  if (chosen.resetKey !== resetKey || chosen.page !== page) setChosen({ page, resetKey });
   const start = page * pageSize;
   const pageItems = items.slice(start, start + pageSize);
 

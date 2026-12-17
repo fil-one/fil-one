@@ -56,6 +56,20 @@ describe('useClientPages', () => {
     });
   });
 
+  it('stays on the page shown when a list that shrank grows again', () => {
+    const { result, rerender } = renderHook(({ list }) => useClientPages(list, 3), {
+      initialProps: { list: items(7) },
+    });
+    act(() => result.current.paging.onNext());
+    act(() => result.current.paging.onNext());
+    // The third page empties, so the second shows
+    rerender({ list: items(6) });
+
+    rerender({ list: items(7) });
+
+    expect(result.current.pageItems).toStrictEqual([4, 5, 6]);
+  });
+
   it('offers neither direction when everything fits on one page', () => {
     const { result } = renderHook(() => useClientPages(items(3), 3));
 
