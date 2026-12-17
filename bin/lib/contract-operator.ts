@@ -8,7 +8,9 @@
 
 import { createHash } from 'node:crypto';
 
-import { BillingMode } from '@filone/shared';
+import { findContractReplacementRefusal } from '@filone/backend/src/lib/contract-conversion-replace.ts';
+
+export { findContractReplacementRefusal };
 
 /** Execute was asked to write without the fingerprint the dry run printed. */
 export const CONTRACT_FINGERPRINT_REQUIRED =
@@ -61,41 +63,6 @@ export function fingerprintContractConversion(fields: ContractConversionFingerpr
     subscriptionStatus: fields.subscriptionStatus ?? null,
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
-}
-
-/**
- * Why a row that is already a contract on another subscription cannot be
- * overwritten, or undefined when the write may proceed.
- *
- * The same subscription does not need `--replace-subscription`. A different
- * one does, and the flag has to be that stored id. A flag that names some
- * other id is a refusal even when the row is not a contract yet, so a typo
- * is not ignored.
- */
-export function findContractReplacementRefusal(
-  verified: {
-    billingMode?: string;
-    seenSubscriptionId?: string;
-    subscriptionId: string;
-  },
-  replaceSubscriptionId: string | undefined,
-): string | undefined {
-  const current = verified.seenSubscriptionId;
-  const replacing = replaceSubscriptionId?.trim() ?? '';
-  if (replacing && replacing !== current) {
-    return (
-      `--replace-subscription is ${replacing}, and the billing row's subscription is ` +
-      `${current ?? '(none)'}. Run the dry run again.`
-    );
-  }
-  if (verified.billingMode !== BillingMode.Contract || current === verified.subscriptionId) {
-    return undefined;
-  }
-  if (replacing === current && current) return undefined;
-  if (!current) {
-    return 'The row is already a contract and has no subscription id. Run the dry run again.';
-  }
-  return `The row is already a contract on ${current}. Pass --replace-subscription ${current}, then run the dry run again.`;
 }
 
 /** Old and new subscription id, status, and billing mode. No DynamoDB expression. */

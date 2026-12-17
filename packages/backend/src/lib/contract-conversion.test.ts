@@ -13,6 +13,7 @@ import type Stripe from 'stripe';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  ContractBillingWriteUnknown,
   buildContractBillingRowUpdate,
   commitContractBillingRow,
 } from './contract-conversion-commit.ts';
@@ -1183,7 +1184,7 @@ describe('commitContractBillingRow', () => {
     expect(ddbMock.commandCalls(UpdateItemCommand)).toHaveLength(0);
   });
 
-  it('rethrows a cancellation whose codes are not a refusal', async () => {
+  it('reports an unmapped cancellation as not written', async () => {
     ddbMock.on(TransactWriteItemsCommand).rejects({
       name: 'TransactionCanceledException',
       message: 'cancelled for another code',
@@ -1195,17 +1196,26 @@ describe('commitContractBillingRow', () => {
 
     await expect(
       commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
-    ).rejects.toMatchObject({ name: 'TransactionCanceledException' });
+    ).resolves.toStrictEqual({ ok: false, reason: 'transaction_canceled' });
+    expect(contractCommitRefusalMessage('transaction_canceled')).toBe(
+      'The transaction was cancelled. The billing row was not written.',
+    );
   });
 
-  it('rethrows a transaction that failed for another reason', async () => {
+  it('reports any other send failure as an unknown write and keeps the cause', async () => {
     ddbMock.on(TransactWriteItemsCommand).rejects(new Error('throttled'));
     const doubles = stripeDoubles();
     const verified = await verifyContractSubscription(CHECK_INPUT, doubles.deps);
     if (!verified.ok) throw new Error(verified.reason);
 
-    await expect(
-      commitContractBillingRow(verified, CHECK_INPUT, { ...doubles.deps, now: NOW }),
-    ).rejects.toThrow('throttled');
+    const thrown = await commitContractBillingRow(verified, CHECK_INPUT, {
+      ...doubles.deps,
+      now: NOW,
+    }).catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(ContractBillingWriteUnknown);
+    expect(thrown).toMatchObject({
+      message: 'The billing write outcome is unknown.',
+      cause: { message: 'throttled' },
+    });
   });
 });

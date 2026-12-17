@@ -1,4 +1,7 @@
-// The only billing-row write for a contract conversion.
+// The billing-row write that stores billingMode and the contract subscription
+// together. A conversion sets status to manual first, without those fields,
+// in contract-conversion-manual.ts. This write is the one that makes the row
+// a contract. Tag Stripe only after it returns ok.
 //
 // It re-runs the ownership check, refuses when that check is not the one the
 // caller already accepted, then sends one transaction. Item 0 checks that the
@@ -28,6 +31,19 @@ import {
 } from './contract-conversion.ts';
 
 /**
+ * The `TransactWriteItems` call was sent and did not come back as a refusal.
+ *
+ * The row might or might not have changed. A throw from the re-check, before
+ * this send, is not this error.
+ */
+export class ContractBillingWriteUnknown extends Error {
+  constructor(cause: unknown) {
+    super('The billing write outcome is unknown.', { cause });
+    this.name = 'ContractBillingWriteUnknown';
+  }
+}
+
+/**
  * The fields the contract write conditions on and stores.
  *
  * `orgId` is not one of them: the caller already knows which row it is writing.
@@ -54,9 +70,21 @@ export interface ContractRowWriteInput {
  * condition names the exact status, customer, subscription id, and billing
  * mode from the check the preview showed.
  */
+/**
+ * Written on the billing row so the #1810 daily check can find the term.
+ * This conversion does not send the renewal notice or the decision-26 reminder.
+ */
+export interface ContractRenewalFields {
+  termEndAt: string;
+  renewalNoticeAt: string;
+  termYears: 1 | 2 | 3;
+  autoRenew: boolean;
+}
+
 export function buildContractBillingRowUpdate(
   verified: ContractRowWriteInput,
   now: Date,
+  renewal?: ContractRenewalFields,
 ): ContractBillingRowUpdate {
   const settingStatus = verified.subscriptionStatus !== SubscriptionStatus.Manual;
   const values: Record<string, AttributeValue> = {
@@ -66,6 +94,15 @@ export function buildContractBillingRowUpdate(
     ':stripeCustomerId': { S: verified.storedStripeCustomerId },
   };
   if (settingStatus) values[':to'] = { S: SubscriptionStatus.Manual };
+  const renewalSet = renewal
+    ? ', termEndAt = :termEndAt, renewalNoticeAt = :renewalNoticeAt, termYears = :termYears, autoRenew = :autoRenew'
+    : '';
+  if (renewal) {
+    values[':termEndAt'] = { S: renewal.termEndAt };
+    values[':renewalNoticeAt'] = { S: renewal.renewalNoticeAt };
+    values[':termYears'] = { N: String(renewal.termYears) };
+    values[':autoRenew'] = { BOOL: renewal.autoRenew };
+  }
   const statusSet = settingStatus ? 'subscriptionStatus = :to, ' : '';
   const statusCondition = equalsOrAbsent(
     'subscriptionStatus',
@@ -87,7 +124,7 @@ export function buildContractBillingRowUpdate(
   );
   return {
     UpdateExpression:
-      `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now ` +
+      `SET ${statusSet}billingMode = :billingMode, subscriptionId = :subscriptionId, updatedAt = :now${renewalSet} ` +
       'REMOVE gracePeriodEndsAt, canceledAt, lastPaymentFailedAt',
     ConditionExpression:
       'attribute_exists(pk) AND attribute_not_exists(deletedAt) AND ' +
@@ -108,6 +145,7 @@ export async function commitContractBillingRow(
   earlier: VerifiedContractSubscription,
   input: VerifyContractSubscriptionInput,
   deps: ContractSubscriptionDeps & { now: Date },
+  renewal?: ContractRenewalFields,
 ): Promise<ContractCommitResult> {
   if (earlier.orgId !== input.orgId || earlier.subscriptionId !== input.subscriptionId.trim()) {
     return { ok: false, reason: ContractRowWriteRefusal.SubscriptionChanged };
@@ -117,7 +155,7 @@ export async function commitContractBillingRow(
   if (!isSameVerifiedContractSubscription(earlier, again)) {
     return { ok: false, reason: ContractRowWriteRefusal.SubscriptionChanged };
   }
-  const written = await transactContractBillingRow(earlier, deps);
+  const written = await transactContractBillingRow(earlier, deps, renewal);
   if (!written.ok) return written;
   return { ok: true, openInvoices: again.openInvoices };
 }
@@ -125,6 +163,7 @@ export async function commitContractBillingRow(
 async function transactContractBillingRow(
   earlier: VerifiedContractSubscription,
   deps: ContractSubscriptionDeps & { now: Date },
+  renewal?: ContractRenewalFields,
 ): Promise<
   { ok: true } | { ok: false; reason: ContractSubscriptionRefusal | ContractRowWriteRefusal }
 > {
@@ -137,7 +176,7 @@ async function transactContractBillingRow(
             Update: {
               TableName: deps.billingTableName,
               Key: billingKey(earlier.orgId),
-              ...buildContractBillingRowUpdate(earlier, deps.now),
+              ...buildContractBillingRowUpdate(earlier, deps.now, renewal),
             },
           },
         ],
@@ -149,7 +188,10 @@ async function transactContractBillingRow(
       const reason = refusalForCanceledTransaction(canceled);
       if (reason) return { ok: false, reason };
     }
-    throw error;
+    // Only a throw from the send is an unknown outcome. A throw from the
+    // re-check above never reaches this catch, so the caller can still say
+    // the row was not written.
+    throw new ContractBillingWriteUnknown(error);
   }
   return { ok: true };
 }
@@ -203,7 +245,7 @@ function refusalForCanceledTransaction(
   const [profile, billing] = reasons;
   if (profile?.Code === 'ConditionalCheckFailed') return ContractSubscriptionRefusal.OrgDeleting;
   if (billing?.Code === 'ConditionalCheckFailed') return ContractRowWriteRefusal.ConcurrentChange;
-  return undefined;
+  return ContractRowWriteRefusal.TransactionCanceled;
 }
 
 function equalsOrAbsent(

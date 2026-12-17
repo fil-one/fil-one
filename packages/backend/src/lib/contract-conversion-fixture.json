@@ -1,0 +1,231 @@
+{
+  "preview": {
+    "request": {
+      "action": "preview",
+      "orgId": "any-org",
+      "mode": "create",
+      "requester": { "id": "requester-1" },
+      "terms": {
+        "amountCents": "120000",
+        "currency": "usd",
+        "billingCadence": "monthly",
+        "contractStartDate": "2026-12-15",
+        "contractEndDate": "2028-01-01",
+        "autoRenew": true,
+        "proration": "create_prorations",
+        "overageEnabled": false,
+        "overageCentsPerTbMonth": null,
+        "collectionMethod": "charge_automatically",
+        "stripeSubscriptionId": null,
+        "daysUntilDue": null,
+        "stopDate": null,
+        "orderFormUrl": "https://example.com/order"
+      },
+      "billingEmail": null,
+      "taxId": null,
+      "capTb": "10",
+      "feeKind": "flat",
+      "feeTiming": "advance"
+    },
+    "response": {
+      "ok": true,
+      "action": "preview",
+      "backendConversionId": "cc_any",
+      "backendPreviewHash": "54a62895927f66bcdad829ff8d05c57a2b49e03fe5937e88d04745fcda226b27",
+      "backendPreviewExpiresAt": "2026-12-16T18:00:00.000Z",
+      "heldForCard": false,
+      "invoiceEffects": {
+        "closeOutCreatesInvoice": true,
+        "firstInvoiceHeldAsDraft": true,
+        "openInvoiceIdsLeftOpen": []
+      },
+      "cardReady": false,
+      "cardSetupUrl": null,
+      "billingMode": 6,
+      "mode": "create",
+      "anchorAt": "2027-01-01T15:00:00.000Z",
+      "signingDate": "2026-12-15",
+      "stubDays": 17,
+      "daysInMonth": 31,
+      "stubFeeCents": "65806",
+      "stubIncludedTb": "5.483871",
+      "periodFeeCents": "120000",
+      "overageCentsPerTbMonth": "0",
+      "cancelAt": null,
+      "termYears": 1,
+      "termEndAt": "2028-01-01T15:00:00.000Z",
+      "renewalNoticeAt": "2027-10-03T15:00:00.000Z",
+      "termInvoices": [
+        { "at": "2027-01-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-02-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-03-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-04-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-05-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-06-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-07-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-08-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-09-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-10-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-11-01T15:00:00.000Z", "amountCents": "120000" },
+        { "at": "2027-12-01T15:00:00.000Z", "amountCents": "120000" }
+      ],
+      "firstInvoice": {
+        "amountCents": "65806",
+        "heldAsDraft": true,
+        "dueDate": null,
+        "lines": [
+          {
+            "kind": "stub",
+            "description": "Contract fee for the rest of the signing month (17/31 days)",
+            "amountCents": "65806"
+          }
+        ],
+        "periodStart": "2026-12-15T07:00:00.000Z",
+        "periodEnd": "2027-01-01T15:00:00.000Z"
+      },
+      "nextAutomatic": {
+        "at": "2027-01-01T15:00:00.000Z",
+        "amountCents": "120000",
+        "description": "Contract fee for the month"
+      },
+      "prices": {
+        "feeLookupKey": "filone_contract_fee_usd_month_120000",
+        "overageLookupKey": "filone_contract_overage_usd_mtr_any_0_10",
+        "action": "reuse"
+      },
+      "closeOut": {
+        "action": "final_usage_bill",
+        "subscriptionId": "sub_selfserve",
+        "collection": "card"
+      },
+      "openInvoices": [],
+      "customerChanges": { "email": null, "automaticTax": null, "taxId": null },
+      "cardOnFile": true,
+      "comped": null,
+      "firstPeriod": "stub",
+      "firstInvoiceKind": "stub"
+    }
+  },
+  "apply": {
+    "request": {
+      "action": "apply",
+      "orgId": "any-org",
+      "backendConversionId": "cc_any",
+      "backendPreviewHash": "54a62895927f66bcdad829ff8d05c57a2b49e03fe5937e88d04745fcda226b27",
+      "requester": { "id": "requester-1" },
+      "approver": { "id": "approver-1" },
+      "attempt": 1
+    },
+    "response": {
+      "ok": true,
+      "action": "apply",
+      "backendConversionId": "cc_any",
+      "attempt": 1,
+      "stripeSubscriptionId": "sub_new",
+      "completedSteps": [
+        "validate",
+        "lease",
+        "audit_intent",
+        "manual_row",
+        "tenants_active",
+        "create_subscription",
+        "verify_new_subscription",
+        "commit_contract_row",
+        "customer_updates",
+        "tag_subscription",
+        "tag_customer",
+        "close_out_old",
+        "set_customer_card",
+        "reassert_tenants",
+        "meter_postcheck",
+        "hold_first_invoice"
+      ],
+      "firstInvoice": {
+        "id": "in_stub",
+        "amountCents": "65806",
+        "currency": "usd",
+        "dueDate": null,
+        "lines": [
+          {
+            "description": "Contract fee for the rest of the signing month (17/31 days)",
+            "amountCents": "65806"
+          }
+        ],
+        "waitingForRelease": true
+      },
+      "wouldMeter": true,
+      "meterSkipReason": null,
+      "heldForCard": false
+    }
+  },
+  "status": {
+    "request": { "action": "status", "orgId": "any-org", "backendConversionId": "cc_any" },
+    "response": {
+      "ok": true,
+      "action": "status",
+      "state": "succeeded",
+      "attempt": 1,
+      "completedSteps": [
+        "validate",
+        "lease",
+        "audit_intent",
+        "manual_row",
+        "tenants_active",
+        "create_subscription",
+        "verify_new_subscription",
+        "commit_contract_row",
+        "customer_updates",
+        "tag_subscription",
+        "tag_customer",
+        "close_out_old",
+        "set_customer_card",
+        "reassert_tenants",
+        "meter_postcheck",
+        "hold_first_invoice"
+      ],
+      "lastFailedStep": null,
+      "anythingWritten": true,
+      "safeToClose": false,
+      "outcomeUncertain": false,
+      "stripeSubscriptionId": "sub_new",
+      "heldForCard": false,
+      "cardReady": false,
+      "cardSetupUrl": null,
+      "firstInvoice": {
+        "id": "in_stub",
+        "amountCents": "65806",
+        "currency": "usd",
+        "dueDate": null,
+        "lines": [
+          {
+            "description": "Contract fee for the rest of the signing month (17/31 days)",
+            "amountCents": "65806"
+          }
+        ],
+        "waitingForRelease": true
+      },
+      "invoiceMismatch": null,
+      "pendingReviewDigest": null,
+      "invoiceHeld": true,
+      "awaitingCycle": false,
+      "holdSnapshot": {
+        "invoiceId": "in_stub",
+        "status": "draft",
+        "autoAdvance": false,
+        "amountCents": "65806",
+        "readAt": "2026-12-15T18:00:00.000Z"
+      },
+      "firstPeriod": "stub",
+      "firstInvoiceKind": "stub",
+      "termYears": 1,
+      "termEndAt": "2028-01-01T15:00:00.000Z",
+      "renewalNoticeAt": "2027-10-03T15:00:00.000Z",
+      "disposition": null,
+      "emailSendState": null,
+      "emailSendPreparedAt": null,
+      "emailSendUncertainAt": null,
+      "emailSendConfirmedAt": null,
+      "changedHold": null
+    }
+  }
+}
