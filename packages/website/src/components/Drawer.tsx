@@ -27,11 +27,6 @@ function useDrawer(): DrawerContextValue {
   return context;
 }
 
-/** Closes the drawer the caller sits in, playing its slide-out first. */
-export function useCloseDrawer(): () => void {
-  return useDrawer().close;
-}
-
 const WIDTHS = {
   /** Facts and lists: the access key and bucket details. */
   md: 'sm:w-100',
@@ -42,7 +37,7 @@ const WIDTHS = {
 export type DrawerProps = {
   /** Called once the slide-out has finished, so the caller can unmount it. */
   onClose: () => void;
-  /** The drawer's own id; its parts add `-panel`, `-close` and `-actions`. */
+  /** The drawer's own id. Each of its parts has a test id that starts with this one. */
   testId: string;
   width?: keyof typeof WIDTHS;
   /**
