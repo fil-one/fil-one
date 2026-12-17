@@ -14,6 +14,9 @@ export function useClientPages<Item>(items: readonly Item[], pageSize: number) {
   const [requestedPage, setRequestedPage] = useState(0);
   const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
   const page = Math.min(requestedPage, pageCount - 1);
+  // The clamped page is stored too, so a list that shrank and then grew again stays on
+  // the page shown rather than jumping back to the one chosen before it shrank.
+  if (page !== requestedPage) setRequestedPage(page);
   const start = page * pageSize;
   const pageItems = items.slice(start, start + pageSize);
 
