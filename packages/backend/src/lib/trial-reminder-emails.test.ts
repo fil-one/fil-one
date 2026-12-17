@@ -10,11 +10,14 @@ const context = {
 describe('buildTrialReminderEmail', () => {
   it.each(TRIAL_REMINDERS)('%s has a subject, text and HTML from Fil One', (reminder) => {
     const mail = buildTrialReminderEmail(reminder, 'owner@example.com', context);
-    expect(mail.to).toBe('owner@example.com');
-    expect(mail.fromName).toBe('Fil One');
-    expect(mail.subject).not.toBe('');
-    expect(mail.text).toContain('The Fil One team');
-    expect(mail.html).toContain('<!doctype html>');
+
+    expect(mail).toMatchObject({
+      to: 'owner@example.com',
+      fromName: 'Fil One',
+      subject: expect.stringMatching(/\S/),
+      text: expect.stringContaining('The Fil One team'),
+      html: expect.stringContaining('<!doctype html>'),
+    });
   });
 
   it.each(TRIAL_REMINDERS)('%s carries none of the old links or wording', (reminder) => {

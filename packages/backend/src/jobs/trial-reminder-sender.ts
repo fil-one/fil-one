@@ -9,8 +9,8 @@ import {
 } from '../lib/subscription-store.ts';
 import { buildTrialReminderEmail } from '../lib/trial-reminder-emails.ts';
 import {
-  dueTrialReminder,
-  graceEndsAt,
+  getDueTrialReminder,
+  getGraceEndsAt,
   type TrialDates,
   type TrialReminder,
 } from '../lib/trial-reminder-schedule.ts';
@@ -112,7 +112,7 @@ const OWNER_NOTICES: ReadonlySet<TrialReminder> = new Set([
 ]);
 
 async function processCandidate(candidate: Candidate, now: number): Promise<ReminderOutcome> {
-  const reminder = dueTrialReminder(candidate, candidate.sent, now);
+  const reminder = getDueTrialReminder(candidate, candidate.sent, now);
   if (!reminder) return 'not_due';
 
   if (await isOrgDeletedOrDeleting(candidate.orgId)) return 'org_deleting';
@@ -134,7 +134,7 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     const result = await sendMail(
       buildTrialReminderEmail(reminder, recipient.email, {
         consoleUrl: process.env.WEBSITE_URL,
-        graceEndsAt: new Date(graceEndsAt(candidate)),
+        graceEndsAt: new Date(getGraceEndsAt(candidate)),
       }),
       {
         source: JOB,

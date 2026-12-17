@@ -4,10 +4,9 @@ import { TRIAL_DURATION_DAYS, TRIAL_GRACE_DAYS } from '@filone/shared/src/consta
 /**
  * Which trial email an org is owed right now, if any.
  *
- * The schedule is the one docs.filone.com promises on the Trial page — days 15,
- * 25, 31, 36 and 38 — plus the welcome and setup-help emails HubSpot sent on
- * days 0 and 4. Change a day here and the Trial page (and its LLM mirrors)
- * changes with it.
+ * The reminders are the ones docs.filone.com's Trial page promises, plus the
+ * welcome and setup-help emails HubSpot sent. Change a day here and change the
+ * Trial page (and its LLM mirrors) with it.
  *
  * Pure: the job hands in the row's dates and the clock, and gets back a name.
  */
@@ -57,24 +56,28 @@ interface Due {
 /**
  * The reminder to send now, or undefined.
  *
- * At most one per call: when two are fresh at once (a missed run straddling
- * days 0 and 4, say) only the later one goes out, so nobody gets two emails
- * from one run. Reminders already in `sent` are never returned.
+ * Only the latest reminder due so far can go out: once a later one is due, an
+ * earlier one it overtook (a missed run straddling days 0 and 4, say) is never
+ * sent, on this run or the next. A reminder already in `sent`, or due longer ago
+ * than `REMINDER_FRESH_FOR_MS`, is not sent either.
  */
-export function dueTrialReminder(
+export function getDueTrialReminder(
   dates: TrialDates,
   sent: ReadonlySet<string>,
   now: number,
 ): TrialReminder | undefined {
-  const fresh = scheduleFor(dates).filter(
-    ({ reminder, dueAt }) =>
-      !sent.has(reminder) && dueAt <= now && now < dueAt + REMINDER_FRESH_FOR_MS,
-  );
-  return fresh.at(-1)?.reminder;
+  const latest = buildSchedule(dates)
+    .filter(({ dueAt }) => dueAt <= now)
+    .sort((a, b) => a.dueAt - b.dueAt)
+    .at(-1);
+  if (!latest || sent.has(latest.reminder) || now >= latest.dueAt + REMINDER_FRESH_FOR_MS) {
+    return undefined;
+  }
+  return latest.reminder;
 }
 
-/** The reminders this row is eligible for, in due order. */
-function scheduleFor(dates: TrialDates): Due[] {
+/** The reminders this row is eligible for. */
+function buildSchedule(dates: TrialDates): Due[] {
   const trialEnds = Date.parse(dates.trialEndsAt);
   if (Number.isNaN(trialEnds)) return [];
 
@@ -82,7 +85,7 @@ function scheduleFor(dates: TrialDates): Due[] {
   const trialStart = Number.isNaN(parsedStart)
     ? trialEnds - TRIAL_DURATION_DAYS * DAY_MS
     : parsedStart;
-  const graceEnds = graceEndsAt(dates, trialEnds);
+  const graceEnds = getGraceEndsAt(dates, trialEnds);
 
   switch (dates.subscriptionStatus) {
     case SubscriptionStatus.Trialing:
@@ -92,13 +95,15 @@ function scheduleFor(dates: TrialDates): Due[] {
         [
           { reminder: 'welcome', dueAt: trialStart },
           { reminder: 'setup_help', dueAt: trialStart + 4 * DAY_MS },
-          { reminder: 'halfway', dueAt: trialStart + 15 * DAY_MS },
+          // Halfway through the trial as it now stands, so an extended trial is not told it is
+          // halfway too early
+          { reminder: 'halfway', dueAt: trialStart + (trialEnds - trialStart) / 2 },
           { reminder: 'five_days_left', dueAt: trialEnds - 5 * DAY_MS },
-          ...graceReminders(trialEnds, graceEnds),
+          ...getGraceReminders(trialEnds, graceEnds),
         ] satisfies Due[]
       ).filter(({ reminder, dueAt }) => isGraceReminder(reminder) || dueAt < trialEnds);
     case SubscriptionStatus.GracePeriod:
-      return isTrialGrace(trialEnds, graceEnds) ? graceReminders(trialEnds, graceEnds) : [];
+      return isTrialGrace(trialEnds, graceEnds) ? getGraceReminders(trialEnds, graceEnds) : [];
     case SubscriptionStatus.Canceled:
       // Canceled by the grace-period enforcer once the trial's grace ran out.
       return isTrialGrace(trialEnds, graceEnds) ? [{ reminder: 'disabled', dueAt: graceEnds }] : [];
@@ -108,12 +113,19 @@ function scheduleFor(dates: TrialDates): Due[] {
   }
 }
 
-function graceReminders(trialEnds: number, graceEnds: number): Due[] {
-  const reminders: Due[] = [
+function getGraceReminders(trialEnds: number, graceEnds: number): Due[] {
+  const graceEndingDueAt = graceEnds - 48 * HOUR_MS;
+  // A trial canceled in its last days has a grace period that ends within 48 hours of the
+  // trial: the final notice is then the only one worth sending, and it goes out first.
+  if (graceEndingDueAt <= trialEnds) {
+    return graceEndingDueAt < graceEnds
+      ? [{ reminder: 'grace_ending', dueAt: graceEndingDueAt }]
+      : [];
+  }
+  return [
     { reminder: 'trial_ended', dueAt: trialEnds },
-    { reminder: 'grace_ending', dueAt: graceEnds - 48 * HOUR_MS },
+    { reminder: 'grace_ending', dueAt: graceEndingDueAt },
   ];
-  return reminders.filter(({ dueAt }) => dueAt < graceEnds);
 }
 
 function isGraceReminder(reminder: TrialReminder): boolean {
@@ -121,7 +133,10 @@ function isGraceReminder(reminder: TrialReminder): boolean {
 }
 
 /** When the row's grace ends: the stored date, or the trial's own 7 days. */
-export function graceEndsAt(dates: TrialDates, trialEnds = Date.parse(dates.trialEndsAt)): number {
+export function getGraceEndsAt(
+  dates: TrialDates,
+  trialEnds = Date.parse(dates.trialEndsAt),
+): number {
   const stored = dates.gracePeriodEndsAt ? Date.parse(dates.gracePeriodEndsAt) : Number.NaN;
   return Number.isNaN(stored) ? trialEnds + TRIAL_GRACE_DAYS * DAY_MS : stored;
 }

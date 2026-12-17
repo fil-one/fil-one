@@ -8,6 +8,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { OrgRole, SubscriptionStatus } from '@filone/shared';
+import type { sendMail } from '../lib/mailer.ts';
 
 vi.mock('sst', () => ({
   Resource: {
@@ -16,9 +17,9 @@ vi.mock('sst', () => ({
   },
 }));
 
-const mockSendMail = vi.fn();
+const mockSendMail = vi.fn<typeof sendMail>();
 vi.mock('../lib/mailer.ts', () => ({
-  sendMail: (...args: unknown[]) => mockSendMail(...args),
+  sendMail: (...args: Parameters<typeof sendMail>) => mockSendMail(...args),
 }));
 
 const mockIsOrgDeletedOrDeleting = vi.fn();
@@ -81,17 +82,21 @@ describe('sendTrialReminders', () => {
 
     const summary = await sendTrialReminders(HALFWAY);
 
-    expect(summary.outcomes).toEqual({ sent: 1 });
-    const [claim] = updates();
-    expect(claim?.UpdateExpression).toContain('ADD trialRemindersSent :reminder');
-    expect(claim?.ExpressionAttributeValues?.[':reminder']).toEqual({
-      SS: ['halfway'],
-    });
-    expect(claim?.ConditionExpression).toContain('NOT contains(trialRemindersSent, :name)');
-    expect(mockSendMail).toHaveBeenCalledTimes(1);
-    expect(mockSendMail.mock.calls[0]?.[0]).toMatchObject({
-      to: 'owner@example.com',
-      subject: 'Halfway There: 15 Days to Test $0 Egress',
+    expect({ summary, claims: updates(), mails: mockSendMail.mock.calls }).toMatchObject({
+      summary: { outcomes: { sent: 1 } },
+      claims: [
+        {
+          UpdateExpression: expect.stringContaining('ADD trialRemindersSent :reminder'),
+          ConditionExpression: expect.stringContaining('NOT contains(trialRemindersSent, :name)'),
+          ExpressionAttributeValues: { ':reminder': { SS: ['halfway'] } },
+        },
+      ],
+      mails: [
+        [
+          { to: 'owner@example.com', subject: expect.stringMatching(/^Halfway/) },
+          expect.anything(),
+        ],
+      ],
     });
   });
 
@@ -213,7 +218,7 @@ describe('sendTrialReminders', () => {
     }
 
     function sentTo() {
-      return mockSendMail.mock.calls.map(([message]) => (message as { to: string }).to);
+      return mockSendMail.mock.calls.map(([message]) => message.to);
     }
 
     beforeEach(() => {
@@ -252,7 +257,11 @@ describe('sendTrialReminders', () => {
 
       const summary = await sendTrialReminders(TRIAL_ENDED);
 
-      expect(summary.outcomes).toStrictEqual({ sent: 1 });
+      // Only the claim: no update gives it back
+      expect({ outcomes: summary.outcomes, updates: updates().length }).toStrictEqual({
+        outcomes: { sent: 1 },
+        updates: 1,
+      });
     });
   });
 

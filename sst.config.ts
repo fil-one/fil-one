@@ -1848,8 +1848,8 @@ export default $config({
     });
 
     // ── Trial emails ────────────────────────────────────────────────
-    // Welcome, setup help and the trial reminders the docs promise (days 15,
-    // 25, 31, 36, 38), sent through SendGrid. `SendGridApiKey` exists on
+    // Welcome, setup help and the trial reminders the docs' Trial page promises,
+    // sent through SendGrid. `SendGridApiKey` exists on
     // staging and production alone; every other stage sends nothing.
     // `WEBSITE_URL` is the console origin the emails link to. `OrgTable` names
     // the current Owners, who get the notices about losing access.

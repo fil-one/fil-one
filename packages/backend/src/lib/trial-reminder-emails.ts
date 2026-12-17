@@ -52,15 +52,15 @@ export function buildTrialReminderEmail(
   to: string,
   context: TrialEmailContext,
 ): MailMessage {
-  const email = TEMPLATES[reminder](links(context.consoleUrl), formatDay(context.graceEndsAt));
+  const email = TEMPLATES[reminder](buildLinks(context.consoleUrl), formatDay(context.graceEndsAt));
   return {
     to,
     subject: email.subject,
-    text: [...email.blocks.map(blockText), '— The Fil One team'].join('\n\n'),
+    text: [...email.blocks.map(renderBlockText), 'The Fil One team'].join('\n\n'),
     html: renderEmailLayout({
       heading: email.heading,
       preheader: email.preheader,
-      contentHtml: [...email.blocks.map(blockHtml), renderParagraph('— The Fil One team')].join(
+      contentHtml: [...email.blocks.map(renderBlockHtml), renderParagraph('The Fil One team')].join(
         '\n',
       ),
       footer: "You're receiving this because you started a Fil One trial.",
@@ -76,12 +76,12 @@ interface Links {
   support: string;
 }
 
-function links(consoleUrl: string | undefined): Links {
-  const app = consoleOrigin(consoleUrl);
+function buildLinks(consoleUrl: string | undefined): Links {
+  const app = getConsoleOrigin(consoleUrl);
   return { app, billing: `${app}/billing`, support: `${app}/support` };
 }
 
-function consoleOrigin(consoleUrl: string | undefined): string {
+function getConsoleOrigin(consoleUrl: string | undefined): string {
   if (!consoleUrl) return FALLBACK_CONSOLE_URL;
   try {
     return new URL(consoleUrl).origin;
@@ -99,92 +99,94 @@ function formatDay(date: Date): string {
   });
 }
 
-const p = (...content: Inline[]): Block => ({ kind: 'paragraph', content });
-const button = (label: string, url: string): Block => ({
+const paragraph = (...content: Inline[]): Block => ({ kind: 'paragraph', content });
+const buttonBlock = (label: string, url: string): Block => ({
   kind: 'button',
   label,
   url,
 });
-const link = (text: string, url: string): Inline => ({ text, url });
+const inlineLink = (text: string, url: string): Inline => ({ text, url });
 
 const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialEmail> = {
   welcome: (l) => ({
     subject: 'Welcome to Fil One: your 30-day trial has started',
-    preheader: '1 TB of storage, no egress fees, and no credit card needed.',
+    preheader: '1 TB of storage, 2 TB of downloads, and no credit card needed.',
     heading: 'Welcome to Fil One',
     blocks: [
-      p('Hi there,'),
-      p(
-        "Your 30-day free trial has started. You get 1 TB of storage with no egress fees, and you don't need a credit card.",
+      paragraph('Hi there,'),
+      paragraph(
+        "Your 30-day free trial has started. You get 1 TB of storage and 2 TB of downloads, and you don't need a credit card.",
       ),
-      p(
+      paragraph(
         'You can upload files straight from your dashboard, or connect the tools you already use. Fil One is S3-compatible, so your existing SDKs and command-line tools work with it.',
       ),
-      button('Go to your dashboard', l.app),
-      p(
+      buttonBlock('Go to your dashboard', l.app),
+      paragraph(
         'Not sure where to start? ',
-        link('Our documentation', DOCS_URL),
+        inlineLink('Our documentation', DOCS_URL),
         ' walks you through setup step by step.',
       ),
-      p(
+      paragraph(
         'If you get stuck, ',
-        link('open a support ticket', l.support),
+        inlineLink('open a support ticket', l.support),
         ' or ',
-        link('book a call with our team', BOOKING_URL),
+        inlineLink('book a call with our team', BOOKING_URL),
         '.',
       ),
     ],
   }),
 
   setup_help: (l) => ({
-    subject: 'Stuck on setup? Let’s fix that in 15 minutes',
+    subject: "Stuck on setup? Let's fix that in 15 minutes",
     preheader: 'Most setup issues take one short call to resolve.',
     heading: 'Stuck on setup?',
     blocks: [
-      p('Hey there,'),
-      p("You're four days into your Fil One trial!"),
-      p(
+      paragraph('Hey there,'),
+      paragraph("You're four days into your Fil One trial!"),
+      paragraph(
         "If your data's already flowing: nice. Try pointing a second tool or bucket at your endpoint and see how it handles your workload.",
       ),
-      p(
+      paragraph(
         "If you haven't started yet: the most common blocker is endpoint configuration, and it usually takes one 15-minute call to resolve. Grab a slot that suits you.",
       ),
-      button('Book a 15-minute setup call', BOOKING_URL),
-      p(
+      buttonBlock('Book a 15-minute setup call', BOOKING_URL),
+      paragraph(
         'Prefer self-serve? ',
-        link('The docs', DOCS_URL),
+        inlineLink('The docs', DOCS_URL),
         ' cover every step, and ',
-        link('support', l.support),
-        ' typically responds within a few hours.',
+        inlineLink('support', l.support),
+        ' typically responds within 1 business day.',
       ),
     ],
   }),
 
   halfway: (l) => ({
-    subject: 'Halfway There: 15 Days to Test $0 Egress',
-    preheader: "Two weeks to go. Here's what to test before you decide.",
-    heading: '15 days left on your trial',
+    subject: 'Halfway through your trial: what to test next',
+    preheader: "Here's what to test before you decide.",
+    heading: "You're halfway through your trial",
     blocks: [
-      p('Hey there,'),
-      p('There are 15 days left on your 30-day trial.'),
-      p(
-        "If you've been using Fil One, this is the week to test the things that make it different:",
+      paragraph('Hey there,'),
+      paragraph("You're halfway through your Fil One trial."),
+      paragraph(
+        "If you've been using Fil One, this is the time to test the things that make it different:",
       ),
-      p(
-        'Download something big. Egress is $0. Compare that with what your current provider would have charged for the same transfer.',
+      paragraph(
+        'Download your data. Your trial includes 2 TB of downloads, and on a paid plan egress is $0. Compare that with what your current provider charges for the same transfer.',
       ),
-      p(
+      paragraph(
         'Run the numbers. Storage is $5.99/TB/month, flat. ',
-        link('Our pricing page', PRICING_URL),
+        inlineLink('Our pricing page', PRICING_URL),
         ' has a side-by-side comparison.',
       ),
-      p("If you haven't started yet, your 1 TB is still waiting and two weeks is plenty of time."),
-      button('Open your dashboard', l.app),
-      p(
+      paragraph(
+        "If you haven't started yet, your 1 TB is still waiting and there's plenty of time.",
+      ),
+      buttonBlock('Open your dashboard', l.app),
+      paragraph(
         'Ready to keep going? ',
-        link('Upgrade your plan', l.billing),
+        inlineLink('Upgrade your plan', l.billing),
         ' any time. Anything blocking you? ',
-        link('Open a support ticket', l.support),
+        inlineLink('Open a support ticket', l.support),
         " and we'll sort it out.",
       ),
     ],
@@ -195,8 +197,8 @@ const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialE
     preheader: 'Upgrade in ~2 minutes. Your data stays exactly where it is.',
     heading: '5 days left on your trial',
     blocks: [
-      p('Hey there,'),
-      p("Your Fil One trial ends in 5 days. Here's exactly what happens next:"),
+      paragraph('Hey there,'),
+      paragraph("Your Fil One trial ends in 5 days. Here's exactly what happens next:"),
       {
         kind: 'table',
         header: ['Days', 'Status', 'What it means'],
@@ -210,40 +212,40 @@ const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialE
           ],
         ],
       },
-      p(
+      paragraph(
         'Upgrading takes about two minutes and nothing moves. Your buckets, keys, and data stay exactly as they are, at $5.99/TB/month with no egress fees.',
       ),
-      button('Upgrade your plan', l.billing),
-      p(
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph(
         'Questions about pricing or what happens to your data? ',
-        link('Book a call with our team', BOOKING_URL),
+        inlineLink('Book a call with our team', BOOKING_URL),
         " and we'll walk you through it.",
       ),
     ],
   }),
 
   trial_ended: (l, graceEndDay) => ({
-    subject: 'Your trial has ended. Your data is read-only for 7 days',
+    subject: 'Your trial has ended. Your data is read-only for now',
     preheader: 'Nothing has been deleted. Here are your two options.',
     heading: 'Your trial has ended',
     blocks: [
-      p('Hey there,'),
-      p(
-        'Your 30-day Fil One trial has ended. Your data is intact and readable for another 7 days. Nothing has been deleted.',
+      paragraph('Hey there,'),
+      paragraph(
+        `Your Fil One trial has ended. Your data is intact and readable until ${graceEndDay}. Nothing has been deleted.`,
       ),
-      p('You have two options during this grace period:'),
-      p(
+      paragraph('You have two options during this grace period:'),
+      paragraph(
         'Keep everything as-is. Activate a plan and full access resumes immediately: same buckets, same keys, $5.99/TB/month.',
       ),
-      p(
+      paragraph(
         `Take your data with you. Your account is read-only, so you can download everything before your grace period ends on ${graceEndDay}. No exit fees, ever.`,
       ),
-      button('Upgrade your plan', l.billing),
-      p(
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph(
         'Want to talk it through first? ',
-        link('Book a quick call', BOOKING_URL),
+        inlineLink('Book a quick call', BOOKING_URL),
         ' or ',
-        link('open a support ticket', l.support),
+        inlineLink('open a support ticket', l.support),
         '.',
       ),
     ],
@@ -254,20 +256,20 @@ const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialE
     preheader: 'Upgrade or download your data before your account is disabled.',
     heading: 'Your grace period ends in 48 hours',
     blocks: [
-      p('Hey there,'),
-      p(
+      paragraph('Hey there,'),
+      paragraph(
         `This is our final reminder: your grace period ends on ${graceEndDay}. After that, your Fil One account is disabled, and your data and access keys can't be reached until an Owner reactivates it from Billing.`,
       ),
-      p('Two things you can still do today:'),
-      button('Upgrade your plan', l.billing),
-      p('Activate a plan and everything stays exactly as it is.'),
-      button('Download your data', l.app),
-      p(
+      paragraph('Two things you can still do today:'),
+      buttonBlock('Upgrade your plan', l.billing),
+      paragraph('Activate a plan and everything stays exactly as it is.'),
+      buttonBlock('Download your data', l.app),
+      paragraph(
         'Your account is read-only but fully accessible. Need help migrating out? ',
-        link('Open a support ticket', l.support),
+        inlineLink('Open a support ticket', l.support),
         " today and we'll prioritize it.",
       ),
-      p('Questions? ', link('Our team is available', BOOKING_URL), '.'),
+      paragraph('Questions? ', inlineLink('Our team is available', BOOKING_URL), '.'),
     ],
   }),
 
@@ -276,24 +278,24 @@ const TEMPLATES: Record<TrialReminder, (l: Links, graceEndDay: string) => TrialE
     preheader: 'Nothing has been deleted. An Owner can reactivate from Billing.',
     heading: 'Your account is disabled',
     blocks: [
-      p('Hey there,'),
-      p(
+      paragraph('Hey there,'),
+      paragraph(
         "Your trial's grace period has ended, so your Fil One account is now disabled. Your data and access keys can't be reached through the API or the dashboard.",
       ),
-      p(
+      paragraph(
         'Nothing has been deleted. To restore access, an organization Owner opens Billing and clicks Reactivate. Full access returns immediately.',
       ),
-      button('Reactivate your account', l.billing),
-      p(
+      buttonBlock('Reactivate your account', l.billing),
+      paragraph(
         "If you'd rather have your data removed, email ",
-        link(SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`),
+        inlineLink(SUPPORT_EMAIL, `mailto:${SUPPORT_EMAIL}`),
         '.',
       ),
     ],
   }),
 };
 
-function blockText(block: Block): string {
+function renderBlockText(block: Block): string {
   switch (block.kind) {
     case 'paragraph':
       return block.content
@@ -312,7 +314,7 @@ function blockText(block: Block): string {
   }
 }
 
-function blockHtml(block: Block): string {
+function renderBlockHtml(block: Block): string {
   const esc = validator.escape;
   switch (block.kind) {
     case 'paragraph':
