@@ -158,9 +158,9 @@ export interface ContractConversionDeps {
   /** Signs the Checkout setup link. Absent means the preview has no link. */
   cardSetupTokenSecret?: string;
   cardSetupBaseUrl?: string;
-  /** People who may request a preview. Production is pinned empty until Dom's id is set. */
+  /** People who may request a preview. Production's ids are the literal in sst.config.ts. */
   allowlist: readonly string[];
-  /** People who may approve or release. Production is only Dom, and stays empty until his id is pinned. */
+  /** People who may approve or release. Production's ids are the literal in sst.config.ts. */
   approverAllowlist: readonly string[];
   /** People who may request the approved comp. Empty on every stage until one is pinned. */
   compAllowlist: readonly string[];
