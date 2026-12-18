@@ -265,8 +265,9 @@ test.describe('as the owner', { tag: '@serial' }, () => {
     await expect(page).toHaveURL((url) => url.pathname === `/buckets/${bucket}`);
 
     // The key form a new bucket leads to is a principal key on an iam region.
+    // Add key above the list, or the empty state's button when no key reaches the bucket.
     await page.getByTestId('bucket-keys-tab').click();
-    await page.locator('#bucket-add-key-button').click();
+    await page.locator('#bucket-add-key-button, [data-testid="create-first-key-button"]').click();
     await expectPrincipalKeyFields(page);
     await page.locator('#add-bucket-key-cancel-button').click();
 

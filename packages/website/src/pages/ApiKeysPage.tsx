@@ -11,6 +11,7 @@ import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
 import { PageLayout } from '../components/PageLayout.js';
 import { EmptyStateCard } from '../components/EmptyStateCard';
+import { ListingPager } from '../components/ListingPager';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Tab, TabList, TabPanel, TabPanels, Tabs } from '../components/Tabs';
 import { SaveCredentialsModal } from '../components/SaveCredentialsModal';
@@ -26,7 +27,9 @@ import {
   shouldShowAccessKeyControls,
 } from '../lib/access-key-table.js';
 import { apiRequest } from '../lib/api.js';
+import { useClientPages } from '../lib/use-client-pages.js';
 import { useKeyCreators } from '../lib/use-key-creators.js';
+import { useListingPageScroll } from '../lib/use-listing-page-scroll.js';
 import { LIST_GC_TIME, LIST_STALE_TIME, queryKeys } from '../lib/query-client.js';
 import { RequirePermission } from '../components/RequirePermission';
 import { useHasPermission } from '../lib/use-permissions.js';
@@ -38,6 +41,9 @@ import { useAccountDisabled } from '../lib/use-account-disabled.js';
 // ---------------------------------------------------------------------------
 // Tab 1: Access Keys
 // ---------------------------------------------------------------------------
+
+/** Rows per page. An org can hold several hundred keys, all in one response. */
+export const KEYS_PAGE_SIZE = 50;
 
 // Mirrors AccessKeysTable at its widest (showRegion + showBuckets +
 // showPermissions), matching each column's breakpoint so the loading
@@ -97,6 +103,13 @@ function AccessKeysTab({
   useEffect(() => {
     if (hiddenFilterIsSet) setFilters((current) => clearHiddenAccessKeyFilters(keys, current));
   }, [hiddenFilterIsSet, keys]);
+  // A new search or filter opens on its first page of matches.
+  const { pageItems, paging } = useClientPages(
+    shownKeys,
+    KEYS_PAGE_SIZE,
+    JSON.stringify(appliedFilters),
+  );
+  const pageScroll = useListingPageScroll(paging);
 
   return (
     <>
@@ -125,27 +138,35 @@ function AccessKeysTab({
           </Button>
         </EmptyStateCard>
       ) : (
-        <AccessKeysTable
-          keys={shownKeys}
-          allKeys={keys}
-          showRegion
-          showBuckets
-          showPermissions
-          linkBuckets
-          onDelete={onDelete}
-          onBulkDelete={onBulkDelete}
-          canDelete={canRevoke}
-          onRotate={onRotate}
-          canRotate={canRotate}
-          creatorFor={creatorFor}
-          onCreateOpen={onCreateOpen}
-          // The org may hold keys this caller is not shown. Without this, a new
-          // Member reads an empty list as the org's keys having gone missing.
-          {...(listsOwnKeysOnly && {
-            emptyDescription:
-              'You can only see the keys you create. Owners and Admins see every key in the organization.',
-          })}
-        />
+        // The scroll margin keeps the table's top clear of the mobile header
+        // when Previous or Next brings it back into view.
+        <div ref={pageScroll.listingRef} className="scroll-mt-16 lg:scroll-mt-4">
+          <AccessKeysTable
+            keys={pageItems}
+            allKeys={keys}
+            showRegion
+            showBuckets
+            showPermissions
+            linkBuckets
+            onDelete={onDelete}
+            onBulkDelete={onBulkDelete}
+            // Selection covers the rows on screen, so a bulk delete never takes
+            // keys from a page the caller has not seen.
+            isOnePageOfMany={paging.hasPrevious || paging.hasNext}
+            canDelete={canRevoke}
+            onRotate={onRotate}
+            canRotate={canRotate}
+            creatorFor={creatorFor}
+            onCreateOpen={onCreateOpen}
+            // The org may hold keys this caller is not shown. Without this, a new
+            // Member reads an empty list as the org's keys having gone missing.
+            {...(listsOwnKeysOnly && {
+              emptyDescription:
+                'You can only see the keys you create. Owners and Admins see every key in the organization.',
+            })}
+          />
+          {pageScroll.paging && <ListingPager {...pageScroll.paging} label="Access key pages" />}
+        </div>
       )}
       {keys.length === 0 && (
         <div className="mt-6 flex justify-center">

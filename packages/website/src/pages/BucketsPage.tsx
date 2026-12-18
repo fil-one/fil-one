@@ -43,6 +43,7 @@ export function BucketsPage() {
     showControls,
     regions,
     unavailableRegions,
+    isAwaitingResults,
     isPending,
     isError,
     error,
@@ -141,6 +142,7 @@ export function BucketsPage() {
           regions={regions}
           matchCount={buckets.length}
           totalCount={baseBuckets.length}
+          isAwaitingResults={isAwaitingResults}
         />
       )}
 

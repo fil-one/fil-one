@@ -72,7 +72,9 @@ export type AccessKeysTableProps = {
   /**
    * The full list `keys` was filtered from, where the details drawer finds its
    * key. A key that drops out of the current filters (it expires under an
-   * Active filter, say) stays open in the drawer. Omitted, it is `keys`.
+   * Active filter, say) stays open in the drawer. The columns are chosen from
+   * it too, so they stay the same from one page or filter to the next.
+   * Omitted, it is `keys`.
    */
   allKeys?: AccessKey[];
   showRegion?: boolean;
@@ -97,6 +99,12 @@ export type AccessKeysTableProps = {
   onDelete?: (id: string) => Promise<void>;
   /** Enables row selection and a bulk-delete toolbar. */
   onBulkDelete?: (ids: string[]) => Promise<void>;
+  /**
+   * Whether `keys` is one page of a longer list. Selection only ever covers
+   * the rows passed in, so the bulk bar and Select all then say they cover
+   * this page, and nobody takes Delete to reach keys on other pages.
+   */
+  isOnePageOfMany?: boolean;
   /**
    * Which rows carry the action. Omitted, every row does — the caller has
    * already decided by passing `onDelete` at all. A Member holds
@@ -181,7 +189,12 @@ function KeysTableHeader({
 }: {
   columns: KeysTableColumns;
   /** Omitted when the table offers no bulk actions, which drops the checkbox column. */
-  selection?: { allSelected: boolean; someSelected: boolean; toggleAll: () => void };
+  selection?: {
+    allSelected: boolean;
+    someSelected: boolean;
+    toggleAll: () => void;
+    label: string;
+  };
 }) {
   return (
     <Table.Header>
@@ -192,7 +205,7 @@ function KeysTableHeader({
               checked={selection.allSelected}
               indeterminate={selection.someSelected}
               onChange={selection.toggleAll}
-              aria-label="Select all keys"
+              aria-label={selection.label}
             />
           </Table.Head>
         )}
@@ -271,6 +284,20 @@ function useKeySelection(keys: AccessKey[]) {
   };
 }
 
+/**
+ * The key whose details drawer is open. It holds the id, not the key: the
+ * drawer reads the key from the current full list, so a refetch updates it and
+ * a key deleted elsewhere closes it.
+ */
+function useDetailKey(allKeys: readonly AccessKey[]) {
+  const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
+  const detailKey = allKeys.find((key) => key.id === detailKeyId) ?? null;
+  useEffect(() => {
+    if (detailKeyId !== null && detailKey === null) setDetailKeyId(null);
+  }, [detailKeyId, detailKey]);
+  return { detailKey, setDetailKeyId };
+}
+
 export function AccessKeysTable({
   keys,
   allKeys = keys,
@@ -281,6 +308,7 @@ export function AccessKeysTable({
   creatorFor,
   onDelete,
   onBulkDelete,
+  isOnePageOfMany = false,
   canDelete,
   onRotate,
   canRotate,
@@ -301,26 +329,21 @@ export function AccessKeysTable({
     const actions = actionsFor(key);
     return Boolean(actions.onRotate ?? actions.onDelete);
   };
-  const showActions = keys.some(rowHasAction);
+  const showActions = allKeys.some(rowHasAction);
   // Keys minted before attribution existed carry no `createdBy`, so a column
   // every row would em-dash is one nobody can read anything from. A rotation
   // names its rotator even on such a row, which is something to read.
-  const showCreatedBy = Boolean(creatorFor) && keys.some((key) => key.createdBy || key.rotatedBy);
+  const showCreatedBy =
+    Boolean(creatorFor) && allKeys.some((key) => key.createdBy || key.rotatedBy);
 
   // Only the keys this caller may delete can be selected, so a bulk delete
   // never carries one the row's own menu would refuse.
   const isDeletable = (key: AccessKey) => canDelete?.(key) ?? true;
   const deletableKeys = keys.filter(isDeletable);
-  const selectable = Boolean(onBulkDelete) && deletableKeys.length > 0;
+  const selectable = Boolean(onBulkDelete) && allKeys.some(isDeletable);
   const { selected, allSelected, someSelected, toggleAll, toggleOne, clearSelection } =
     useKeySelection(deletableKeys);
-  // The id, not the key: the drawer reads the key from the current full list,
-  // so a refetch updates it and a key deleted elsewhere closes it.
-  const [detailKeyId, setDetailKeyId] = useState<string | null>(null);
-  const detailKey = allKeys.find((key) => key.id === detailKeyId) ?? null;
-  useEffect(() => {
-    if (detailKeyId !== null && detailKey === null) setDetailKeyId(null);
-  }, [detailKeyId, detailKey]);
+  const { detailKey, setDetailKeyId } = useDetailKey(allKeys);
 
   if (keys.length === 0) {
     return (
@@ -329,7 +352,12 @@ export function AccessKeysTable({
         <p className="mb-1 text-sm font-medium text-zinc-900">{emptyTitle}</p>
         <p className="mb-4 max-w-xs text-sm text-balance text-zinc-500">{emptyDescription}</p>
         {onCreateOpen && (
-          <Button variant="primary" icon={PlusIcon} onClick={onCreateOpen}>
+          <Button
+            variant="primary"
+            icon={PlusIcon}
+            onClick={onCreateOpen}
+            data-testid="create-first-key-button"
+          >
             Create your first key
           </Button>
         )}
@@ -341,7 +369,9 @@ export function AccessKeysTable({
     <>
       {selectable && selected.size > 0 && (
         <div className="mb-3 flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2">
-          <span className="text-sm text-zinc-600">{selected.size} selected</span>
+          <span className="text-sm text-zinc-600">
+            {selected.size} selected{isOnePageOfMany && ' on this page'}
+          </span>
           <div className="flex items-center gap-2">
             <Button variant="ghost" size="sm" onClick={clearSelection}>
               Clear
@@ -366,7 +396,16 @@ export function AccessKeysTable({
             showCreatedBy,
             showActions,
           }}
-          selection={selectable ? { allSelected, someSelected, toggleAll } : undefined}
+          selection={
+            selectable
+              ? {
+                  allSelected,
+                  someSelected,
+                  toggleAll,
+                  label: isOnePageOfMany ? 'Select all keys on this page' : 'Select all keys',
+                }
+              : undefined
+          }
         />
         <Table.Body>
           {keys.map((key) => {
