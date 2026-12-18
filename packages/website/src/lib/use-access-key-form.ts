@@ -65,6 +65,8 @@ export function useAccessKeyForm({
   const [customDate, setCustomDate] = useState<string | null>(null);
   const [chosenKeyType, setKeyType] = useState<AccessKey['type']>('principal');
   const [creating, setCreating] = useState(false);
+  // Errors for a missing answer wait for the first submit, so an empty form does not open in red
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   const prevRegionRef = useRef(region);
   useEffect(() => {
@@ -98,7 +100,17 @@ export function useAccessKeyForm({
     expiresAt,
   });
   const schema = keyType === 'principal' ? CreatePrincipalAccessKeySchema : CreateAccessKeySchema;
-  const canSubmit = !creating && schema.safeParse(request).success;
+  // Custom expiry with no date would otherwise pass as `null`, which means never expires
+  const missingCustomDate = expiration === 'custom' && !customDate;
+  const isValid = schema.safeParse(request).success && !missingCustomDate;
+  const canSubmit = !creating && isValid;
+  const missingFieldErrors = getMissingFieldMessages({
+    keyName,
+    missingBuckets:
+      keyType === 'service' && bucketScope === 'specific' && selectedBuckets.length === 0,
+    missingCustomDate,
+  });
+  const fieldErrors: MissingFieldMessages = submitAttempted ? missingFieldErrors : {};
 
   function handlePermissionsChange(newPermissions: AccessKeyPermission[]) {
     setPermissions(newPermissions);
@@ -119,6 +131,7 @@ export function useAccessKeyForm({
     setCustomDate(null);
     setKeyType('principal');
     setCreating(false);
+    setSubmitAttempted(false);
   }
 
   const createKeyMutation = useMutation({
@@ -145,6 +158,22 @@ export function useAccessKeyForm({
 
   function handleSubmit(e?: { preventDefault(): void }) {
     e?.preventDefault();
+    if (creating) return;
+    setSubmitAttempted(true);
+    if (!isValid) {
+      // The errors say what is missing beside each field; focus goes to the first, as on Create bucket
+      const firstMissing = MISSING_FIELD_ORDER.find((field) => missingFieldErrors[field]);
+      if (firstMissing) {
+        document.getElementById(MISSING_FIELD_IDS[firstMissing])?.focus();
+        return;
+      }
+      // Anything else the schema refuses: a name it does not allow already says why under the
+      // field, so focus goes there; any other refusal is said in a toast, as on Create bucket
+      const issue = schema.safeParse(request).error?.issues[0];
+      if (issue?.path[0] === 'keyName') document.getElementById(MISSING_FIELD_IDS.keyName)?.focus();
+      else if (issue) toast.error(issue.message);
+      return;
+    }
     createKeyMutation.mutate(request);
   }
 
@@ -174,8 +203,39 @@ export function useAccessKeyForm({
     schema,
     creating,
     canSubmit,
+    /** What is missing, said under each field once a submit has been tried. */
+    fieldErrors,
     handleSubmit,
     reset,
+  };
+}
+
+/** A field left empty that the form needs, and what to say under it. */
+export interface MissingFieldMessages {
+  keyName?: string;
+  buckets?: string;
+  customDate?: string;
+}
+
+/** The element each missing field sends focus to. */
+export const MISSING_FIELD_IDS: Record<keyof MissingFieldMessages, string> = {
+  keyName: 'key-name',
+  buckets: 'key-buckets',
+  customDate: 'key-expiry-date',
+};
+
+/** Top to bottom, as the form shows them, so focus goes to the first one a reader meets. */
+const MISSING_FIELD_ORDER: (keyof MissingFieldMessages)[] = ['keyName', 'buckets', 'customDate'];
+
+function getMissingFieldMessages(fields: {
+  keyName: string;
+  missingBuckets: boolean;
+  missingCustomDate: boolean;
+}): MissingFieldMessages {
+  return {
+    keyName: fields.keyName.trim() ? undefined : 'Enter a key name.',
+    buckets: fields.missingBuckets ? 'Select at least one bucket.' : undefined,
+    customDate: fields.missingCustomDate ? 'Pick an expiry date.' : undefined,
   };
 }
 

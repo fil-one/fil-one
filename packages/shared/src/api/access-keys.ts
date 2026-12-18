@@ -96,72 +96,58 @@ export const GRANULAR_PERMISSION_MAP: Record<ObjectPermission, GranularPermissio
   delete: ['DeleteObjectVersion'],
 };
 
-export const GRANULAR_PERMISSION_LABELS: Record<
-  GranularPermission,
-  { label: string; description: string }
-> = {
+/**
+ * A permission's name in the console, and a line under it only where the name
+ * alone does not say what the key may do.
+ */
+export interface PermissionLabel {
+  label: string;
+  description?: string;
+}
+
+export const GRANULAR_PERMISSION_LABELS: Record<GranularPermission, PermissionLabel> = {
   GetObjectVersion: {
     label: 'Read object versions',
-    description: 'Retrieve specific versions of objects',
   },
   GetObjectRetention: {
     label: 'Read retention settings',
-    description: 'View retention policies on objects',
   },
   GetObjectLegalHold: {
     label: 'Read legal hold status',
-    description: 'View legal hold status on objects',
   },
   PutObjectRetention: {
     label: 'Set retention',
-    description: 'Apply or modify retention policies',
   },
   PutObjectLegalHold: {
     label: 'Set legal hold',
-    description: 'Apply or remove legal holds on objects',
   },
   ListBucketVersions: {
     label: 'List object versions',
-    description: 'Browse version history of objects',
   },
   DeleteObjectVersion: {
     label: 'Delete object versions',
-    description: 'Remove specific object versions',
   },
 };
 
-export const BUCKET_PERMISSION_LABELS: Record<
-  BucketPermission,
-  { label: string; description: string }
-> = {
+export const BUCKET_PERMISSION_LABELS: Record<BucketPermission, PermissionLabel> = {
   CreateBucket: {
     label: 'Create bucket',
-    description: 'Create new buckets',
   },
   DeleteBucket: {
     label: 'Delete bucket',
-    description: 'Delete buckets',
   },
 };
 
-export const BUCKET_INFO_PERMISSION_LABELS: Record<
-  BucketInfoPermission,
-  { label: string; description: string }
-> = {
+export const BUCKET_INFO_PERMISSION_LABELS: Record<BucketInfoPermission, PermissionLabel> = {
   GetBucketVersioning: {
     label: 'Read bucket versioning',
-    description: 'View the versioning state of buckets',
   },
   GetBucketObjectLockConfiguration: {
     label: 'Read object lock configuration',
-    description: 'View the object lock settings of buckets',
   },
 };
 
-export const BUCKET_CONFIG_PERMISSION_LABELS: Record<
-  BucketConfigPermission,
-  { label: string; description: string }
-> = {
+export const BUCKET_CONFIG_PERMISSION_LABELS: Record<BucketConfigPermission, PermissionLabel> = {
   PutBucketCORS: {
     label: 'Set bucket CORS',
     description: 'Set or remove the cross-origin rules of buckets',

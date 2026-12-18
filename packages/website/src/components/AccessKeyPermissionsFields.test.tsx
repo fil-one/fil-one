@@ -139,13 +139,14 @@ describe('AccessKeyPermissionsFields — what a role may grant', () => {
     renderFields(S3Region.UsEast1, OrgRole.Admin);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
 
-    expect(screen.queryByTestId('granular-permission-PutObjectRetention')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('granular-permission-PutObjectLegalHold')).not.toBeInTheDocument();
+    // Retention and legal hold are Write's only finer options, so none are left to open
+    expect(screen.queryByTestId('granular-toggle-write')).not.toBeInTheDocument();
   });
 
   it('offers the retention granulars to an Owner', () => {
     renderFields(S3Region.UsEast1, OrgRole.Owner);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
+    fireEvent.click(screen.getByTestId('granular-toggle-write'));
 
     expect(screen.getByTestId('granular-permission-PutObjectRetention')).toBeInTheDocument();
   });
@@ -176,6 +177,7 @@ describe('AccessKeyPermissionsFields — a demotion under an open form', () => {
   it('drops a selected granular the caller may no longer grant', async () => {
     const { client } = renderFields(S3Region.UsEast1, OrgRole.Owner);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
+    fireEvent.click(screen.getByTestId('granular-toggle-write'));
     fireEvent.click(
       within(screen.getByTestId('granular-permission-PutObjectRetention')).getByRole('checkbox'),
     );
@@ -195,5 +197,51 @@ describe('AccessKeyPermissionsFields — a demotion under an open form', () => {
     renderFields(S3Region.UsEast1, undefined, ['read', 'write', 'list']);
 
     expect(screen.getByTestId('selected')).toHaveTextContent('read write list');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Finer options, and the reasons a row cannot change
+// ---------------------------------------------------------------------------
+
+describe('AccessKeyPermissionsFields — finer options', () => {
+  it('keeps the finer options of a checked permission closed until asked for', () => {
+    renderFields(S3Region.UsEast1);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
+
+    expect(screen.getByTestId('granular-toggle-write')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('granular-permission-PutObjectRetention')).not.toBeInTheDocument();
+  });
+
+  it('counts the finer options picked once they are closed again', () => {
+    renderFields(S3Region.UsEast1);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Write' }));
+    const toggle = screen.getByTestId('granular-toggle-write');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Set retention' }));
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveTextContent('More options· 1 selected');
+  });
+});
+
+describe('AccessKeyPermissionsFields — why a row cannot change', () => {
+  it('marks listing buckets as always on', () => {
+    renderFields(S3Region.UsEast1);
+    expect(screen.getByTestId('permission-list-buckets')).toHaveTextContent(
+      'List all bucketsAlways on',
+    );
+  });
+
+  it('says on the row that bucket creation is not offered in the Aurora region', () => {
+    renderFields(S3Region.EuWest1);
+    expect(screen.getByTestId('permission-CreateBucket')).toHaveTextContent(
+      'Create bucketNot in this region',
+    );
+  });
+
+  it('leaves the bucket creation row unmarked where the region offers it', () => {
+    renderFields(S3Region.UsEast1);
+    expect(screen.getByTestId('permission-CreateBucket')).toHaveTextContent(/^Create bucket$/);
   });
 });

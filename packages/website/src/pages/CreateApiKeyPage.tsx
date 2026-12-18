@@ -41,22 +41,26 @@ export function CreateApiKeyPage() {
 
   return (
     <>
-      <div className="mx-auto max-w-4xl px-5 pt-6 sm:px-8 lg:px-10 lg:pt-10">
-        {/* Header */}
-        <div className="mb-8 flex items-center gap-3">
-          <IconButton
-            icon={ArrowLeftIcon}
-            aria-label="Back to API keys"
-            onClick={() => void navigate({ to: '/api-keys' })}
-          />
-          <div>
-            <Heading id="create-api-key-heading" tag="h1">
-              Create API key
-            </Heading>
-            <p className="text-sm text-zinc-500">
-              Generate credentials for S3-compatible API access
-            </p>
+      <div className="mx-auto flex max-w-[860px] flex-col gap-6 px-5 pt-6 pb-12 sm:px-8 lg:px-10 lg:pt-12 xl:px-0">
+        {/* Back + header */}
+        {/* The title starts on the card's edge at every width. With room beside the page the arrow
+            hangs in the margin on the title's line; without it, the arrow takes its own row above,
+            pulled left by the button's padding so the icon itself sits on that edge. */}
+        <div className="relative flex flex-col items-start gap-2 xl:block">
+          <div className="-ml-1.5 flex h-7 items-center xl:absolute xl:top-0 xl:right-full xl:mr-4 xl:ml-0">
+            <IconButton
+              icon={ArrowLeftIcon}
+              aria-label="Back to API keys"
+              onClick={() => void navigate({ to: '/api-keys' })}
+            />
           </div>
+          <Heading
+            id="create-api-key-heading"
+            tag="h1"
+            description="Generate credentials for S3-compatible API access."
+          >
+            Create API key
+          </Heading>
         </div>
 
         {/* Two columns once both fit beside the app sidebar; stacked below that */}
@@ -64,14 +68,19 @@ export function CreateApiKeyPage() {
           {/* Left: form */}
           <Card className="w-full max-w-[520px] shrink-0">
             <form onSubmit={form.handleSubmit} className="flex flex-col gap-5">
-              <AccessKeyFormFields form={form} region={region} onRegionChange={setRegion} />
+              <AccessKeyFormFields
+                form={form}
+                region={region}
+                onRegionChange={setRegion}
+                fieldSize="lg"
+              />
 
               <Button
                 id="create-api-key-submit-button"
                 type="submit"
                 variant="primary"
                 size="lg"
-                disabled={!form.canSubmit}
+                // Never disabled: a submit with something missing says what, beside the field
                 loading={form.creating}
                 loadingLabel="Creating API key"
               >
