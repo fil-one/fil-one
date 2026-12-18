@@ -103,6 +103,10 @@ describe('mcp baseHandler', () => {
       { name: 'get_download_url', annotations: { readOnlyHint: true } },
       { name: 'get_upload_url', annotations: { readOnlyHint: false, destructiveHint: true } },
       { name: 'delete_object', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'get_usage', annotations: { readOnlyHint: true } },
+      { name: 'get_usage_trends', annotations: { readOnlyHint: true } },
+      { name: 'get_activity', annotations: { readOnlyHint: true } },
+      { name: 'list_audit_events', annotations: { readOnlyHint: true } },
     ]);
   });
 
@@ -563,6 +567,45 @@ describe('MCP tools that run a console route', () => {
     expect(response.body.result.structuredContent).toStrictEqual({ deleted: 'any-bucket' });
   });
 
+  it.each([
+    ['get_usage', {}, 'get-usage', undefined],
+    ['get_usage_trends', { period: '30d' }, 'get-usage-trends', { period: '30d' }],
+    ['get_activity', { limit: 25 }, 'get-activity', { limit: '25' }],
+    [
+      'list_audit_events',
+      {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+        eventType: 'org.created',
+        actorId: 'any-actor',
+        cursor: 'any-cursor',
+      },
+      'list-audit-events',
+      {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+        eventType: 'org.created',
+        actorId: 'any-actor',
+        cursor: 'any-cursor',
+      },
+    ],
+  ])(
+    '%s runs its console route at read level, passing its arguments as the query',
+    async (tool, args, route, query) => {
+      callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'answer' } });
+
+      const response = await callTool(tool, args);
+
+      expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+        handler: route,
+        baseHandler: expect.any(Function),
+        accessLevel: AccessLevel.Read,
+        ...(query && { queryStringParameters: query }),
+      });
+      expect(response.body.result.structuredContent).toStrictEqual({ any: 'answer' });
+    },
+  );
+
   it('lists a bucket’s objects with the arguments as checked', async () => {
     listBucketObjects.mockResolvedValue({
       statusCode: 200,
@@ -727,6 +770,15 @@ describe('MCP tools that run a console route', () => {
       { bucketName: 'any-bucket', region: S3Region.UsEast1, maxKeys: 1001 },
       'maxKeys must be from 1 to 1000',
     ],
+    // The trends route draws only these three windows.
+    [
+      'a period it has no window for',
+      'get_usage_trends',
+      { period: '1y' },
+      'period must be one of 24h, 7d, 30d',
+    ],
+    // The activity route shows at most 50 entries.
+    ['an activity limit above 50', 'get_activity', { limit: 51 }, 'limit must be from 1 to 50'],
   ])('returns a tool error and runs no route for %s', async (_case, tool, args, problem) => {
     const response = await callTool(tool, args);
 

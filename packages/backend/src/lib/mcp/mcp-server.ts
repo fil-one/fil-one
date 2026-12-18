@@ -2,13 +2,15 @@ import type { JsonRpcOutcome, JsonRpcRequest } from './json-rpc.ts';
 import { isRecord } from './json-rpc.ts';
 import { callConsoleRoute } from './mcp-console-route.ts';
 import { CONSOLE_TOOLS, type ConsoleTool } from './mcp-console-tools.ts';
+import { USAGE_TOOLS } from './mcp-usage-tools.ts';
 import { checkToolArguments } from './mcp-tool-schema.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
 
 /** Newest first; the first is offered when the client asks for one we do not speak. */
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
-const TOOLS = CONSOLE_TOOLS.map((tool) => tool.definition);
+const ALL_TOOLS = [...CONSOLE_TOOLS, ...USAGE_TOOLS];
+const TOOLS = ALL_TOOLS.map((tool) => tool.definition);
 
 /** The MCP request, which carries who is asking and when it must give up. */
 export interface McpRequestContext {
@@ -67,7 +69,7 @@ export async function dispatchMcpRequest(
     case 'tools/list':
       return { result: { tools: TOOLS } };
     case 'tools/call': {
-      const tool = CONSOLE_TOOLS.find((candidate) => candidate.definition.name === params.name);
+      const tool = ALL_TOOLS.find((candidate) => candidate.definition.name === params.name);
       if (tool) return callConsoleTool(tool, context, params.arguments);
       return { error: { code: -32602, message: `Unknown tool: ${String(params.name)}` } };
     }
