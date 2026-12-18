@@ -1,0 +1,170 @@
+@layer components {
+  /* Three blocks drop into a bucket one after another, land with a little weight, rest, and
+     sink out of sight before the cycle repeats: data settling into storage. It loops because
+     it stands for work in progress, the one kind of motion DESIGN.md allows to loop, and that
+     is why its cycle is longer than the 150 and 200ms used for feedback and transitions.
+
+     The cycle is 1800ms (1% is 18ms). Blocks land at 18%, 36% and 54%; each falls for 14%
+     (252ms), squashes for 3%, rebounds for 4%. The full bucket rests until 84%, then the
+     blocks shrink into their own bases and fade by 96%, staying inside the outline rather
+     than crossing it. Each keyframe's timing function shapes the stretch that
+     starts there, so a fall speeds up and a squash settles out. */
+  .bucket-blocks-block,
+  .bucket-blocks-bucket {
+    animation-duration: 1800ms;
+    animation-iteration-count: infinite;
+    /* Starts mid-fall of the first block, so the first frame already shows motion */
+    animation-delay: -150ms;
+    /* Squash and dip happen around each shape's own bottom edge, where it meets what it
+       lands on, rather than around the corner of the drawing */
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+  }
+
+  .bucket-blocks-block:nth-of-type(1) {
+    animation-name: bucket-block-drop-1;
+  }
+
+  .bucket-blocks-block:nth-of-type(2) {
+    animation-name: bucket-block-drop-2;
+  }
+
+  .bucket-blocks-block:nth-of-type(3) {
+    animation-name: bucket-block-drop-3;
+  }
+
+  .bucket-blocks-bucket {
+    animation-name: bucket-settle;
+  }
+
+  /* Under reduced motion the blocks rest in the bucket, still */
+  @media (prefers-reduced-motion: reduce) {
+    .bucket-blocks-block,
+    .bucket-blocks-bucket {
+      animation: none;
+    }
+  }
+
+  /* Falling: accelerates like something dropped */
+  /* Landing: flattens on impact, overshoots a touch taller, settles */
+  @keyframes bucket-block-drop-1 {
+    0%,
+    4% {
+      opacity: 0;
+      transform: translateY(-9px);
+      animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
+    }
+    9% {
+      opacity: 1;
+    }
+    18% {
+      transform: scale(1.1, 0.85);
+      animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    }
+    21% {
+      transform: scale(0.97, 1.04);
+      animation-timing-function: ease-in-out;
+    }
+    25%,
+    84% {
+      opacity: 1;
+      transform: none;
+      animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+    }
+    96%,
+    100% {
+      opacity: 0;
+      transform: scale(0.6);
+    }
+  }
+
+  @keyframes bucket-block-drop-2 {
+    0%,
+    22% {
+      opacity: 0;
+      transform: translateY(-9px);
+      animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
+    }
+    27% {
+      opacity: 1;
+    }
+    36% {
+      transform: scale(1.1, 0.85);
+      animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    }
+    39% {
+      transform: scale(0.97, 1.04);
+      animation-timing-function: ease-in-out;
+    }
+    43%,
+    84% {
+      opacity: 1;
+      transform: none;
+      animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+    }
+    96%,
+    100% {
+      opacity: 0;
+      transform: scale(0.6);
+    }
+  }
+
+  /* The last block lands on the other two, so it falls a shorter way and squashes less */
+  @keyframes bucket-block-drop-3 {
+    0%,
+    42% {
+      opacity: 0;
+      transform: translateY(-7px);
+      animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
+    }
+    46% {
+      opacity: 1;
+    }
+    54% {
+      transform: scale(1.07, 0.89);
+      animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    }
+    57% {
+      transform: scale(0.98, 1.03);
+      animation-timing-function: ease-in-out;
+    }
+    61%,
+    82% {
+      opacity: 1;
+      transform: none;
+      animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+    }
+    /* Leaves a beat before the two under it, so the stack empties from the top */
+    94%,
+    100% {
+      opacity: 0;
+      transform: scale(0.6);
+    }
+  }
+
+  /* The bucket gives a little under each block, most under the last */
+  @keyframes bucket-settle {
+    0%,
+    18%,
+    36%,
+    54% {
+      transform: none;
+      animation-timing-function: cubic-bezier(0.2, 0, 0, 1);
+    }
+    19.5%,
+    37.5% {
+      transform: translateY(0.4px);
+      animation-timing-function: ease-in-out;
+    }
+    55.5% {
+      transform: translateY(0.6px);
+      animation-timing-function: ease-in-out;
+    }
+    24%,
+    42%,
+    60%,
+    100% {
+      transform: none;
+    }
+  }
+}

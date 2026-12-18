@@ -324,6 +324,9 @@ confirm a clear ring does.
 - `duration-200` for elements entering or leaving (toasts, menus, popovers).
 - Standard easing: `ease-out` for entering, `ease-in` for leaving.
 - Nothing animates on page load. Nothing loops except a genuine progress indicator.
+- A looping progress illustration may run longer than 200ms per cycle, because its cycle is
+  not a response to the user. The one today is `bucket-block-drop-1` to `-3` with `bucket-settle` in
+  `CreatingBucketModal` (1800ms). It enters and leaves with the standard 150 and 200ms.
 - Respect `prefers-reduced-motion`: movement is removed, opacity may remain.
 
 **Why:** Unowned durations are why some interactions feel snappy and others sluggish in the
@@ -331,7 +334,8 @@ same product; the console currently mixes 150, 200, and 300 with no rule. Limiti
 properties transition would rule out the resizes the console uses on purpose, so the budget
 is set on duration and easing instead.
 
-**Check:** Every duration is 150 or 200. Any new keyframe animation is added to the
+**Check:** Every duration is 150 or 200, apart from a looping progress illustration's
+cycle. Any new keyframe animation is added to the
 Animations section of `DesignTokens.stories.tsx`.
 
 ## 12. Build every state
