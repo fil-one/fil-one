@@ -3,13 +3,14 @@ import { isRecord } from './json-rpc.ts';
 import { callConsoleRoute } from './mcp-console-route.ts';
 import { CONSOLE_TOOLS, type ConsoleTool } from './mcp-console-tools.ts';
 import { USAGE_TOOLS } from './mcp-usage-tools.ts';
+import { BUCKET_POLICY_TOOLS } from './mcp-bucket-policy-tools.ts';
 import { checkToolArguments } from './mcp-tool-schema.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
 
 /** Newest first; the first is offered when the client asks for one we do not speak. */
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
-const ALL_TOOLS = [...CONSOLE_TOOLS, ...USAGE_TOOLS];
+const ALL_TOOLS = [...CONSOLE_TOOLS, ...USAGE_TOOLS, ...BUCKET_POLICY_TOOLS];
 const TOOLS = ALL_TOOLS.map((tool) => tool.definition);
 
 /** The MCP request, which carries who is asking and when it must give up. */
@@ -33,7 +34,7 @@ async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, 
   if ('problem' in parsed) {
     return buildToolResult({ message: `Invalid arguments: ${parsed.problem}` }, true);
   }
-  const { statusCode, body } =
+  const { statusCode, headers, body } =
     'run' in tool
       ? await tool.run(event, parsed.args)
       : await callConsoleRoute(event, tool.toRouteCall(parsed.args));
@@ -43,7 +44,7 @@ async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, 
     const message = isRecord(body) && typeof body.message === 'string' ? body.message : undefined;
     return buildToolResult({ message: message ?? `Fil One answered ${statusCode}.` }, true);
   }
-  return buildToolResult(tool.toResult ? tool.toResult(body, parsed.args) : body);
+  return buildToolResult(tool.toResult ? tool.toResult(body, parsed.args, headers) : body);
 }
 
 /** Answer one MCP request. Notifications expect no reply and never reach here. */
