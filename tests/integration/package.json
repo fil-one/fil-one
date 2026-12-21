@@ -13,7 +13,7 @@
     "@filone/backend": "workspace:*",
     "@filone/shared": "workspace:*",
     "sst": "^4.17.2",
-    "stripe": "^23.3.0"
+    "stripe": "^23.4.0"
   },
   "devDependencies": {
     "vitest": "^5.1.2"
