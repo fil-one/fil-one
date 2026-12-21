@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { KeyIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react/dist/ssr';
+import { ArrowsClockwiseIcon, KeyIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react/dist/ssr';
 
 import { IconBox } from './IconBox';
 
@@ -54,7 +54,8 @@ function Attribution({
         <span className="text-xs text-zinc-400">—</span>
       )}
       {accessKey.rotatedBy && (
-        <p className="text-xs text-zinc-500">
+        <p className="mt-1.5 flex items-center gap-1 text-xs text-zinc-500">
+          <ArrowsClockwiseIcon size={12} aria-hidden="true" className="shrink-0 text-zinc-400" />
           Rotated{rotator ? ` by ${rotator.name}` : ''}
           {accessKey.rotatedAt ? ` on ${formatDate(accessKey.rotatedAt)}` : ''}
         </p>
