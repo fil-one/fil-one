@@ -6,6 +6,8 @@ import type { Icon as PhosphorIcon } from '@phosphor-icons/react';
 import type { ComponentType, SVGProps } from 'react';
 
 import type { ButtonSize } from './Button.js';
+
+type SplitButtonSize = Exclude<ButtonSize, 'xs'>;
 import { Icon } from './Icon.js';
 
 export type SplitButtonItem = {
@@ -22,12 +24,13 @@ type SplitButtonProps = {
   onMainClick: () => void;
   items: SplitButtonItem[];
   variant?: SplitButtonVariant;
-  size?: ButtonSize;
+  /** No `xs`: a split button is a page or toolbar control, not a row action. */
+  size?: SplitButtonSize;
   disabled?: boolean;
   id?: string;
 };
 
-const iconSizes: Record<ButtonSize, number> = {
+const iconSizes: Record<SplitButtonSize, number> = {
   sm: 14,
   md: 16,
   lg: 18,
