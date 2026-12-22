@@ -221,8 +221,21 @@ describe('AccessKeyPermissionsFields — finer options', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Set retention' }));
     fireEvent.click(toggle);
 
-    expect(toggle).toHaveTextContent('More options· 1 selected');
+    expect(toggle).toHaveTextContent('More options for Write· 1 selected');
   });
+
+  it.each(['Read', 'Write', 'List', 'Delete'])(
+    'names the permission a More options button belongs to when %s is checked',
+    (permission) => {
+      renderFields(S3Region.UsEast1);
+      const checkbox = screen.getByRole('checkbox', { name: permission });
+      if (checkbox.getAttribute('aria-checked') !== 'true') fireEvent.click(checkbox);
+
+      expect(
+        screen.getByRole('button', { name: `More options for ${permission}` }),
+      ).toBeInTheDocument();
+    },
+  );
 });
 
 describe('AccessKeyPermissionsFields — why a row cannot change', () => {

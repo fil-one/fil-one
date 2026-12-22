@@ -1,6 +1,6 @@
 import type { S3Region } from '@filone/shared';
 import { KEY_NAME_MAX_LENGTH, RESERVED_KEY_NAME_PREFIX, isReservedKeyName } from '@filone/shared';
-import { MISSING_FIELD_IDS, useAccessKeyForm } from '../lib/use-access-key-form.js';
+import { FIELD_IDS, useAccessKeyForm } from '../lib/use-access-key-form.js';
 import { useHasPermission } from '../lib/use-permissions.js';
 import { AccessKeyBucketScopeFields } from './AccessKeyBucketScopeFields.js';
 import { AccessKeyExpirationFields } from './AccessKeyExpirationFields.js';
@@ -20,7 +20,7 @@ type AccessKeyFormFieldsProps = {
   region: S3Region;
   /** When provided, renders the region selector. Omit to hide it (caller owns the region). */
   onRegionChange?: (region: S3Region) => void;
-  /** Height of the key name and region controls. A full page uses `lg`, as Create bucket does. */
+  /** Height of the key name, region and custom date controls. A full page uses `lg`, as Create bucket does. */
   fieldSize?: InputSize;
 };
 
@@ -74,7 +74,7 @@ export function AccessKeyFormFields({
         error={keyNameError}
       >
         <Input
-          id={MISSING_FIELD_IDS.keyName}
+          id={FIELD_IDS.keyName}
           value={keyName}
           invalid={!!keyNameError}
           onChange={setKeyName}
@@ -151,6 +151,7 @@ export function AccessKeyFormFields({
             error={permissions.length === 0 ? 'Select at least one permission.' : undefined}
           >
             <AccessKeyPermissionsFields
+              id={FIELD_IDS.permissions}
               value={permissions}
               onChange={setPermissions}
               granularPermissions={granularPermissions}
@@ -166,7 +167,13 @@ export function AccessKeyFormFields({
             error={fieldErrors.buckets}
           >
             {/* Takes focus after a submit that left no bucket picked, so the reader lands here */}
-            <div id={MISSING_FIELD_IDS.buckets} tabIndex={-1} className="outline-none">
+            <div
+              id={FIELD_IDS.buckets}
+              role="group"
+              aria-label="Which buckets can this key access?"
+              tabIndex={-1}
+              className="rounded-lg focus-visible:brand-outline"
+            >
               <AccessKeyBucketScopeFields
                 bucketScope={bucketScope}
                 onBucketScopeChange={setBucketScope}
@@ -192,7 +199,7 @@ export function AccessKeyFormFields({
           onChange={setExpiration}
           onDateChange={setCustomDate}
           size={fieldSize}
-          dateId={MISSING_FIELD_IDS.customDate}
+          dateId={FIELD_IDS.customDate}
           dateInvalid={!!fieldErrors.customDate}
         />
       </FormField>

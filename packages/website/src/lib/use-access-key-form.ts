@@ -111,6 +111,13 @@ export function useAccessKeyForm({
     missingCustomDate,
   });
   const fieldErrors: MissingFieldMessages = submitAttempted ? missingFieldErrors : {};
+  const refusedFields: Record<AccessKeyFormField, boolean> = {
+    // Asked of the name alone, since the whole schema stops at a bad name and hides the rest
+    keyName: !schema.shape.keyName.safeParse(keyName).success,
+    permissions: keyType === 'service' && permissions.length === 0,
+    buckets: !!missingFieldErrors.buckets,
+    customDate: missingCustomDate,
+  };
 
   function handlePermissionsChange(newPermissions: AccessKeyPermission[]) {
     setPermissions(newPermissions);
@@ -161,17 +168,15 @@ export function useAccessKeyForm({
     if (creating) return;
     setSubmitAttempted(true);
     if (!isValid) {
-      // The errors say what is missing beside each field; focus goes to the first, as on Create bucket
-      const firstMissing = MISSING_FIELD_ORDER.find((field) => missingFieldErrors[field]);
-      if (firstMissing) {
-        document.getElementById(MISSING_FIELD_IDS[firstMissing])?.focus();
+      // Each refused field says why underneath; focus goes to the first, as on Create bucket
+      const firstRefused = FIELD_ORDER.find((field) => refusedFields[field]);
+      if (firstRefused) {
+        document.getElementById(FIELD_IDS[firstRefused])?.focus();
         return;
       }
-      // Anything else the schema refuses: a name it does not allow already says why under the
-      // field, so focus goes there; any other refusal is said in a toast, as on Create bucket
+      // Anything else the schema refuses has no field to say it under, so a toast does
       const issue = schema.safeParse(request).error?.issues[0];
-      if (issue?.path[0] === 'keyName') document.getElementById(MISSING_FIELD_IDS.keyName)?.focus();
-      else if (issue) toast.error(issue.message);
+      if (issue) toast.error(issue.message);
       return;
     }
     createKeyMutation.mutate(request);
@@ -217,15 +222,19 @@ export interface MissingFieldMessages {
   customDate?: string;
 }
 
-/** The element each missing field sends focus to. */
-export const MISSING_FIELD_IDS: Record<keyof MissingFieldMessages, string> = {
+/** A field a submit can be refused over. */
+type AccessKeyFormField = 'keyName' | 'permissions' | 'buckets' | 'customDate';
+
+/** The element each refused field sends focus to. */
+export const FIELD_IDS: Record<AccessKeyFormField, string> = {
   keyName: 'key-name',
+  permissions: 'key-permissions',
   buckets: 'key-buckets',
   customDate: 'key-expiry-date',
 };
 
 /** Top to bottom, as the form shows them, so focus goes to the first one a reader meets. */
-const MISSING_FIELD_ORDER: (keyof MissingFieldMessages)[] = ['keyName', 'buckets', 'customDate'];
+const FIELD_ORDER: AccessKeyFormField[] = ['keyName', 'permissions', 'buckets', 'customDate'];
 
 function getMissingFieldMessages(fields: {
   keyName: string;

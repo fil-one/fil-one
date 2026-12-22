@@ -30,6 +30,8 @@ import { Checkbox } from './Checkbox';
 import { CheckboxRow } from './CheckboxRow.js';
 
 type AccessKeyPermissionsFieldsProps = {
+  /** Lets the form send focus to the list when no permission was picked. */
+  id?: string;
   value: AccessKeyPermission[];
   onChange: (value: AccessKeyPermission[]) => void;
   granularPermissions: GranularPermission[];
@@ -38,6 +40,7 @@ type AccessKeyPermissionsFieldsProps = {
 };
 
 export function AccessKeyPermissionsFields({
+  id,
   value,
   onChange,
   granularPermissions,
@@ -114,7 +117,14 @@ export function AccessKeyPermissionsFields({
   return (
     // Pulled out by the rows' own padding, so the headings and checkboxes line up with the field's
     // label while each row's hover background still has room around its content
-    <div className="-mx-3 flex flex-col gap-4" data-testid="access-key-permissions">
+    <div
+      id={id}
+      role="group"
+      aria-label="What can this key do?"
+      tabIndex={-1}
+      className="-mx-3 flex flex-col gap-4 rounded-lg focus-visible:brand-outline"
+      data-testid="access-key-permissions"
+    >
       <Section title="Object permissions" testId="permissions-section-object">
         {PERMISSION_OPTIONS.filter((option) => mayGrant(option.value)).map((option) => {
           const isChecked = value.includes(option.value);
@@ -157,7 +167,8 @@ export function AccessKeyPermissionsFields({
                     aria-hidden="true"
                     className="shrink-0 transition-transform duration-150 group-aria-expanded:rotate-90 motion-reduce:transition-none"
                   />
-                  More options
+                  {/* Each checked permission has this button, so its name says which one it opens */}
+                  More options <span className="sr-only">for {option.label}</span>
                   {selectedCount > 0 && (
                     <span className="text-zinc-900">· {selectedCount} selected</span>
                   )}

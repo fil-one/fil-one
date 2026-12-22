@@ -69,7 +69,7 @@ describe('CreateApiKeyPage — a submit with something missing', () => {
     {
       field: 'the buckets of a service key scoped to specific buckets',
       message: 'Select at least one bucket.',
-      focused: () => document.getElementById('key-buckets'),
+      focused: () => screen.getByRole('group', { name: 'Which buckets can this key access?' }),
       leaveEmpty: () => {
         fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
         fireEvent.click(screen.getByLabelText(/Service key/));
@@ -122,13 +122,34 @@ describe('CreateApiKeyPage — a submit with something missing', () => {
     expect(screen.getByLabelText('Key name')).toHaveFocus();
   });
 
-  it('says in a toast why a service key with no permission is refused', async () => {
+  it('focuses the key name when it is not allowed and the custom date is missing too', async () => {
     await submitWithout(() => {
-      fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
-      fireEvent.click(screen.getByLabelText(/Service key/));
-      for (const box of screen.getAllByRole('checkbox', { checked: true })) fireEvent.click(box);
+      // A slash is not allowed in a key name
+      fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any/key' } });
+      fireEvent.click(screen.getByRole('radio', { name: 'Custom' }));
     });
 
-    expect(await screen.findByTestId('toast')).toHaveTextContent(/permission/i);
+    expect(screen.getByLabelText('Key name')).toHaveFocus();
+  });
+
+  function uncheckEveryPermission() {
+    fireEvent.change(screen.getByLabelText('Key name'), { target: { value: 'any-key' } });
+    fireEvent.click(screen.getByLabelText(/Service key/));
+    for (const box of screen.getAllByRole('checkbox', { checked: true })) fireEvent.click(box);
+  }
+
+  it('focuses the permissions when a service key has none', async () => {
+    await submitWithout(uncheckEveryPermission);
+
+    expect(screen.getByRole('group', { name: 'What can this key do?' })).toHaveFocus();
+  });
+
+  it('focuses the permissions when a service key has none and its buckets are missing too', async () => {
+    await submitWithout(() => {
+      uncheckEveryPermission();
+      fireEvent.click(screen.getByRole('radio', { name: 'Specific buckets' }));
+    });
+
+    expect(screen.getByRole('group', { name: 'What can this key do?' })).toHaveFocus();
   });
 });
