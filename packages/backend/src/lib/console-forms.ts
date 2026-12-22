@@ -31,7 +31,10 @@ interface ConsoleForm<S> {
   schema: FormSchema<S>;
   /** The Attio list, by slug. filone.com's form of the same name writes to it too. */
   list: string;
+  /** Title of the note and subject of the team's email, so the team sees which form it was. */
   noteTitle: string;
+  /** Where the person asked to be answered, when the form can ask for it. */
+  getReplyTo?: (form: S) => string | undefined;
   buildRecord: (form: S, user: UserInfo) => ConsoleFormRecord | Promise<ConsoleFormRecord>;
 }
 
@@ -40,7 +43,8 @@ type SubmitConsoleForm = (event: AuthenticatedEvent) => Promise<APIGatewayProxyS
 /**
  * The console's forms, by the name in their path. The person in Attio is always
  * the signed-in one, by their verified address, so a form cannot write to
- * someone else's record. A name or address in the body goes only in the note.
+ * someone else's record. A name or address in the body goes only in the note
+ * and the team's email.
  */
 export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
   /** Contact sales from the billing page. Sends no follow-up. */
@@ -65,6 +69,7 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
     schema: ConsoleSupportRequestSchema,
     list: 'support',
     noteTitle: 'Support request (console)',
+    getReplyTo: (form) => form.email,
     buildRecord: async (form, user) => {
       const orgId = getMemberOrgId(user);
       const orgName = orgId ? await resolveOrgName(orgId) : '';
@@ -116,6 +121,7 @@ function defineConsoleForm<S>(name: ConsoleFormName, form: ConsoleForm<S>): Subm
       name: getSessionName(user),
       list: form.list,
       noteTitle: form.noteTitle,
+      replyTo: form.getReplyTo?.(parsed.data) ?? email,
       ...(await form.buildRecord(parsed.data, user)),
     });
   };

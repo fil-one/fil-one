@@ -1794,10 +1794,14 @@ export default $config({
           ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
         ],
       },
-      // Console forms: a session instead of a spam check, and Attio only.
+      // Console forms: a session instead of a spam check. Saved to Attio, then
+      // emailed to the team.
       'submit-console-form': {
         timeout: '30 seconds',
-        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
+        extraLink: [
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+        ],
       },
       'stripe-webhook': {
         extraEnv: {

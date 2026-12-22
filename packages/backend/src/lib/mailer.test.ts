@@ -82,6 +82,22 @@ describe('sendMail', () => {
     expect(payload().from).toStrictEqual({ email: 'no-reply@filone.ai', name: 'Fil One' });
   });
 
+  it('sends a message with no HTML as plain text alone', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, html: undefined }, CONTEXT);
+
+    expect(payload().content).toStrictEqual([{ type: 'text/plain', value: 'A body' }]);
+  });
+
+  it('sends replies to the address the message names', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, replyTo: 'any-reply@example.com' }, CONTEXT);
+
+    expect(payload()).toMatchObject({ reply_to: { email: 'any-reply@example.com' } });
+  });
+
   it('sends nothing on a stage with no SendGrid credential', async () => {
     process.env.FILONE_STAGE = 'dev-srdjan';
 

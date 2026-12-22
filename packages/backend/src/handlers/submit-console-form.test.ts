@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Stage } from '@filone/shared';
+import type { MailResult } from '../lib/mailer.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { NO_MEMBERSHIP, buildEvent } from '../test/lambda-test-utilities.ts';
 
@@ -8,12 +9,14 @@ const attio = vi.hoisted(() => ({
   createListEntry: vi.fn<() => Promise<void>>(),
   addPersonNote: vi.fn<() => Promise<void>>(),
 }));
+const sendMail = vi.hoisted(() => vi.fn<() => Promise<MailResult>>());
 const resolveOrgName = vi.hoisted(() => vi.fn<() => Promise<string>>());
 
 vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
   isAttioEnabled: (await importOriginal<typeof import('../lib/attio-client.ts')>()).isAttioEnabled,
   ...attio,
 }));
+vi.mock('../lib/mailer.ts', () => ({ sendMail }));
 vi.mock('../lib/org-profile.ts', () => ({ resolveOrgName }));
 
 import { baseHandler } from './submit-console-form.ts';
@@ -58,6 +61,7 @@ describe('console forms', () => {
     attio.assertPerson.mockResolvedValue('any-record');
     attio.createListEntry.mockResolvedValue(undefined);
     attio.addPersonNote.mockResolvedValue(undefined);
+    sendMail.mockResolvedValue({ sent: true });
     resolveOrgName.mockResolvedValue('Analytical Engines');
   });
 
@@ -154,13 +158,14 @@ describe('console forms', () => {
       await expect(contactSales(event(nameAndMessage))).resolves.toMatchObject(RECEIVED);
     });
 
-    it('answers 502 when Attio refuses the list entry', async () => {
+    it('answers 502 and emails no one when Attio refuses the list entry', async () => {
       attio.createListEntry.mockRejectedValue(new Error('any Attio failure'));
 
       await expect(contactSales(event(body))).resolves.toMatchObject({
         statusCode: 502,
         body: JSON.stringify({ message: "We couldn't send your message. Try again in a minute." }),
       });
+      expect(sendMail).not.toHaveBeenCalled();
     });
 
     it('writes nothing to Attio on a stage without it, and still answers received', async () => {
@@ -174,6 +179,100 @@ describe('console forms', () => {
       attio.addPersonNote.mockRejectedValue(new Error('any Attio failure'));
 
       await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
+    });
+  });
+
+  describe("the team's email", () => {
+    const body = { categories: ['PRODUCT_ISSUE'], message: 'Broken' };
+
+    it('carries the answers, with replies going to the signed-in person', async () => {
+      await supportRequest(event(body, { name: 'Ada Lovelace' }));
+
+      expect(sendMail).toHaveBeenCalledWith(
+        {
+          to: 'support@filone.com',
+          subject: 'Support request (console) from Ada Lovelace',
+          text: [
+            'Reply to this email to answer Ada Lovelace (login@example.com). The submission is saved in Attio.',
+            'Signed in as: login@example.com',
+            'Fil One organization: Analytical Engines',
+            'Fil One organization ID: org-1',
+            'Categories: Product issue',
+            'Description: Broken',
+          ].join('\n\n'),
+          fromName: 'Fil One forms',
+          replyTo: 'login@example.com',
+        },
+        expect.anything(),
+      );
+    });
+
+    it('sends replies to the address typed on the Support page, and still names the login', async () => {
+      await supportRequest(event({ ...body, email: 'typed@example.com' }));
+
+      expect(sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          replyTo: 'typed@example.com',
+          text: expect.stringContaining('Signed in as: login@example.com'),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('names the person by their address when the login has no name', async () => {
+      await contactSales(event({ name: 'any-contact' }, { name: undefined }));
+
+      expect(sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({ subject: 'Contact sales (console) from login@example.com' }),
+        expect.anything(),
+      );
+    });
+
+    it('keeps a name with a line break on one line', async () => {
+      await supportRequest(event(body, { name: 'Ada\r\nany-line' }));
+
+      expect(sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: 'Support request (console) from Ada any-line',
+          text: expect.stringMatching(/^Reply to this email to answer Ada any-line \(/),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('says it is a test when it comes from staging', async () => {
+      process.env.FILONE_STAGE = Stage.Staging;
+
+      await supportRequest(event(body, { name: 'Ada Lovelace' }));
+
+      expect(sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subject: '[Staging test] Support request (console) from Ada Lovelace',
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('is still sent when the Attio note fails', async () => {
+      attio.addPersonNote.mockRejectedValue(new Error('any Attio failure'));
+
+      await supportRequest(event(body));
+
+      expect(sendMail).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not fail the request when it is refused, since the entry is saved', async () => {
+      sendMail.mockResolvedValue({ sent: false, reason: 'request_failed' });
+
+      await expect(supportRequest(event(body))).resolves.toMatchObject(RECEIVED);
+    });
+
+    it('is not sent on a stage without Attio', async () => {
+      process.env.FILONE_STAGE = 'any-dev-stage';
+
+      await supportRequest(event(body));
+
+      expect(sendMail).not.toHaveBeenCalled();
     });
   });
 
