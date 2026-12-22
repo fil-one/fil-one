@@ -4,19 +4,34 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import type { AccessKey, ListAccessKeysResponse, S3Region } from '@filone/shared';
 
+import { sortAccessKeysNewestFirst } from '../lib/access-key-table.js';
 import { apiRequest } from '../lib/api.js';
 import { queryKeys } from '../lib/query-client.js';
 import { useHasPermission } from '../lib/use-permissions.js';
 import { useKeyActionScope } from '../lib/use-key-scope.js';
 import { RequirePermission } from './RequirePermission';
 import { useToast } from './Toast';
-import { AccessEndpointsCard } from './AccessEndpointsCard';
 import { AccessKeysTable } from './AccessKeysTable';
 import { Alert } from './Alert';
 import { Button } from './Button';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Heading } from './Heading/Heading.js';
-import { Spinner } from './Spinner';
+import { ListingPager } from './ListingPager';
+import { TableSkeleton, ACTIONS_COLUMN, type SkeletonColumn } from './Table/TableSkeleton';
+import { useClientPages } from '../lib/use-client-pages.js';
+import { useListingPageScroll } from '../lib/use-listing-page-scroll.js';
+
+/** Enough rows to scan in one screen; a longer list pages under the table. */
+export const KEYS_PAGE_SIZE = 25;
+
+// Mirrors AccessKeysTable as this tab shows it (Name, Permissions, Status), at
+// the same breakpoints, so the table keeps its columns when the keys arrive.
+const SKELETON_COLUMNS: SkeletonColumn[] = [
+  { label: 'Name' },
+  { label: 'Permissions', className: 'hidden md:table-cell' },
+  { label: 'Status', className: 'hidden sm:table-cell' },
+  ACTIONS_COLUMN,
+];
 
 /**
  * The keys list in each of its three states.
@@ -30,6 +45,7 @@ function KeysSection({
   loading,
   failed,
   errorMessage,
+  onRetry,
   mayCreate,
   mayRevoke,
   onCreateOpen,
@@ -39,48 +55,66 @@ function KeysSection({
   loading: boolean;
   failed: boolean;
   errorMessage: string | undefined;
+  onRetry?: () => void;
   mayCreate: boolean;
   mayRevoke: (key: AccessKey) => boolean;
   onCreateOpen: () => void;
   onRequestDelete: (id: string) => void;
 }) {
+  const { pageItems, paging } = useClientPages(
+    sortAccessKeysNewestFirst(accessKeys),
+    KEYS_PAGE_SIZE,
+  );
+  const pageScroll = useListingPageScroll(paging);
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Spinner ariaLabel="Loading access keys" size={24} />
-      </div>
-    );
+    return <TableSkeleton columns={SKELETON_COLUMNS} rows={3} aria-label="Loading access keys" />;
   }
 
   if (failed) {
+    // Same shape as the Objects tab's failed listing: what did not load, why,
+    // and a way to ask again without reloading the page.
     return (
       <Alert
         variant="red"
-        description={errorMessage ?? 'Failed to load access keys for this bucket'}
+        title="Keys did not load"
+        description={errorMessage ?? 'Try again in a moment.'}
+        action={
+          onRetry && (
+            <Button variant="tertiary" size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          )
+        }
       />
     );
   }
 
   return (
-    <AccessKeysTable
-      keys={accessKeys}
-      showPermissions
-      onDelete={async (id) => onRequestDelete(id)}
-      canDelete={mayRevoke}
-      onCreateOpen={mayCreate ? onCreateOpen : undefined}
-      emptyTitle="No access keys yet"
-      emptyDescription={
-        mayCreate
-          ? 'Create an access key to connect via the S3 API'
-          : 'Keys with access to this bucket appear here'
-      }
-    />
+    // The scroll margin keeps the table's top clear of the mobile header when
+    // Previous or Next brings it back into view.
+    <div ref={pageScroll.listingRef} className="scroll-mt-16 lg:scroll-mt-4">
+      <AccessKeysTable
+        keys={pageItems}
+        allKeys={accessKeys}
+        showPermissions
+        onDelete={async (id) => onRequestDelete(id)}
+        canDelete={mayRevoke}
+        onCreateOpen={mayCreate ? onCreateOpen : undefined}
+        emptyTitle="No access keys yet"
+        emptyDescription={
+          mayCreate
+            ? 'Create an access key to connect via the S3 API'
+            : 'Keys with access to this bucket appear here'
+        }
+      />
+      {pageScroll.paging && <ListingPager {...pageScroll.paging} label="Access key pages" />}
+    </div>
   );
 }
 
 export type BucketAccessTabProps = {
   bucketName: string;
-  s3Endpoint: string;
   region: S3Region;
   accessKeys: AccessKey[];
   accessKeysLoading: boolean;
@@ -88,17 +122,19 @@ export type BucketAccessTabProps = {
   accessKeysError?: boolean;
   /** What went wrong, when the parent has a message worth showing. */
   accessKeysErrorMessage?: string;
+  /** Asks for the keys again after a failure. */
+  onRetry?: () => void;
   onCreateOpen: () => void;
 };
 
 export function BucketAccessTab({
   bucketName,
-  s3Endpoint,
   region,
   accessKeys,
   accessKeysLoading,
   accessKeysError = false,
   accessKeysErrorMessage,
+  onRetry,
   onCreateOpen,
 }: BucketAccessTabProps) {
   const { toast } = useToast();
@@ -106,6 +142,7 @@ export function BucketAccessTab({
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const mayCreate = useHasPermission('keys.create');
   const { mayRevoke } = useKeyActionScope();
+  const isEmpty = !accessKeysLoading && !accessKeysError && accessKeys.length === 0;
 
   const deleteKeyMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/access-keys/${id}`, { method: 'DELETE' }),
@@ -134,7 +171,6 @@ export function BucketAccessTab({
 
   return (
     <div className="mt-4">
-      {/* API keys section */}
       <div className="mb-4 flex items-center justify-between gap-3">
         {/* `md` with a tight description gap: the shape every tab panel labels
             itself with. One step above body copy, so the title leads its
@@ -147,17 +183,22 @@ export function BucketAccessTab({
         >
           API keys
         </Heading>
-        <RequirePermission permission="keys.create">
-          <Button
-            id="bucket-add-key-button"
-            variant="ghost"
-            size="sm"
-            icon={PlusIcon}
-            onClick={onCreateOpen}
-          >
-            Add key
-          </Button>
-        </RequirePermission>
+        {/* Left out while the empty state offers the same action, so an empty
+            bucket shows one way to create a key rather than two, and while the
+            keys load, so it does not show and then leave on an empty bucket. */}
+        {!accessKeysLoading && !isEmpty && (
+          <RequirePermission permission="keys.create">
+            <Button
+              id="bucket-add-key-button"
+              variant="ghost"
+              size="sm"
+              icon={PlusIcon}
+              onClick={onCreateOpen}
+            >
+              Add key
+            </Button>
+          </RequirePermission>
+        )}
       </div>
 
       <KeysSection
@@ -165,20 +206,12 @@ export function BucketAccessTab({
         loading={accessKeysLoading}
         failed={accessKeysError}
         errorMessage={accessKeysErrorMessage}
+        onRetry={onRetry}
         mayCreate={mayCreate}
         mayRevoke={mayRevoke}
         onCreateOpen={onCreateOpen}
         onRequestDelete={setConfirmDeleteKey}
       />
-
-      {/* Access endpoints section */}
-      <div className="mt-8">
-        <AccessEndpointsCard
-          s3Endpoint={s3Endpoint}
-          s3Path={`s3://${bucketName}`}
-          region={region}
-        />
-      </div>
 
       <ConfirmDialog
         open={confirmDeleteKey !== null}

@@ -246,6 +246,23 @@ describe('BucketDetailPage — the API keys tab', () => {
     );
   });
 
+  it('shows the keys once Try again succeeds after a failed load', async () => {
+    let failing = true;
+    mockApiRequest.mockImplementation((path: string) =>
+      failing && path.startsWith('/access-keys')
+        ? Promise.reject(new Error('any keys failure'))
+        : respond(path),
+    );
+    renderPage(OrgRole.Owner);
+    fireEvent.click(await screen.findByTestId('bucket-keys-tab'));
+    const tryAgain = await screen.findByRole('button', { name: 'Try again' });
+    failing = false;
+
+    fireEvent.click(tryAgain);
+
+    expect(await screen.findByTestId('access-key-row')).toHaveTextContent('ci key');
+  });
+
   it('is absent for a role without keys.manage_own, and no request is made', async () => {
     renderPage(OrgRole.ReadOnly);
 

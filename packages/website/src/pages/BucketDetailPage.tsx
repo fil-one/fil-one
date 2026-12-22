@@ -14,8 +14,6 @@ import { useBucketTabs } from '../lib/use-bucket-tabs.js';
 import { BucketAccessTab } from '../components/BucketAccessTab';
 import { BucketPolicyTab } from '../components/BucketPolicyTab';
 import type { S3Region } from '@filone/shared';
-import { getS3Endpoint } from '@filone/shared';
-import { FILONE_STAGE } from '../env';
 
 import type { BucketAnalyticsResponse } from '@filone/shared';
 import { supportsIamMethods } from '../lib/access-model.js';
@@ -103,8 +101,8 @@ function useBucketQueries({
     // serving a disabled query's cached rows, so a mid-session downgrade would
     // leave the key metadata in the tab and its count until the page reloaded.
     accessKeys: mayListKeys ? (accessKeysQuery.data?.keys ?? []) : [],
-    // A disabled query stays pending forever, which would spin the tab's
-    // spinner for a role that is never going to get an answer.
+    // A disabled query stays pending forever, which would leave the tab's
+    // skeleton up for a role that is never going to get an answer.
     accessKeysLoading: mayListKeys && accessKeysQuery.isPending,
   };
 }
@@ -247,7 +245,6 @@ export function BucketDetailPage({
   region,
   openObject,
 }: BucketDetailPageProps) {
-  const s3Endpoint = getS3Endpoint(region, FILONE_STAGE);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentPrefix = prefix ?? '';
@@ -417,12 +414,12 @@ export function BucketDetailPage({
             <TabPanel>
               <BucketAccessTab
                 bucketName={bucketName}
-                s3Endpoint={s3Endpoint}
                 region={region}
                 accessKeys={accessKeys}
                 accessKeysLoading={accessKeysLoading}
                 accessKeysError={accessKeysQuery.isError}
                 accessKeysErrorMessage={accessKeysQuery.error?.message}
+                onRetry={() => void accessKeysQuery.refetch()}
                 onCreateOpen={() => setAddKeyOpen(true)}
               />
             </TabPanel>
