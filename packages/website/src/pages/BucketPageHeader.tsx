@@ -17,7 +17,9 @@ export type BucketPageHeaderProps = {
   region: S3Region;
   /** From analytics; undefined until it answers. */
   bytesUsed: number | undefined;
-  /** From analytics, so Empty bucket can say how much it removes. */
+  /** The count on the Objects tab, so the details agree with it. */
+  objectCount: number | undefined;
+  /** From analytics, the whole bucket's count: Empty bucket's progress target. */
   totalObjectCount: number | undefined;
   hasObjects: boolean;
   mayDelete: boolean;
@@ -46,6 +48,7 @@ export function BucketPageHeader({
   bucket,
   region,
   bytesUsed,
+  objectCount,
   totalObjectCount,
   hasObjects,
   mayDelete,
@@ -57,6 +60,7 @@ export function BucketPageHeader({
   const emptyBucket = useEmptyBucketAction({
     bucketName,
     region,
+    mayDelete,
     totalObjectCount,
     onFinished: onEmptied,
   });
@@ -137,7 +141,7 @@ export function BucketPageHeader({
           bucket={bucket}
           region={region}
           bytesUsed={bytesUsed}
-          objectCount={totalObjectCount}
+          objectCount={objectCount}
           onClose={() => setDetailsOpen(false)}
         />
       )}

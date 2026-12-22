@@ -16,9 +16,9 @@ import { formatRetention } from '../lib/retention.js';
 export type BucketDetailsDrawerProps = {
   bucket: BucketDetails;
   region: S3Region;
-  /** From analytics; undefined until it answers. */
+  /** From analytics; undefined while it loads and when it fails. */
   bytesUsed: number | undefined;
-  /** From analytics; undefined until it answers. */
+  /** Undefined until something has counted them, and when that fails. */
   objectCount: number | undefined;
   onClose: () => void;
 };
@@ -73,10 +73,10 @@ export function BucketDetailsDrawer({
             <CopyableValue value={`s3://${bucket.bucketName}`} />
           </DrawerFact>
           <DrawerFact label="Objects">
-            {objectCount === undefined ? 'Not counted yet' : objectCount.toLocaleString()}
+            {objectCount === undefined ? 'Not available' : objectCount.toLocaleString()}
           </DrawerFact>
           <DrawerFact label="Storage used">
-            {bytesUsed === undefined ? 'Not measured yet' : formatBytes(bytesUsed)}
+            {bytesUsed === undefined ? 'Not available' : formatBytes(bytesUsed)}
           </DrawerFact>
         </DrawerFacts>
         <DrawerSection title="Data protection" testId="data-protection">

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  BulkDeleteJobStatus,
   OrgRole,
   POLICY_VERSION,
   PlanId,
@@ -378,6 +379,84 @@ describe('BucketDetailPage — the object controls', () => {
   });
 });
 
+describe('BucketDetailPage: the Empty bucket dialog', () => {
+  async function openEmptyBucket() {
+    fireEvent.click(await screen.findByRole('button', { name: 'Bucket actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Empty bucket' }));
+    return screen.findByTestId('empty-bucket-dialog');
+  }
+
+  /** What `/me` refetches do when a role loses the permission. */
+  async function loseDelete(client: QueryClient) {
+    act(() => seedPermissions(client, OrgRole.ReadOnly));
+    await waitFor(() =>
+      expect(screen.queryByTestId('empty-bucket-dialog')).not.toBeInTheDocument(),
+    );
+  }
+
+  /** The same, once the permission is back: the menu's return shows it arrived. */
+  async function regainDelete(client: QueryClient) {
+    act(() => seedPermissions(client, OrgRole.Owner));
+    await screen.findByRole('button', { name: 'Bucket actions' });
+  }
+
+  function typeBucketName() {
+    fireEvent.change(screen.getByRole('textbox', { name: /to confirm/ }), {
+      target: { value: BUCKET },
+    });
+  }
+
+  it('closes when the caller loses objects.delete', async () => {
+    const { client } = renderPage(OrgRole.Owner);
+    await openEmptyBucket();
+
+    await loseDelete(client);
+  });
+
+  it('stays closed when the permission comes back', async () => {
+    const { client } = renderPage(OrgRole.Owner);
+    await openEmptyBucket();
+
+    await loseDelete(client);
+    await regainDelete(client);
+
+    expect(screen.queryByTestId('empty-bucket-dialog')).not.toBeInTheDocument();
+  });
+
+  it('asks for the bucket name again after the permission is lost and regained', async () => {
+    const { client } = renderPage(OrgRole.Owner);
+    await openEmptyBucket();
+    typeBucketName();
+
+    await loseDelete(client);
+    await regainDelete(client);
+    await openEmptyBucket();
+
+    expect(screen.getByRole('textbox', { name: /to confirm/ })).toHaveValue('');
+  });
+
+  it('opens on the confirmation, not on the job started before the permission was lost', async () => {
+    mockApiRequest.mockImplementation((path: string) =>
+      path.includes('/bulk-delete')
+        ? Promise.resolve({
+            job: { jobId: 'any-job', status: BulkDeleteJobStatus.Running, deletedCount: 0 },
+          })
+        : respond(path),
+    );
+    const { client } = renderPage(OrgRole.Owner);
+    await openEmptyBucket();
+    typeBucketName();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete everything' }));
+    expect(await screen.findByRole('button', { name: 'Close' })).toBeInTheDocument();
+
+    await loseDelete(client);
+    await regainDelete(client);
+    await openEmptyBucket();
+
+    expect(screen.getByRole('button', { name: 'Delete everything' })).toBeInTheDocument();
+  });
+});
+
 describe('BucketDetailPage: the bucket details', () => {
   /** Opens the details once the bucket's metadata has arrived, and returns them. */
   async function openDetails() {
@@ -394,7 +473,12 @@ describe('BucketDetailPage: the bucket details', () => {
     expect(screen.queryByText('Versioning')).not.toBeInTheDocument();
   });
 
-  it('lists what to connect with, and the object count and storage from analytics', async () => {
+  it('lists what to connect with, and what analytics counts in a bucket with folders', async () => {
+    // A folder at the root: one listing no longer covers the bucket.
+    mockParseListObjects.mockReturnValue({
+      ...ONE_OBJECT_LISTING,
+      commonPrefixes: ['any-folder/'],
+    });
     mockApiRequest.mockImplementation((path: string) =>
       path.includes('/analytics')
         ? Promise.resolve({ objectCount: 1204, bytesUsed: 588_390 })
@@ -411,6 +495,31 @@ describe('BucketDetailPage: the bucket details', () => {
           'Objects1,204' +
           'Storage used588.4 KB',
       ),
+    );
+  });
+
+  it('counts the listed objects, as the Objects tab does, while analytics lags at zero', async () => {
+    renderPage(OrgRole.ReadOnly);
+    expect(await screen.findByTestId('object-row')).toBeInTheDocument();
+
+    const details = await openDetails();
+
+    expect(screen.getByTestId('bucket-objects-tab')).toHaveTextContent('Objects1');
+    expect(within(details).getByTestId('bucket-details-drawer-facts')).toHaveTextContent(
+      'Objects1Storage used',
+    );
+  });
+
+  it('says storage is not available when analytics fails', async () => {
+    mockApiRequest.mockImplementation((path: string) =>
+      path.includes('/analytics') ? Promise.reject(new Error('any failure')) : respond(path),
+    );
+    renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    expect(within(details).getByTestId('bucket-details-drawer-facts')).toHaveTextContent(
+      'Storage usedNot available',
     );
   });
 

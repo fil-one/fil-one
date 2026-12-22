@@ -50,8 +50,8 @@ export const ComplianceRetention: Story = {
   },
 };
 
-/** Analytics has not answered, or failed. */
-export const StorageNotMeasured: Story = {
+/** The counts are still loading, or failed to load. */
+export const UsageNotAvailable: Story = {
   args: { bytesUsed: undefined, objectCount: undefined },
 };
 

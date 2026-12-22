@@ -219,7 +219,7 @@ function KeysTableHeader({
 /**
  * The row's actions for the drawer: each closes the drawer, puts focus back on
  * the key's name in its row, and only then runs. Run in the same render as the
- * close, an action's confirm dialog would take the vanishing menu item as the
+ * close, an action's confirm dialog would take the vanishing footer button as the
  * place to return focus to, and focus would be lost when it closed.
  */
 function closingFirst(

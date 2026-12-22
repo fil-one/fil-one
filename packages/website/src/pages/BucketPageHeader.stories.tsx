@@ -18,6 +18,7 @@ const meta: Meta<typeof BucketPageHeader> = {
     bucket,
     region: S3Region.EuWest1,
     bytesUsed: 588_390,
+    objectCount: 14,
     totalObjectCount: 14,
     hasObjects: true,
     mayDelete: true,
@@ -46,7 +47,7 @@ export const ReadOnly: Story = {
 
 /** The metadata and analytics are still on their way. */
 export const Loading: Story = {
-  args: { bucket: null, bytesUsed: undefined, totalObjectCount: undefined },
+  args: { bucket: null, bytesUsed: undefined, objectCount: undefined, totalObjectCount: undefined },
 };
 
 /** 63 characters, the longest S3 allows: the info button follows the last one. */

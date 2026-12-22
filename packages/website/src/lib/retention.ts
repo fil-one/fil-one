@@ -2,7 +2,7 @@ import type { RetentionDurationType, RetentionMode } from '@filone/shared';
 
 /**
  * Formats a default retention policy as `"Compliance · 30 days"`, or null when
- * the bucket has no complete policy. Shared so the bucket detail card and the
+ * the bucket has no complete policy. Shared so the bucket details drawer and the
  * buckets table can't word the same policy differently.
  */
 export function formatRetention(

@@ -374,6 +374,7 @@ export function BucketDetailPage({
         bucket={bucket}
         region={region}
         bytesUsed={analyticsData?.bytesUsed}
+        objectCount={objectCount}
         totalObjectCount={analyticsData?.objectCount}
         hasObjects={listing.hasObjects}
         mayDelete={mayDelete}

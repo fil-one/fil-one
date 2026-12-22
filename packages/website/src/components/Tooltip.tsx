@@ -156,9 +156,15 @@ export function Tooltip({
       )}
       // React's onFocus/onBlur map to focusin/focusout, so a focusable child
       // surfaces the tooltip without the wrapper needing to be the tab stop.
+      // Only for focus the browser would draw a ring for: a dialog closed with
+      // the mouse hands focus back to the button that opened it, and a tooltip
+      // there would stay up with the pointer elsewhere. A tap still opens it,
+      // through the mouseenter that touch browsers send with one.
       onMouseEnter={() => setVisible(true)}
       onMouseLeave={() => setVisible(false)}
-      onFocus={() => setVisible(true)}
+      onFocus={(event) => {
+        if (event.target.matches(':focus-visible')) setVisible(true);
+      }}
       onBlur={() => setVisible(false)}
       {...(focusable && {
         tabIndex: 0,
