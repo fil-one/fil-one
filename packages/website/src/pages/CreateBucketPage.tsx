@@ -24,6 +24,7 @@ import { RegionSelect } from '../components/RegionSelect';
 import { useAvailableRegions } from '../lib/use-available-regions.js';
 import { prefetchNewBucketPage } from '../lib/bucket-page-queries.js';
 import { useBusyModal, wait } from '../lib/use-busy-modal.js';
+import { useIsMounted } from '../lib/use-is-mounted.js';
 import { useKeyActionScope } from '../lib/use-key-scope.js';
 import { CreatingBucketModal } from '../components/CreatingBucketModal';
 import { ObjectSettingsFields } from '../components/ObjectSettingsFields';
@@ -89,6 +90,7 @@ export function CreateBucketPage() {
   const availableRegions = useAvailableRegions();
   const { mayList: mayListKeys } = useKeyActionScope();
   const creatingModal = useBusyModal(CREATING_MODAL_TIMING);
+  const isMounted = useIsMounted();
 
   // Bucket fields
   const [bucketName, setBucketName] = useState('');
@@ -223,6 +225,8 @@ export function CreateBucketPage() {
 
     toast.success('Bucket created successfully');
     setCreating(false);
+    // A user who left while the create was out stays where they went; the toast tells them
+    if (!isMounted()) return;
     // The new bucket opens on its empty state, which offers the API key as the next step
     void navigate({
       to: '/buckets/$bucketName',

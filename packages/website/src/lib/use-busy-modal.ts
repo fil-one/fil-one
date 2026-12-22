@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
+
+import { useIsMounted } from './use-is-mounted.js';
 
 export interface BusyModalTiming {
   /** Work that finishes sooner than this never opens the modal, so a fast answer never flashes it. */
@@ -32,14 +34,7 @@ export function useBusyModal({ showAfterMs, minVisibleMs, slowAfterMs }: BusyMod
   const [open, setOpen] = useState(false);
   const [slow, setSlow] = useState(false);
   const resolveClosed = useRef<(() => void) | null>(null);
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const isMounted = useIsMounted();
 
   /** For the modal's `onClosed`: it has left the page. */
   const onClosed = useCallback(() => {
@@ -67,9 +62,13 @@ export function useBusyModal({ showAfterMs, minVisibleMs, slowAfterMs }: BusyMod
       clearTimeout(showTimer);
       clearTimeout(slowTimer);
 
-      if (shownAt !== null && mounted.current) {
+      if (shownAt !== null && isMounted()) {
         const hold = minVisibleMs - (Date.now() - shownAt);
         if (hold > 0) await wait(hold);
+      }
+      // Checked again after the hold: a page left meanwhile took the modal with it, so there
+      // is no close left to wait for
+      if (shownAt !== null && isMounted()) {
         const closed = new Promise<void>((resolve) => {
           resolveClosed.current = resolve;
         });
@@ -82,7 +81,7 @@ export function useBusyModal({ showAfterMs, minVisibleMs, slowAfterMs }: BusyMod
       if (!outcome.ok) throw outcome.error;
       return outcome.value;
     },
-    [showAfterMs, minVisibleMs, slowAfterMs],
+    [isMounted, showAfterMs, minVisibleMs, slowAfterMs],
   );
 
   return { open, slow, onClosed, run };

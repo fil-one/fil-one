@@ -4,11 +4,13 @@
      it stands for work in progress, the one kind of motion DESIGN.md allows to loop, and that
      is why its cycle is longer than the 150 and 200ms used for feedback and transitions.
 
-     The cycle is 1800ms (1% is 18ms). Blocks land at 18%, 36% and 54%; each falls for 14%
-     (252ms), squashes for 3%, rebounds for 4%. The full bucket rests until 84%, then the
-     blocks shrink into their own bases and fade by 96%, staying inside the outline rather
-     than crossing it. Each keyframe's timing function shapes the stretch that
-     starts there, so a fall speeds up and a squash settles out. */
+     The cycle is 1800ms (1% is 18ms). Blocks land at 18%, 36% and 54%. The first two fall for
+     14% (252ms); the third has less far to go and falls for 12% (216ms). Each squashes for 3%
+     and rebounds for 4%. The full bucket rests until 82%, when the third block starts to
+     leave, and the two under it follow at 84%. The blocks shrink into their own bases and
+     fade, all gone by 96%, staying inside the outline rather than crossing it. Each
+     keyframe's timing function shapes the stretch that starts there, so a fall speeds up and
+     a squash settles out. */
   .bucket-blocks-block,
   .bucket-blocks-bucket {
     animation-duration: 1800ms;

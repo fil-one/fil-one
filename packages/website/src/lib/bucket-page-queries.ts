@@ -16,9 +16,13 @@ import { getPageQueryOptions } from './use-object-listing.js';
 // without any error, and the page would load everything again.
 //
 // Cached the way the list pages are (FIL-1078): stepping into a bucket, back out and in
-// again repaints from cache instead of blanking to a placeholder each time. Every write to
-// a bucket invalidates these keys, so nothing here outlives the user's own edit.
+// again repaints from cache instead of blanking to a placeholder each time. Deleting a
+// bucket leaves its entries behind, so a new bucket of the same name must replace them.
 
+/**
+ * The bucket's settings. The object page reads them too: a shared link or a reload lands
+ * there cold, and Object Lock decides whether the object can hold a retention period at all.
+ */
 export function getBucketQueryOptions(bucketName: string, region: S3Region) {
   return queryOptions({
     queryKey: queryKeys.bucket(bucketName, region),

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 
 import { OrgRole, ROLE_PERMISSIONS, S3_REGION } from '@filone/shared';
 import type { MeResponse } from '@filone/shared';
@@ -521,6 +522,26 @@ describe('CreateBucketPage — the creating modal', () => {
     await act(() => vi.advanceTimersByTimeAsync(400));
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+  });
+
+  it('leaves the user where they went when they left the page during the create', async () => {
+    answerRequests({ createMs: 300 });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedPermissions(qc);
+    // The toasts outlive the page, as they do in the app
+    const renderApp = (page: ReactNode) => (
+      <QueryClientProvider client={qc}>
+        <ToastProvider>{page}</ToastProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(renderApp(<CreateBucketPage />));
+    submitBucket();
+
+    rerender(renderApp(<p>Any other page</p>));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+
+    expect(screen.getByText('Bucket created successfully')).toBeInTheDocument();
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('does not ask for the keys of a role that may not list them', async () => {

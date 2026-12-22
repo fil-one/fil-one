@@ -129,6 +129,18 @@ describe('useBusyModal', () => {
     expect(outcome).toStrictEqual({ error, settledAfterMs: 2_151 });
   });
 
+  it('settles without waiting for a close when the page is left while the modal is held open', async () => {
+    const { result, unmount } = renderBusyModal();
+
+    // Opens at 400ms and is held until 1,100ms; the page is left at 500ms
+    const outcome = start(result.current.run, settleAfter(450));
+    await advance(500);
+    unmount();
+    await advance(2_000);
+
+    expect(outcome).toStrictEqual({ value: 'any-value', settledAfterMs: 1_100 });
+  });
+
   it('turns slow at 4 seconds', async () => {
     const { result } = renderBusyModal();
 
