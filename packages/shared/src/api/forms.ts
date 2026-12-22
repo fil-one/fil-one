@@ -5,6 +5,10 @@ import { z } from 'zod';
  * served by the website's own functions (fil-one/website, api/forms/).
  */
 
+/** Each form's name in its path, /api/me/forms/<name>. */
+export const CONSOLE_FORM_NAMES = ['contact-sales', 'support'] as const;
+export type ConsoleFormName = (typeof CONSOLE_FORM_NAMES)[number];
+
 export const SUPPORT_CATEGORIES = [
   'PRODUCT_ISSUE',
   'BILLING_ISSUE',

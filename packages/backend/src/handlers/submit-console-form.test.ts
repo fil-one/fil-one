@@ -16,8 +16,7 @@ vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
 }));
 vi.mock('../lib/org-profile.ts', () => ({ resolveOrgName }));
 
-import { baseHandler as contactSales } from './submit-console-contact-sales.ts';
-import { baseHandler as supportRequest } from './submit-console-support-request.ts';
+import { baseHandler } from './submit-console-form.ts';
 
 const ORIGINAL_ENV = { ...process.env };
 const RECEIVED = { statusCode: 200, body: JSON.stringify({ status: 'received' }) };
@@ -32,6 +31,11 @@ function event(
     userInfo: { userId: 'any-user', orgId: 'org-1', email: 'login@example.com', ...user },
   }) as AuthenticatedEvent;
 }
+
+const submitTo = (form: string) => (submission: AuthenticatedEvent) =>
+  baseHandler({ ...submission, pathParameters: { form } });
+const contactSales = submitTo('contact-sales');
+const supportRequest = submitTo('support');
 
 /**
  * The org header named an org the caller has no membership row in. `as const`
@@ -55,6 +59,17 @@ describe('console forms', () => {
     vi.restoreAllMocks();
     process.env = { ...ORIGINAL_ENV };
   });
+
+  it.each(['any-unknown-form', 'constructor'])(
+    'answers 404 and writes nothing for a form that does not exist: %s',
+    async (form) => {
+      await expect(submitTo(form)(event({}))).resolves.toMatchObject({
+        statusCode: 404,
+        body: JSON.stringify({ message: 'Unknown form.' }),
+      });
+      expect(attio.assertPerson).not.toHaveBeenCalled();
+    },
+  );
 
   describe('contact sales', () => {
     const body = { name: 'Ada Lovelace', company: 'AE', email: 'ada@example.com', message: 'Hi' };

@@ -16,7 +16,7 @@ describe('submitContactSalesForm', () => {
 
     await expect(submitContactSalesForm(fields)).resolves.toStrictEqual({ status: 'received' });
 
-    expect(apiRequest).toHaveBeenCalledWith('/me/contact-sales', {
+    expect(apiRequest).toHaveBeenCalledWith('/me/forms/contact-sales', {
       method: 'POST',
       body: JSON.stringify(fields),
     });
@@ -27,7 +27,7 @@ describe('submitSupportForm', () => {
   it('posts the categories and message to the support route', async () => {
     await submitSupportForm({ categories: ['PRODUCT_ISSUE'], message: 'Broken' });
 
-    expect(apiRequest).toHaveBeenCalledWith('/me/support-request', {
+    expect(apiRequest).toHaveBeenCalledWith('/me/forms/support', {
       method: 'POST',
       body: JSON.stringify({ categories: ['PRODUCT_ISSUE'], message: 'Broken' }),
     });

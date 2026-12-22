@@ -82,7 +82,7 @@ export async function recordConsoleForm(params: {
     console.log(`[${params.log}] Stage writes no Attio records`, {
       stage: process.env.FILONE_STAGE,
     });
-    return receivedResponse();
+    return buildReceivedResponse();
   }
   let personId: string;
   try {
@@ -100,7 +100,7 @@ export async function recordConsoleForm(params: {
       error: err,
     });
   }
-  return receivedResponse();
+  return buildReceivedResponse();
 }
 
 /** A note line for an answer, or none when the person left it empty. */
@@ -109,7 +109,7 @@ export function answer(label: string, value: string | string[] | undefined): str
   return text ? [`${label}: ${text}`] : [];
 }
 
-function receivedResponse(): APIGatewayProxyStructuredResultV2 {
+function buildReceivedResponse(): APIGatewayProxyStructuredResultV2 {
   return new ResponseBuilder()
     .status(200)
     .body<FormSubmittedResponse>({ status: 'received' })

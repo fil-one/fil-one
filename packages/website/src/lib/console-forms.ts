@@ -1,5 +1,6 @@
 import type {
   ConsoleContactSalesRequest,
+  ConsoleFormName,
   ConsoleSupportRequest,
   FormSubmittedResponse,
 } from '@filone/shared';
@@ -14,15 +15,16 @@ import { apiRequest } from './api.js';
 export function submitContactSalesForm(
   fields: ConsoleContactSalesRequest,
 ): Promise<FormSubmittedResponse> {
-  return apiRequest<FormSubmittedResponse>('/me/contact-sales', {
-    method: 'POST',
-    body: JSON.stringify(fields),
-  });
+  return submitConsoleForm('contact-sales', fields);
 }
 
 /** `email` only for an account without one; the API uses the login's otherwise. */
 export function submitSupportForm(fields: ConsoleSupportRequest): Promise<FormSubmittedResponse> {
-  return apiRequest<FormSubmittedResponse>('/me/support-request', {
+  return submitConsoleForm('support', fields);
+}
+
+function submitConsoleForm(form: ConsoleFormName, fields: object): Promise<FormSubmittedResponse> {
+  return apiRequest<FormSubmittedResponse>(`/me/forms/${form}`, {
     method: 'POST',
     body: JSON.stringify(fields),
   });

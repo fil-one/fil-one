@@ -1795,11 +1795,7 @@ export default $config({
         ],
       },
       // Console forms: a session instead of a spam check, and Attio only.
-      'submit-console-contact-sales': {
-        timeout: '30 seconds',
-        extraLink: [...(attioApiKey ? [attioApiKey] : [])],
-      },
-      'submit-console-support-request': {
+      'submit-console-form': {
         timeout: '30 seconds',
         extraLink: [...(attioApiKey ? [attioApiKey] : [])],
       },

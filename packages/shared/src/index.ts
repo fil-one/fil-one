@@ -77,11 +77,13 @@ export type { PreferencesResponse, UpdatePreferencesRequest } from './api/prefer
 export { UpdatePreferencesSchema } from './api/preferences.ts';
 export type {
   ConsoleContactSalesRequest,
+  ConsoleFormName,
   ConsoleSupportRequest,
   FormSubmittedResponse,
   SupportCategory,
 } from './api/forms.ts';
 export {
+  CONSOLE_FORM_NAMES,
   ConsoleContactSalesRequestSchema,
   ConsoleSupportRequestSchema,
   SUPPORT_CATEGORIES,
