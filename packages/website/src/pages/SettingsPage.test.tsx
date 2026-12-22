@@ -13,6 +13,7 @@ import { ToastProvider } from '../components/Toast/ToastProvider.js';
 
 const mockGetMe = vi.fn();
 const mockGetPreferences = vi.fn();
+const mockUpdatePreferences = vi.fn();
 const mockUpdateProfile = vi.fn();
 const mockUpdateOrg = vi.fn();
 const mockPresignAvatarUpload = vi.fn();
@@ -23,7 +24,7 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   getMe: (...args: unknown[]) => mockGetMe(...args),
   getPreferences: (...args: unknown[]) => mockGetPreferences(...args),
   updateOrg: (...args: unknown[]) => mockUpdateOrg(...args),
-  updatePreferences: vi.fn(),
+  updatePreferences: (...args: unknown[]) => mockUpdatePreferences(...args),
   updateProfile: (...args: unknown[]) => mockUpdateProfile(...args),
   presignAvatarUpload: (...args: unknown[]) => mockPresignAvatarUpload(...args),
 }));
@@ -259,6 +260,21 @@ describe('SettingsPage — the avatar picker', () => {
     expect(screen.queryByLabelText('Change avatar')).not.toBeInTheDocument();
     expect(within(avatarBlock).getByText('Managed by your sign-in provider.')).toBeInTheDocument();
     expect(within(avatarBlock).queryByRole('link')).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsPage: the marketing emails toggle', () => {
+  it('shows the choice the server holds after an update fails', async () => {
+    renderSettings(OrgRole.Admin);
+    const toggle = await screen.findByRole('switch', { name: 'Marketing emails' });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    // The update recorded the opt-in before it failed.
+    mockUpdatePreferences.mockRejectedValue(new Error('any failure'));
+    mockGetPreferences.mockResolvedValue({ marketingEmailsOptedIn: true });
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle).toBeChecked());
   });
 });
 

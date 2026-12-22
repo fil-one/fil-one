@@ -18,6 +18,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 import {
   addMarketingContact,
+  getSuppressedInMarketingGroup,
   isMarketingListSet,
   MARKETING_LIST_ID_PLACEHOLDER,
   subscribeToMarketing,
@@ -194,6 +195,23 @@ describe('subscribeToMarketing', () => {
       status: 500,
     });
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('getSuppressedInMarketingGroup', () => {
+  it('returns the addresses SendGrid finds suppressed in the marketing group', async () => {
+    mockFetch.mockResolvedValue(Response.json(['out@example.com']));
+
+    await expect(
+      getSuppressedInMarketingGroup(['in@example.com', 'out@example.com']),
+    ).resolves.toStrictEqual(['out@example.com']);
+
+    const [url, init] = mockFetch.mock.calls[0]!;
+    expect(url).toBe('https://api.sendgrid.com/v3/asm/groups/any-group/suppressions/search');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(init!.body as string)).toStrictEqual({
+      recipient_emails: ['in@example.com', 'out@example.com'],
+    });
   });
 });
 
