@@ -58,6 +58,31 @@ export function getTrialChangeStripeClient(): Stripe {
   return cachedTrialChangeStripe;
 }
 
+/**
+ * The restricted key used only by the contract conversion function.
+ * Five seconds and no SDK retry, so a call that hangs cannot fill the
+ * function's 60 second limit with retries. The value is read from
+ * ContractConversionStripeKey and is never logged.
+ */
+export const CONTRACT_CONVERSION_STRIPE_TIMEOUT_MS = 5_000;
+
+let cachedContractConversionStripe: Stripe | null = null;
+
+export function getContractConversionStripeClient(): Stripe {
+  if (cachedContractConversionStripe) return cachedContractConversionStripe;
+  const key = Resource.ContractConversionStripeKey.value?.trim();
+  if (!key || key === 'unset') {
+    throw new Error(
+      'Contract conversion is not configured. A required secret is unset, and the switches stay off.',
+    );
+  }
+  cachedContractConversionStripe = new Stripe(key, {
+    timeout: CONTRACT_CONVERSION_STRIPE_TIMEOUT_MS,
+    maxNetworkRetries: 0,
+  });
+  return cachedContractConversionStripe;
+}
+
 export async function updateCustomerMetadata(
   customerId: string,
   metadata: Record<string, string>,

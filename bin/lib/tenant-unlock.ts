@@ -11,6 +11,15 @@ import { SubscriptionStatus } from '@filone/shared';
 import type { TenantSyncOutcome } from '@filone/backend/src/lib/region-helpers.ts';
 
 /**
+ * Shared by the contract unlock and by `unlock-tenants.ts`.
+ *
+ * Both call `isOrgDeletedOrDeleting` before any tenant is changed. The
+ * sentence is the same so a deleting org does not get the "re-run unlock"
+ * instruction, which the deletion guard would refuse.
+ */
+export const DELETING_ORG_TENANT_MESSAGE = 'The org is being deleted, or has no profile.';
+
+/**
  * The orchestrator settings in the deployed Lambda's environment (orchestratorEnv
  * in sst.config.ts) that the status sync reads.
  */

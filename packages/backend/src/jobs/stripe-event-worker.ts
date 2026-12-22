@@ -47,7 +47,9 @@ import {
   syncTenantStatusInProvisionedNetworks,
 } from '../lib/region-helpers.ts';
 import { subscriptionSuperseded } from '../lib/billing-identity.ts';
+import { cardSetupStripe, recordCheckoutCardSetup } from '../lib/contract-card-setup.ts';
 import { getDynamoClient } from '../lib/ddb-client.ts';
+import { holdCreatedInvoice } from '../lib/contract-conversion-invoice-hold.ts';
 import { getStripeClient } from '../lib/stripe-client.ts';
 import {
   GRACE_STATE_PROJECTION,
@@ -64,12 +66,15 @@ import {
   emitInvoicePaid,
 } from '../lib/stripe-webhook-metrics.ts';
 
-export async function handler(event: SQSEvent): Promise<void> {
+export async function handler(
+  event: SQSEvent,
+  context?: { getRemainingTimeInMillis?: () => number },
+): Promise<void> {
   // One message per invocation (batch size 1), so an error escaping this
   // handler returns exactly the failed event to the queue.
   for (const record of event.Records) {
     const stripeEvent = JSON.parse(record.body) as Stripe.Event;
-    await processStripeEvent(stripeEvent);
+    await processStripeEvent(stripeEvent, context);
     await recordEventHandled(stripeEvent);
   }
 }
@@ -97,7 +102,10 @@ async function recordEventHandled(stripeEvent: Stripe.Event): Promise<void> {
   }
 }
 
-async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
+async function processStripeEvent(
+  stripeEvent: Stripe.Event,
+  context?: { getRemainingTimeInMillis?: () => number },
+): Promise<void> {
   switch (stripeEvent.type) {
     case 'customer.subscription.created':
     case 'customer.subscription.updated': {
@@ -135,6 +143,24 @@ async function processStripeEvent(stripeEvent: Stripe.Event): Promise<void> {
       console.log('[stripe-webhook] Trial ending soon for customer:', subscription.customer);
       return;
     }
+    case 'checkout.session.completed': {
+      await recordCheckoutCardSetup({
+        session: stripeEvent.data.object as Stripe.Checkout.Session,
+        now: new Date(),
+        dynamo: getDynamoClient(),
+        billingTableName: Resource.BillingTable.name,
+        stripe: cardSetupStripe(getStripeClient()),
+        enabled: process.env.CONTRACT_CARD_CONVERSION_ENABLED === 'true',
+      });
+      return;
+    }
+    case 'invoice.created':
+      await holdCreatedInvoice(stripeEvent.data.object as Stripe.Invoice, {
+        functionName: process.env.CONTRACT_CONVERSION_FUNCTION_NAME,
+        retrieveSubscription: (id) => getStripeClient().subscriptions.retrieve(id),
+        remainingMs: () => context?.getRemainingTimeInMillis?.(),
+      });
+      return;
     case 'invoice.payment_succeeded': {
       const invoice = stripeEvent.data.object as Stripe.Invoice;
       handlePaymentSucceeded(invoice);

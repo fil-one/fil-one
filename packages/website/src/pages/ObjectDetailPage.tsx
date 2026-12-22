@@ -16,8 +16,8 @@ import { Skeleton } from '../components/Skeleton';
 import { VersionHistoryCard } from '../components/VersionHistoryCard';
 
 import type { S3ObjectVersion, S3Region } from '@filone/shared';
+import { getBucketQueryOptions } from '../lib/bucket-page-queries.js';
 import {
-  bucketQueryOptions,
   removeObjectMetadata,
   isRetentionActive,
   useObjectMetadata,
@@ -62,7 +62,7 @@ export function ObjectDetailPage(props: ObjectDetailPageProps) {
   const { bucketName, region, objectKey, versionId } = props;
   const navigate = useNavigate();
   const { data: metadata, isPending, isError, error } = useObjectMetadata(props);
-  const bucketQuery = useQuery(bucketQueryOptions(bucketName, region));
+  const bucketQuery = useQuery(getBucketQueryOptions(bucketName, region));
   const versionsQuery = useObjectVersions(bucketName, region, objectKey);
   const versions = versionsQuery.data ?? [];
   const versionState = getVersionState(versionsQuery.data, versionId);

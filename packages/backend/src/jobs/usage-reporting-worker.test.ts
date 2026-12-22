@@ -820,7 +820,7 @@ describe('usage-reporting-worker', () => {
     expect(item.lockAction).toEqual({ S: 'skipped:contract' });
   });
 
-  it('skips Stripe when usage is zero, still writes audit', async () => {
+  it('skips Stripe when the period has no samples, still writes audit', async () => {
     mockGetTenantUsageMetrics.mockResolvedValue({ storage: [], egress: [] });
 
     await handler(basePayload);
@@ -831,6 +831,27 @@ describe('usage-reporting-worker', () => {
     expect(putCalls).toHaveLength(1);
     const item = putCalls[0].args[0].input.Item!;
     expect(item.reportedToStripe).toEqual({ BOOL: false });
+  });
+
+  it('reports a zero average to Stripe when every sample in the period is zero', async () => {
+    mockGetTenantUsageMetrics.mockResolvedValue({
+      storage: [{ timestamp: '2024-01-14T00:00:00.000Z', bytesUsed: 0 }],
+      egress: [],
+    });
+
+    await handler(basePayload);
+
+    expect(mockMeterEventsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: { stripe_customer_id: basePayload.stripeCustomerId, value: '0' },
+      }),
+    );
+    const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item!;
+    expect(item).toMatchObject({
+      averageStorageGbUsed: { N: '0' },
+      sampleCount: { N: '1' },
+      reportedToStripe: { BOOL: true },
+    });
   });
 
   it('propagates Stripe API failure', async () => {
