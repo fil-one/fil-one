@@ -17,6 +17,10 @@
        horizontal inset, matching the Input of the same size. */
     @apply h-(--control-height-md) px-3 text-sm;
 
+    &.button--xs {
+      @apply h-(--control-height-xs) px-2 text-xs;
+    }
+
     &.button--sm {
       @apply h-(--control-height-sm) px-2.5 text-xs;
     }
@@ -27,6 +31,9 @@
 
     /* Balanced padding when icon is present */
     &.button--icon-left {
+      &.button--xs {
+        @apply pl-1.5;
+      }
       &.button--sm {
         @apply pl-2;
       }
@@ -39,6 +46,9 @@
     }
 
     &.button--icon-right {
+      &.button--xs {
+        @apply pr-1.5;
+      }
       &.button--sm {
         @apply pr-2;
       }

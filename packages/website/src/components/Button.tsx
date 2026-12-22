@@ -7,7 +7,8 @@ import { Icon as IconComponent, type IconProps } from './Icon';
 import { Spinner } from './Spinner';
 
 export type ButtonVariant = 'primary' | 'ghost' | 'tertiary' | 'destructive' | 'warning';
-export type ButtonSize = 'sm' | 'md' | 'lg';
+/** `xs` is only for an action inside a card row; see DESIGN.md §7. */
+export type ButtonSize = 'xs' | 'sm' | 'md' | 'lg';
 export type ButtonIconPosition = 'left' | 'right';
 
 export type ButtonProps = {
@@ -52,12 +53,14 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
+  xs: 'button--xs',
   sm: 'button--sm',
   md: 'button--md',
   lg: 'button--lg',
 };
 
 const iconSizes: Record<ButtonSize, number> = {
+  xs: 12,
   sm: 14,
   md: 16,
   lg: 18,
