@@ -58,6 +58,15 @@ describe('AddBucketKeyModal — on an iam region', () => {
     );
   });
 
+  it('keeps Create API key disabled when Custom expiry has no date', async () => {
+    renderModal();
+    fireEvent.change(await screen.findByLabelText('Key name'), { target: { value: 'any-key' } });
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom' }));
+
+    expect(screen.getByRole('button', { name: 'Create API key' })).toBeDisabled();
+  });
+
   it('hides the bucket-policy sidebar advice once Service key is chosen', async () => {
     renderModal();
     expect(await screen.findByText(POLICY_SIDEBAR_HEADING)).toBeInTheDocument();

@@ -1,3 +1,4 @@
+import { Input, type InputSize } from './Input.js';
 import { RadioOption } from './RadioOption.js';
 
 export type ExpirationOption = 'never' | '30d' | 'custom';
@@ -7,6 +8,11 @@ type AccessKeyExpirationFieldsProps = {
   customDate: string | null;
   onChange: (value: ExpirationOption) => void;
   onDateChange: (date: string | null) => void;
+  /** Height of the custom date field, matching the other fields in the form. */
+  size?: InputSize;
+  /** Lets the form send focus to the date field when it was left empty. */
+  dateId?: string;
+  dateInvalid?: boolean;
 };
 
 const OPTIONS: { value: ExpirationOption; label: string }[] = [
@@ -20,6 +26,9 @@ export function AccessKeyExpirationFields({
   customDate,
   onChange,
   onDateChange,
+  size = 'md',
+  dateId,
+  dateInvalid,
 }: AccessKeyExpirationFieldsProps) {
   function handleOptionChange(option: ExpirationOption) {
     onChange(option);
@@ -45,13 +54,15 @@ export function AccessKeyExpirationFields({
       </div>
 
       {value === 'custom' && (
-        <input
+        <Input
+          id={dateId}
           type="date"
           aria-label="Custom expiration date"
           value={customDate ?? ''}
           min={new Date().toISOString().split('T')[0]}
-          onChange={(e) => onDateChange(e.target.value || null)}
-          className="mt-1 block w-full rounded-lg border border-zinc-200 p-2.5 text-sm text-zinc-900 focus-visible:outline-2 focus-visible:outline-brand-600"
+          onChange={(date) => onDateChange(date || null)}
+          inputSize={size}
+          invalid={dateInvalid}
         />
       )}
     </div>
