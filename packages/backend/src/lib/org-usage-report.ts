@@ -58,6 +58,7 @@ export async function reportOrgUsage(params: {
     subscriptionId,
     stripeCustomerId,
     averageStorageGbUsed,
+    sampleCount: aggregate.sampleCount,
     meterEventName,
   });
 
@@ -160,10 +161,14 @@ async function reportStorageToStripe(params: {
   subscriptionId: string;
   stripeCustomerId: string;
   averageStorageGbUsed: number;
+  sampleCount: number;
   meterEventName: string;
 }): Promise<{ reported: boolean; customerMissing: boolean }> {
   const { orgId, subscriptionId, stripeCustomerId, averageStorageGbUsed, meterEventName } = params;
-  if (averageStorageGbUsed <= 0) return { reported: false, customerMissing: false };
+  // No samples means the period is unmeasured, so Stripe keeps what it holds.
+  // A measured zero is still sent: the meter bills the last value it received,
+  // and would otherwise invoice an earlier, higher one.
+  if (params.sampleCount === 0) return { reported: false, customerMissing: false };
 
   const stripe = getStripeClient();
   try {

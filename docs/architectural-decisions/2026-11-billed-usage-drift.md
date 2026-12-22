@@ -5,7 +5,7 @@
 
 ## Context
 
-The usage reporting worker sends each org's period-average storage to a Stripe meter that keeps the last value reported in the period ([usage billing ADR](2026-03-usage-based-storage-billing.md)). A failed run costs nothing if a later run in the same period succeeds, yet the current alert, "Usage Reporting Worker - Daily Cron Success", fires on any worker error at any point in the period. It also misses drift that raises no error: a subscription row the scan skips, an average of zero that sends nothing, a missing Stripe customer, or a stale `currentPeriodStart`.
+The usage reporting worker sends each org's period-average storage to a Stripe meter that keeps the last value reported in the period ([usage billing ADR](2026-03-usage-based-storage-billing.md)). A failed run costs nothing if a later run in the same period succeeds, yet the current alert, "Usage Reporting Worker - Daily Cron Success", fires on any worker error at any point in the period. It also misses drift that raises no error: a subscription row the scan skips, a period with no samples that sends nothing, a missing Stripe customer, or a stale `currentPeriodStart`.
 
 What matters is whether the value Stripe will invoice matches the storage the org used, close enough to the period end that the gap will reach the invoice.
 

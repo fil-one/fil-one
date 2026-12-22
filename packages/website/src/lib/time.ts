@@ -11,9 +11,11 @@
 // Countdown — UTC calendar-day difference
 // ---------------------------------------------------------------------------
 
-/** Days remaining until an ISO-8601 timestamp, based on UTC calendar dates. */
-export function daysUntil(isoString: string): number {
-  const now = new Date();
+/**
+ * Days remaining until an ISO-8601 timestamp, based on UTC calendar dates.
+ * `now` is a parameter so callers that take an injected clock can pass it.
+ */
+export function daysUntil(isoString: string, now: Date = new Date()): number {
   const end = new Date(isoString);
   const nowUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const endUTC = Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate());
