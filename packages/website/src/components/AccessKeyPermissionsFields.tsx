@@ -116,13 +116,14 @@ export function AccessKeyPermissionsFields({
 
   return (
     // Pulled out by the rows' own padding, so the headings and checkboxes line up with the field's
-    // label while each row's hover background still has room around its content
+    // label while each row's hover background still has room around its content. The top padding keeps
+    // the focus outline clear of the first heading, and the margin cancels it
     <div
       id={id}
       role="group"
       aria-label="What can this key do?"
       tabIndex={-1}
-      className="-mx-3 flex flex-col gap-4 rounded-lg focus-visible:brand-outline"
+      className="-mx-3 -mt-1 flex flex-col gap-4 rounded-lg pt-1 focus-visible:brand-outline"
       data-testid="access-key-permissions"
     >
       <Section title="Object permissions" testId="permissions-section-object">
