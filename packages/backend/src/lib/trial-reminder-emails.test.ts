@@ -1,10 +1,14 @@
+import { getTrialCapLimits } from '@filone/shared';
 import { describe, expect, it } from 'vitest';
 import { buildTrialReminderEmail } from './trial-reminder-emails.ts';
 import { TRIAL_REMINDERS } from './trial-reminder-schedule.ts';
 
 const context = {
   consoleUrl: 'https://app.filone.com',
+  trialEndsAt: new Date('2026-12-31T10:00:00.000Z'),
   graceEndsAt: new Date('2027-01-07T10:00:00.000Z'),
+  trialCaps: getTrialCapLimits(),
+  startedTrial: true,
 };
 
 describe('buildTrialReminderEmail', () => {
@@ -39,6 +43,33 @@ describe('buildTrialReminderEmail', () => {
     expect(mail.text).toContain('January 7');
     expect(mail.html).toContain('January 7');
   });
+
+  it.each([
+    [true, 'because you started a Fil One trial.'],
+    [false, 'an Owner of a Fil One organization.'],
+  ])('gives the reason for receiving it when startedTrial is %s', (startedTrial, reason) => {
+    const mail = buildTrialReminderEmail('trial_ended', 'owner@example.com', {
+      ...context,
+      startedTrial,
+    });
+    expect(mail.html).toContain(reason);
+  });
+
+  it('dates each phase in the five-days-left table', () => {
+    const mail = buildTrialReminderEmail('five_days_left', 'owner@example.com', context);
+    expect(mail.text).toMatch(
+      /Until December 31 {2}Active trial.*\nDecember 31 to January 7 {2}Grace period.*\nAfter January 7 {2}Disabled/,
+    );
+  });
+
+  it.each(['trial_ended', 'grace_ending'] as const)(
+    '%s promises downloads only while the account is read-only',
+    (reminder) => {
+      const mail = buildTrialReminderEmail(reminder, 'owner@example.com', context);
+      expect(mail.text).toContain('While your account is read-only, you can download your data');
+      expect(`${mail.subject}\n${mail.text}`).not.toMatch(/readable|fully accessible|for now/);
+    },
+  );
 
   it('says a disabled account can be reactivated and nothing was deleted', () => {
     const mail = buildTrialReminderEmail('disabled', 'owner@example.com', context);

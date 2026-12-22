@@ -7,7 +7,7 @@ import {
   UpdateItemCommand,
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
-import { OrgRole, SubscriptionStatus } from '@filone/shared';
+import { OrgRole, SubscriptionStatus, TB_BYTES } from '@filone/shared';
 import type { sendMail } from '../lib/mailer.ts';
 
 vi.mock('sst', () => ({
@@ -294,7 +294,7 @@ describe('sendTrialReminders', () => {
     it('keeps the claim when one Owner gets it and another does not', async () => {
       mockListMembers.mockResolvedValue([
         { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
-        { orgId: 'other-org-owner', userId: 'other-owner', role: OrgRole.Owner },
+        { orgId: 'org-1', userId: 'other-owner', role: OrgRole.Owner },
       ]);
       mockSendMail
         .mockResolvedValueOnce({ sent: true })
@@ -310,6 +310,49 @@ describe('sendTrialReminders', () => {
     });
   });
 
+  it('sends a trial-phase email to the Owners once the member who started the trial has left', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [row({ userId: 'trial-starter' })] });
+    mockReadUserProfile.mockImplementation((userId: string) =>
+      Promise.resolve({ email: `${userId}@example.com` }),
+    );
+    mockListMembers.mockResolvedValue([
+      { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+      { orgId: 'org-1', userId: 'any-admin', role: OrgRole.Admin },
+    ]);
+
+    await sendTrialReminders(HALFWAY);
+
+    expect(mockSendMail.mock.calls.map(([message]) => message)).toMatchObject([
+      {
+        to: 'any-owner@example.com',
+        html: expect.stringContaining('an Owner of a Fil One organization'),
+      },
+    ]);
+  });
+
+  it('records a reminder about a deadline under that deadline', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+
+    await sendTrialReminders(TRIAL_ENDED);
+
+    const sentKey = `trial_ended#${(START + 30 * DAY) / 1000}`;
+    expect(updates()).toMatchObject([
+      { ExpressionAttributeValues: { ':reminder': { SS: [sentKey] }, ':name': { S: sentKey } } },
+    ]);
+  });
+
+  it("names the account's own caps when the row overrides them", async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [row({ trialStorageLimitBytes: 3 * TB_BYTES, trialEgressLimitBytes: 5 * TB_BYTES })],
+    });
+
+    await sendTrialReminders(START);
+
+    expect(mockSendMail.mock.calls.map(([message]) => message.text)).toStrictEqual([
+      expect.stringContaining('3 TB of storage and 5 TB of downloads'),
+    ]);
+  });
+
   it('sends a trial-phase email only to the member who started the trial', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [row({ userId: 'trial-starter' })] });
     mockReadUserProfile.mockImplementation((userId: string) =>
@@ -317,6 +360,7 @@ describe('sendTrialReminders', () => {
     );
     mockListMembers.mockResolvedValue([
       { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+      { orgId: 'org-1', userId: 'trial-starter', role: OrgRole.Admin },
     ]);
 
     await sendTrialReminders(HALFWAY);

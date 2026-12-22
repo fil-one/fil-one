@@ -22,6 +22,16 @@ const inGrace: TrialDates = {
 
 const none = new Set<string>();
 
+function getDueName(...args: Parameters<typeof getDueTrialReminder>) {
+  return getDueTrialReminder(...args)?.reminder;
+}
+
+/** What the row records after this reminder is sent. */
+function getSentKeys(...args: Parameters<typeof getDueTrialReminder>) {
+  const due = getDueTrialReminder(...args);
+  return new Set(due ? [due.sentKey] : []);
+}
+
 describe('getDueTrialReminder', () => {
   it.each([
     ['welcome', START + HOUR],
@@ -29,20 +39,61 @@ describe('getDueTrialReminder', () => {
     ['halfway', START + 15 * DAY + HOUR],
     ['five_days_left', START + 25 * DAY + HOUR],
   ])('sends %s on its day while the trial runs', (reminder, now) => {
-    expect(getDueTrialReminder(trialing, none, now)).toBe(reminder);
+    expect(getDueName(trialing, none, now)).toBe(reminder);
   });
 
   it.each([
     ['the welcome', START + 2 * DAY + HOUR],
     ['halfway', START + 20 * DAY],
   ])('sends nothing once %s is two days stale', (_, now) => {
-    expect(getDueTrialReminder(trialing, none, now)).toBeUndefined();
+    expect(getDueName(trialing, none, now)).toBeUndefined();
   });
 
   it('never sends one already recorded', () => {
-    expect(
-      getDueTrialReminder(trialing, new Set(['halfway']), START + 15 * DAY + HOUR),
-    ).toBeUndefined();
+    expect(getDueName(trialing, new Set(['halfway']), START + 15 * DAY + HOUR)).toBeUndefined();
+  });
+
+  it.each([
+    ['five_days_left', trialing, TRIAL_ENDS - 5 * DAY],
+    ['grace_ending', inGrace, GRACE_ENDS - 48 * HOUR],
+  ])('sends %s for 12 hours after it is due and no longer', (reminder, dates, dueAt) => {
+    expect([
+      getDueName(dates, none, dueAt + 11 * HOUR),
+      getDueName(dates, none, dueAt + 12 * HOUR),
+    ]).toStrictEqual([reminder, undefined]);
+  });
+
+  describe('a trial extended by 14 days', () => {
+    const NEW_END = TRIAL_ENDS + 14 * DAY;
+    const extended: TrialDates = { ...trialing, trialEndsAt: new Date(NEW_END).toISOString() };
+    const extendedInGrace: TrialDates = {
+      ...extended,
+      subscriptionStatus: SubscriptionStatus.GracePeriod,
+    };
+    const canceled: TrialDates = { ...inGrace, subscriptionStatus: SubscriptionStatus.Canceled };
+    const extendedCanceled: TrialDates = {
+      ...extended,
+      subscriptionStatus: SubscriptionStatus.Canceled,
+    };
+
+    it.each([
+      ['five_days_left', trialing, extended, TRIAL_ENDS - 5 * DAY + HOUR],
+      ['trial_ended', trialing, extended, TRIAL_ENDS + HOUR],
+      ['grace_ending', inGrace, extendedInGrace, GRACE_ENDS - 47 * HOUR],
+      ['disabled', canceled, extendedCanceled, GRACE_ENDS + HOUR],
+    ])('gets %s again for its new end', (reminder, before, after, now) => {
+      const sent = getSentKeys(before, none, now);
+
+      expect(getDueName(after, sent, now + 14 * DAY)).toBe(reminder);
+    });
+  });
+
+  it('sends no second five_days_left when the webhook drops the milliseconds of the trial end', () => {
+    const withMs: TrialDates = { ...trialing, trialEndsAt: '2026-12-31T10:00:00.789Z' };
+    const withoutMs: TrialDates = { ...trialing, trialEndsAt: '2026-12-31T10:00:00.000Z' };
+    const now = TRIAL_ENDS - 5 * DAY + HOUR;
+
+    expect(getDueName(withoutMs, getSentKeys(withMs, none, now), now)).toBeUndefined();
   });
 
   describe('two reminders fresh at once', () => {
@@ -54,12 +105,12 @@ describe('getDueTrialReminder', () => {
     const bothDue = TRIAL_ENDS - 5 * DAY + HOUR;
 
     it('sends the later one', () => {
-      expect(getDueTrialReminder(shortTrial, none, bothDue)).toBe('five_days_left');
+      expect(getDueName(shortTrial, none, bothDue)).toBe('five_days_left');
     });
 
     it('never sends the earlier one on a later run', () => {
       expect(
-        getDueTrialReminder(shortTrial, new Set(['five_days_left']), bothDue + HOUR),
+        getDueName(shortTrial, getSentKeys(shortTrial, none, bothDue), bothDue + HOUR),
       ).toBeUndefined();
     });
   });
@@ -70,19 +121,19 @@ describe('getDueTrialReminder', () => {
       trialEndsAt: new Date(START + 44 * DAY).toISOString(),
     };
 
-    expect(getDueTrialReminder(extended, none, START + 22 * DAY + HOUR)).toBe('halfway');
+    expect(getDueName(extended, none, START + 22 * DAY + HOUR)).toBe('halfway');
   });
 
   it('falls back to 30 days before the end when the start date is missing', () => {
     const { trialStartedAt: _, ...noStart } = trialing;
-    expect(getDueTrialReminder(noStart, none, START + HOUR)).toBe('welcome');
+    expect(getDueName(noStart, none, START + HOUR)).toBe('welcome');
   });
 
   it.each([
     ['still trialing, before Stripe moves it', trialing],
     ['in its grace period', inGrace],
   ])('sends trial_ended once the trial ends on a row %s', (_, dates) => {
-    expect(getDueTrialReminder(dates, none, TRIAL_ENDS + HOUR)).toBe('trial_ended');
+    expect(getDueName(dates, none, TRIAL_ENDS + HOUR)).toBe('trial_ended');
   });
 
   describe('a trial canceled with less than 48 hours of grace left after its end', () => {
@@ -93,18 +144,22 @@ describe('getDueTrialReminder', () => {
     };
 
     it('sends grace_ending 48 hours before the grace ends', () => {
-      expect(getDueTrialReminder(lateCancel, none, TRIAL_ENDS - DAY + HOUR)).toBe('grace_ending');
+      expect(getDueName(lateCancel, none, TRIAL_ENDS - DAY + HOUR)).toBe('grace_ending');
     });
 
     it('sends no trial_ended after it', () => {
       expect(
-        getDueTrialReminder(lateCancel, new Set(['grace_ending']), TRIAL_ENDS + HOUR),
+        getDueName(
+          lateCancel,
+          getSentKeys(lateCancel, none, TRIAL_ENDS - DAY + HOUR),
+          TRIAL_ENDS + HOUR,
+        ),
       ).toBeUndefined();
     });
   });
 
   it('sends grace_ending 48 hours before the grace period ends', () => {
-    expect(getDueTrialReminder(inGrace, none, GRACE_ENDS - 48 * HOUR + HOUR)).toBe('grace_ending');
+    expect(getDueName(inGrace, none, GRACE_ENDS - 48 * HOUR + HOUR)).toBe('grace_ending');
   });
 
   it('sends disabled once the enforcer cancels the trial', () => {
@@ -112,7 +167,7 @@ describe('getDueTrialReminder', () => {
       ...inGrace,
       subscriptionStatus: SubscriptionStatus.Canceled,
     };
-    expect(getDueTrialReminder(canceled, none, GRACE_ENDS + 9 * HOUR)).toBe('disabled');
+    expect(getDueName(canceled, none, GRACE_ENDS + 9 * HOUR)).toBe('disabled');
   });
 
   it('sends nothing to an org that upgraded', () => {
@@ -120,7 +175,7 @@ describe('getDueTrialReminder', () => {
       ...trialing,
       subscriptionStatus: SubscriptionStatus.Active,
     };
-    expect(getDueTrialReminder(active, none, START + 15 * DAY + HOUR)).toBeUndefined();
+    expect(getDueName(active, none, START + 15 * DAY + HOUR)).toBeUndefined();
   });
 
   describe("a paid plan's grace period, on a row that kept its trial end", () => {
@@ -131,17 +186,17 @@ describe('getDueTrialReminder', () => {
     };
 
     it('gets no grace_ending', () => {
-      expect(getDueTrialReminder(paidGrace, none, paidGraceEnds - 47 * HOUR)).toBeUndefined();
+      expect(getDueName(paidGrace, none, paidGraceEnds - 47 * HOUR)).toBeUndefined();
     });
 
     it('gets no disabled once canceled', () => {
       const paidCanceled = { ...paidGrace, subscriptionStatus: SubscriptionStatus.Canceled };
 
-      expect(getDueTrialReminder(paidCanceled, none, paidGraceEnds + HOUR)).toBeUndefined();
+      expect(getDueName(paidCanceled, none, paidGraceEnds + HOUR)).toBeUndefined();
     });
   });
 
   it('sends nothing for an unreadable end date', () => {
-    expect(getDueTrialReminder({ ...trialing, trialEndsAt: 'soon' }, none, START)).toBeUndefined();
+    expect(getDueName({ ...trialing, trialEndsAt: 'soon' }, none, START)).toBeUndefined();
   });
 });

@@ -1,4 +1,5 @@
-import { OrgRole, SubscriptionStatus } from '@filone/shared';
+import { getTrialCapLimits, OrgRole, SubscriptionStatus } from '@filone/shared';
+import type { UsageLimits } from '@filone/shared';
 import { sendMail } from '../lib/mailer.ts';
 import { listMembers } from '../lib/org-membership.ts';
 import { isOrgDeletedOrDeleting } from '../lib/org-profile.ts';
@@ -9,6 +10,7 @@ import {
 } from '../lib/subscription-store.ts';
 import { buildTrialReminderEmail } from '../lib/trial-reminder-emails.ts';
 import {
+  type DueTrialReminder,
   getDueTrialReminder,
   getGraceEndsAt,
   type TrialDates,
@@ -25,14 +27,17 @@ const LOG = `[${JOB}]`;
  *
  * Runs hourly. Each run scans the billing rows that started a trial, works out
  * which email each is owed (lib/trial-reminder-schedule.ts), and sends it. The
- * trial-phase emails go to the member who started the trial. The notices about
- * losing access go to the org's current Owners, who are the ones who can act on
- * them, and to the member who started the trial when the org has no Owner.
+ * trial-phase emails go to the member who started the trial, or to the org's
+ * current Owners once that person has left. The notices about losing access go to
+ * the Owners, who are the ones who can act on them. An org with no Owner falls
+ * back to whoever started the trial.
  *
  * Every send is recorded on the row, in `trialRemindersSent`, before it goes
  * out: the conditional write is what keeps two runs, or a retried one, from
- * sending the same email twice. A send SendGrid refuses gives the claim back so
- * the next run tries again.
+ * sending the same email twice. When no copy is confirmed sent, the claim is given
+ * back so the next run tries again. That includes a request that timed out, which
+ * SendGrid may have accepted, so a retry can deliver a second copy: better than a
+ * customer missing the notice.
  *
  * An org that upgraded is `active` and drops out of the schedule; an org being
  * deleted is skipped here and by the scan.
@@ -46,6 +51,7 @@ const SCAN_FILTER = `sk = :sk
 interface Candidate extends ScannedSubscription, TrialDates {
   userId: string;
   sent: Set<string>;
+  trialCaps: UsageLimits;
 }
 
 export type ReminderOutcome =
@@ -112,8 +118,9 @@ const OWNER_NOTICES: ReadonlySet<TrialReminder> = new Set([
 ]);
 
 async function processCandidate(candidate: Candidate, now: number): Promise<ReminderOutcome> {
-  const reminder = getDueTrialReminder(candidate, candidate.sent, now);
-  if (!reminder) return 'not_due';
+  const due = getDueTrialReminder(candidate, candidate.sent, now);
+  if (!due) return 'not_due';
+  const { reminder } = due;
 
   if (await isOrgDeletedOrDeleting(candidate.orgId)) return 'org_deleting';
 
@@ -127,14 +134,17 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     return 'no_email';
   }
 
-  if (!(await claim(candidate, reminder))) return 'claim_refused';
+  if (!(await claim(candidate, due))) return 'claim_refused';
 
   const results = [];
   for (const recipient of recipients) {
     const result = await sendMail(
       buildTrialReminderEmail(reminder, recipient.email, {
         consoleUrl: process.env.WEBSITE_URL,
+        trialEndsAt: new Date(candidate.trialEndsAt),
         graceEndsAt: new Date(getGraceEndsAt(candidate)),
+        trialCaps: candidate.trialCaps,
+        startedTrial: recipient.userId === candidate.userId,
       }),
       {
         source: JOB,
@@ -155,21 +165,22 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     return 'stage_sends_no_mail';
   }
 
-  await release(candidate, reminder);
+  await release(candidate, due);
   return 'send_failed';
 }
 
-/** Who this reminder goes to, with an address each, as `OWNER_NOTICES` sets out. */
+/** Who this reminder goes to, with an address each, as the job's comment sets out. */
 async function getRecipients(
   candidate: Candidate,
   reminder: TrialReminder,
 ): Promise<{ userId: string; email: string }[]> {
-  const ownerIds = OWNER_NOTICES.has(reminder)
-    ? (await listMembers(candidate.orgId))
-        .filter((member) => member.role === OrgRole.Owner)
-        .map((member) => member.userId)
-    : [];
-  const userIds = ownerIds.length > 0 ? ownerIds : [candidate.userId];
+  const members = await listMembers(candidate.orgId);
+  const ownerIds = members
+    .filter((member) => member.role === OrgRole.Owner)
+    .map((member) => member.userId);
+  const isStarterMember = members.some((member) => member.userId === candidate.userId);
+  const goesToOwners = OWNER_NOTICES.has(reminder) || !isStarterMember;
+  const userIds = goesToOwners && ownerIds.length > 0 ? ownerIds : [candidate.userId];
 
   const recipients: { userId: string; email: string }[] = [];
   for (const userId of userIds) {
@@ -186,7 +197,7 @@ async function getRecipients(
  * upgraded, reactivated or had its trial extended while earlier orgs were
  * processed. The next run decides again from the row as it now stands.
  */
-async function claim(candidate: Candidate, reminder: TrialReminder): Promise<boolean> {
+async function claim(candidate: Candidate, { sentKey }: DueTrialReminder): Promise<boolean> {
   const { gracePeriodEndsAt } = candidate;
   const result = await updateSubscription(candidate, {
     UpdateExpression: 'ADD trialRemindersSent :reminder SET trialReminderSentAt = :now',
@@ -199,8 +210,8 @@ async function claim(candidate: Candidate, reminder: TrialReminder): Promise<boo
         : 'attribute_not_exists(gracePeriodEndsAt)',
     ].join(' AND '),
     ExpressionAttributeValues: {
-      ':reminder': { SS: [reminder] },
-      ':name': { S: reminder },
+      ':reminder': { SS: [sentKey] },
+      ':name': { S: sentKey },
       ':now': { S: new Date().toISOString() },
       ':status': { S: candidate.subscriptionStatus },
       ':trialEndsAt': { S: candidate.trialEndsAt },
@@ -212,10 +223,10 @@ async function claim(candidate: Candidate, reminder: TrialReminder): Promise<boo
 }
 
 /** Gives a claim back after a failed send, so the next run retries it. */
-async function release(candidate: Candidate, reminder: TrialReminder): Promise<void> {
+async function release(candidate: Candidate, { sentKey }: DueTrialReminder): Promise<void> {
   await updateSubscription(candidate, {
     UpdateExpression: 'DELETE trialRemindersSent :reminder',
-    ExpressionAttributeValues: { ':reminder': { SS: [reminder] } },
+    ExpressionAttributeValues: { ':reminder': { SS: [sentKey] } },
     tolerateMissingRow: true,
   });
 }
@@ -240,6 +251,10 @@ function toCandidate(
     gracePeriodEndsAt:
       typeof record.gracePeriodEndsAt === 'string' ? record.gracePeriodEndsAt : undefined,
     sent: toSet(record.trialRemindersSent),
+    trialCaps: getTrialCapLimits({
+      trialStorageLimitBytes: toNumber(record.trialStorageLimitBytes),
+      trialEgressLimitBytes: toNumber(record.trialEgressLimitBytes),
+    }),
   };
 }
 
@@ -247,4 +262,8 @@ function toCandidate(
 function toSet(value: unknown): Set<string> {
   if (value instanceof Set) return new Set([...value].filter((v) => typeof v === 'string'));
   return new Set();
+}
+
+function toNumber(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined;
 }

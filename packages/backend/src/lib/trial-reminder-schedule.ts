@@ -8,7 +8,8 @@ import { TRIAL_DURATION_DAYS, TRIAL_GRACE_DAYS } from '@filone/shared/src/consta
  * welcome and setup-help emails HubSpot sent. Change a day here and change the
  * Trial page (and its LLM mirrors) with it.
  *
- * Pure: the job hands in the row's dates and the clock, and gets back a name.
+ * Pure: the job hands in the row's dates and the clock, and gets back the
+ * reminder and the key to record it under.
  */
 
 export const TRIAL_REMINDERS = [
@@ -32,7 +33,15 @@ const DAY_MS = 24 * HOUR_MS;
  * welcome to someone three weeks into their trial, or a backlog of every
  * reminder a mid-trial org has already had from HubSpot.
  */
-export const REMINDER_FRESH_FOR_MS = 2 * DAY_MS;
+const REMINDER_FRESH_FOR_MS = 2 * DAY_MS;
+
+/**
+ * The same limit for an email that counts down to a deadline ("5 days left",
+ * "ends in 48 hours"), whose wording is wrong once it is much later than that.
+ */
+const COUNTDOWN_FRESH_FOR_MS = 12 * HOUR_MS;
+
+const COUNTDOWN_REMINDERS: ReadonlySet<TrialReminder> = new Set(['five_days_left', 'grace_ending']);
 
 /**
  * Slack on the trial-grace test below. A trial's grace is dated from when Stripe
@@ -48,8 +57,13 @@ export interface TrialDates {
   gracePeriodEndsAt?: string | undefined;
 }
 
-interface Due {
+export interface DueTrialReminder {
   reminder: TrialReminder;
+  /** What the row records once this is sent; `sent` holds these. */
+  sentKey: string;
+}
+
+interface Due extends DueTrialReminder {
   dueAt: number;
 }
 
@@ -59,21 +73,34 @@ interface Due {
  * Only the latest reminder due so far can go out: once a later one is due, an
  * earlier one it overtook (a missed run straddling days 0 and 4, say) is never
  * sent, on this run or the next. A reminder already in `sent`, or due longer ago
- * than `REMINDER_FRESH_FOR_MS`, is not sent either.
+ * than it stays fresh for, is not sent either.
  */
 export function getDueTrialReminder(
   dates: TrialDates,
   sent: ReadonlySet<string>,
   now: number,
-): TrialReminder | undefined {
+): DueTrialReminder | undefined {
   const latest = buildSchedule(dates)
     .filter(({ dueAt }) => dueAt <= now)
     .sort((a, b) => a.dueAt - b.dueAt)
     .at(-1);
-  if (!latest || sent.has(latest.reminder) || now >= latest.dueAt + REMINDER_FRESH_FOR_MS) {
+  if (!latest || sent.has(latest.sentKey) || now >= latest.dueAt + getFreshForMs(latest.reminder)) {
     return undefined;
   }
-  return latest.reminder;
+  return { reminder: latest.reminder, sentKey: latest.sentKey };
+}
+
+function getFreshForMs(reminder: TrialReminder): number {
+  return COUNTDOWN_REMINDERS.has(reminder) ? COUNTDOWN_FRESH_FOR_MS : REMINDER_FRESH_FOR_MS;
+}
+
+/**
+ * The key for a reminder about a deadline: its name and that deadline, so an
+ * extended trial gets the reminder again for its new end. Whole seconds, because
+ * the row's dates lose their milliseconds when the Stripe webhook rewrites them.
+ */
+function buildDeadlineKey(reminder: TrialReminder, deadline: number): string {
+  return `${reminder}#${Math.floor(deadline / 1000)}`;
 }
 
 /** The reminders this row is eligible for. */
@@ -93,12 +120,20 @@ function buildSchedule(dates: TrialDates): Due[] {
       // has not moved yet is in its grace period in all but name.
       return (
         [
-          { reminder: 'welcome', dueAt: trialStart },
-          { reminder: 'setup_help', dueAt: trialStart + 4 * DAY_MS },
+          { reminder: 'welcome', sentKey: 'welcome', dueAt: trialStart },
+          { reminder: 'setup_help', sentKey: 'setup_help', dueAt: trialStart + 4 * DAY_MS },
           // Halfway through the trial as it now stands, so an extended trial is not told it is
           // halfway too early
-          { reminder: 'halfway', dueAt: trialStart + (trialEnds - trialStart) / 2 },
-          { reminder: 'five_days_left', dueAt: trialEnds - 5 * DAY_MS },
+          {
+            reminder: 'halfway',
+            sentKey: 'halfway',
+            dueAt: trialStart + (trialEnds - trialStart) / 2,
+          },
+          {
+            reminder: 'five_days_left',
+            sentKey: buildDeadlineKey('five_days_left', trialEnds),
+            dueAt: trialEnds - 5 * DAY_MS,
+          },
           ...getGraceReminders(trialEnds, graceEnds),
         ] satisfies Due[]
       ).filter(({ reminder, dueAt }) => isGraceReminder(reminder) || dueAt < trialEnds);
@@ -106,7 +141,15 @@ function buildSchedule(dates: TrialDates): Due[] {
       return isTrialGrace(trialEnds, graceEnds) ? getGraceReminders(trialEnds, graceEnds) : [];
     case SubscriptionStatus.Canceled:
       // Canceled by the grace-period enforcer once the trial's grace ran out.
-      return isTrialGrace(trialEnds, graceEnds) ? [{ reminder: 'disabled', dueAt: graceEnds }] : [];
+      return isTrialGrace(trialEnds, graceEnds)
+        ? [
+            {
+              reminder: 'disabled',
+              sentKey: buildDeadlineKey('disabled', graceEnds),
+              dueAt: graceEnds,
+            },
+          ]
+        : [];
     default:
       // Active, past due, anything else: an org that upgraded gets nothing more.
       return [];
@@ -114,17 +157,21 @@ function buildSchedule(dates: TrialDates): Due[] {
 }
 
 function getGraceReminders(trialEnds: number, graceEnds: number): Due[] {
-  const graceEndingDueAt = graceEnds - 48 * HOUR_MS;
+  const graceEnding: Due = {
+    reminder: 'grace_ending',
+    sentKey: buildDeadlineKey('grace_ending', graceEnds),
+    dueAt: graceEnds - 48 * HOUR_MS,
+  };
   // A trial canceled in its last days has a grace period that ends within 48 hours of the
   // trial: the final notice is then the only one worth sending, and it goes out first.
-  if (graceEndingDueAt <= trialEnds) {
-    return graceEndingDueAt < graceEnds
-      ? [{ reminder: 'grace_ending', dueAt: graceEndingDueAt }]
-      : [];
-  }
+  if (graceEnding.dueAt <= trialEnds) return [graceEnding];
   return [
-    { reminder: 'trial_ended', dueAt: trialEnds },
-    { reminder: 'grace_ending', dueAt: graceEndingDueAt },
+    {
+      reminder: 'trial_ended',
+      sentKey: buildDeadlineKey('trial_ended', trialEnds),
+      dueAt: trialEnds,
+    },
+    graceEnding,
   ];
 }
 

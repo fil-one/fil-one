@@ -1852,7 +1852,7 @@ export default $config({
     // sent through SendGrid. `SendGridApiKey` exists on
     // staging and production alone; every other stage sends nothing.
     // `WEBSITE_URL` is the console origin the emails link to. `OrgTable` names
-    // the current Owners, who get the notices about losing access.
+    // the current members, who decide the recipients.
     const trialReminderSender = createFn('TrialReminderSender', {
       handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
       link: [billingTable, userInfoTable, orgTable, ...(sendGridApiKey ? [sendGridApiKey] : [])],
