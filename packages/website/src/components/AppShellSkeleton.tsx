@@ -2,12 +2,10 @@ import { Skeleton } from './Skeleton.js';
 
 /**
  * Placeholder nav rows per group. The real count depends on `/me`, which has
- * not answered: most entries need a permission, and Bucket Intelligence needs
- * the allowlist. These are the rows an Owner off the allowlist sees (Dashboard,
- * Buckets and API Keys, then Members, Billing and Audit log), because whoever
- * creates an organization is its Owner and Bucket Intelligence is open only to
- * allowlisted accounts. Other callers see a different count, so for them the
- * list grows or shrinks when the real sidebar lands.
+ * not answered: most entries need a permission. These are the rows an Owner
+ * sees (Dashboard, Buckets and API Keys, then Members, Billing and Audit log),
+ * because whoever creates an organization is its Owner. Other roles see fewer,
+ * so for them the list shrinks when the real sidebar lands.
  */
 const NAV_GROUP_ROWS = [3, 3] as const;
 
