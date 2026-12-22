@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiErrorCode, OrgRole, S3Region } from '@filone/shared';
@@ -6,6 +6,8 @@ import type { ListBucketsResponse } from '@filone/shared';
 
 import { ANALYTICS_CONCURRENCY } from '../components/BucketStorageLine.js';
 import { ToastProvider } from '../components/Toast/ToastProvider.js';
+import { EMPTY_COLD_RECORD } from '../lib/cold-storage-files.js';
+import { resetPrototype, setColdRecord } from '../lib/cold-storage-prototype.js';
 import { seedPermissions } from '../lib/test-permissions.js';
 import { BucketsPage } from './BucketsPage.js';
 
@@ -60,6 +62,10 @@ const EMPTY_LISTING = '<ListVersionsResult><IsTruncated>false</IsTruncated></Lis
 const ONE_OBJECT_LISTING =
   '<ListVersionsResult><IsTruncated>true</IsTruncated><Version><Key>photo.jpg</Key>' +
   '<VersionId>null</VersionId><IsLatest>true</IsLatest><Size>10</Size></Version></ListVersionsResult>';
+// At 128 KB or more, so a freeze rule takes the file.
+const ONE_FREEZABLE_OBJECT_LISTING =
+  '<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>any-file.bin</Key>' +
+  '<LastModified>2026-01-01T00:00:00Z</LastModified><Size>200000</Size></Contents></ListBucketResult>';
 
 function mockBucketListing(xml: string) {
   mockExecutePresignedUrl.mockResolvedValue({ text: () => Promise.resolve(xml) });
@@ -283,6 +289,48 @@ describe('BucketsPage', () => {
 
     expect(await screen.findByRole('menuitem', { name: 'Browse objects' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: 'Delete bucket' })).not.toBeInTheDocument();
+  });
+});
+
+describe('BucketsPage cold storage prototype', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    // A rule over the whole bucket, old enough that its first daily run has passed.
+    setColdRecord('my-bucket', S3Region.EuWest1, {
+      ...EMPTY_COLD_RECORD,
+      policies: [{ prefix: '', createdAt: 0 }],
+    });
+  });
+
+  afterEach(() => resetPrototype());
+
+  it('ends the freeze rule when every file is restored permanently', async () => {
+    mockApiResponses();
+    mockBucketListing(ONE_FREEZABLE_OBJECT_LISTING);
+    renderPage();
+    expect(await screen.findByTestId('cold-storage-badge')).toHaveTextContent('Frozen');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Restore all files' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Permanently/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Unfreeze 1 file' }));
+
+    await waitFor(() => expect(screen.queryByTestId('cold-storage-badge')).not.toBeInTheDocument());
+  });
+
+  it('shows a bucket recreated under a deleted name as not frozen', async () => {
+    mockApiResponses();
+    renderPage();
+    expect(await screen.findByTestId('cold-storage-badge')).toHaveTextContent('Frozen');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete bucket' }));
+    fireEvent.click(await enabledDeleteButton());
+    await screen.findByText('Bucket "my-bucket" deleted');
+
+    // The refetch after the delete lists the same name again, as a recreated bucket would be.
+    expect(await screen.findByTestId('bucket-row')).toBeInTheDocument();
+    expect(screen.queryByTestId('cold-storage-badge')).not.toBeInTheDocument();
   });
 });
 

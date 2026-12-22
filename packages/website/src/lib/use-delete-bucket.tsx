@@ -7,6 +7,7 @@ import { Link as ExternalLink } from '../components/Link';
 import { useToast } from '../components/Toast';
 import { apiRequest } from './api.js';
 import { executePresignedUrl, parseListObjectVersionsResponse } from './aurora-s3.js';
+import { forgetBucket } from './cold-storage-prototype.js';
 import { batchPresign } from './use-presign.js';
 import { queryKeys } from './query-client.js';
 import { useHasPermission } from './use-permissions.js';
@@ -123,7 +124,9 @@ export function useDeleteBucket() {
         `/buckets/${encodeURIComponent(bucketName)}?region=${encodeURIComponent(region)}`,
         { method: 'DELETE' },
       ),
-    onSuccess: (_, { bucketName }) => {
+    onSuccess: (_, { bucketName, region }) => {
+      // Cold storage prototype: a new bucket under this name must not start out frozen.
+      forgetBucket(bucketName, region);
       // Optimistically remove from cache, then confirm with a background refetch. Spread `old`:
       // this updater owns `buckets` only, and rebuilding the object would drop
       // `unavailableRegions`, making the degraded-regions banner vanish on any delete.

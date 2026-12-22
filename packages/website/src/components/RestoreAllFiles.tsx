@@ -30,7 +30,8 @@ export function useRestoreAll() {
       setTarget({
         bucketName,
         region,
-        scopes: [{ id: 'bucket', label: 'All frozen files', versions: cold }],
+        // The `''` prefix is the whole bucket, so a permanent restore ends its freeze rules too.
+        scopes: [{ id: 'bucket', label: 'All frozen files', prefix: '', versions: cold }],
       });
     } catch {
       toast.error(`Couldn’t load the files in ${bucketName}`);
