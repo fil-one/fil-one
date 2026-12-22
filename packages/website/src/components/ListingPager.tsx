@@ -22,7 +22,8 @@ export type ListingPagerProps = {
 };
 
 /**
- * Previous and next for a list whose source hands out one page at a time.
+ * Previous and next for a list shown one page at a time, whether its source
+ * hands out pages or the caller holds the whole list and slices it.
  *
  * There are no page numbers: a cursor-paged source such as an S3 listing knows
  * only whether a next page exists, so the label gives the rows on screen, and

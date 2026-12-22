@@ -194,8 +194,8 @@ function useBucketQueries({
     // serving a disabled query's cached rows, so a mid-session downgrade would
     // leave the key metadata in the tab and its count until the page reloaded.
     accessKeys: mayListKeys ? (accessKeysQuery.data?.keys ?? []) : [],
-    // A disabled query stays pending forever, which would spin the tab's
-    // spinner for a role that is never going to get an answer.
+    // A disabled query stays pending forever, which would leave the tab's
+    // skeleton up for a role that is never going to get an answer.
     accessKeysLoading: mayListKeys && accessKeysQuery.isPending,
   };
 }

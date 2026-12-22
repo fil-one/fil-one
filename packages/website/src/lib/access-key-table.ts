@@ -69,6 +69,17 @@ export function filterAccessKeys(keys: AccessKey[], filters: AccessKeyFilters): 
 }
 
 /**
+ * The keys with the newest first, so a key just created leads the first page.
+ * The API lists them by an ID the storage provider assigns, which says nothing
+ * about age. Returns a new array: the one passed in is often the query cache's.
+ */
+export function sortAccessKeysNewestFirst(keys: readonly AccessKey[]): AccessKey[] {
+  // Parsed rather than compared as text: each storage provider writes its own
+  // date, and two may differ in precision or offset.
+  return [...keys].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+/**
  * Distinct regions present in `keys`, ordered by their human-readable label.
  * The region filter is only worth showing when this returns more than one.
  */

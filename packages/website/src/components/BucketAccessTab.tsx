@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import type { AccessKey, ListAccessKeysResponse, S3Region } from '@filone/shared';
 
+import { sortAccessKeysNewestFirst } from '../lib/access-key-table.js';
 import { apiRequest } from '../lib/api.js';
 import { queryKeys } from '../lib/query-client.js';
 import { useHasPermission } from '../lib/use-permissions.js';
@@ -60,7 +61,10 @@ function KeysSection({
   onCreateOpen: () => void;
   onRequestDelete: (id: string) => void;
 }) {
-  const { pageItems, paging } = useClientPages(accessKeys, KEYS_PAGE_SIZE);
+  const { pageItems, paging } = useClientPages(
+    sortAccessKeysNewestFirst(accessKeys),
+    KEYS_PAGE_SIZE,
+  );
   const pageScroll = useListingPageScroll(paging);
 
   if (loading) {

@@ -169,6 +169,18 @@ describe('BucketAccessTab paging', () => {
     });
   });
 
+  it('shows the newest key on the first page, wherever the API lists it', () => {
+    const newest = key({
+      id: 'newest',
+      keyName: 'newest key',
+      createdAt: '2027-01-01T00:00:00Z',
+    });
+
+    renderTab({ accessKeys: [...overOnePage, newest] });
+
+    expect(screen.getAllByTestId('access-key-row')[0]).toHaveTextContent('newest key');
+  });
+
   it('shows the rest of the keys on the next page', () => {
     renderTab({ accessKeys: overOnePage });
 

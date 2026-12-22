@@ -11,6 +11,7 @@ import {
   filterAccessKeys,
   hasActiveAccessKeyFilters,
   shouldShowAccessKeyControls,
+  sortAccessKeysNewestFirst,
 } from './access-key-table.js';
 
 function serviceKey(overrides: Partial<ServiceAccessKey>): ServiceAccessKey {
@@ -66,6 +67,37 @@ describe('hasActiveAccessKeyFilters', () => {
     ['type', { type: 'principal' }],
   ] as const)('counts a %s filter as narrowing the list', (_name, change) => {
     expect(hasActiveAccessKeyFilters({ ...EMPTY_ACCESS_KEY_FILTERS, ...change })).toBe(true);
+  });
+});
+
+describe('sortAccessKeysNewestFirst', () => {
+  const older = serviceKey({ keyName: 'older', createdAt: '2026-01-01T00:00:00Z' });
+  const newer = serviceKey({ keyName: 'newer', createdAt: '2026-02-01T00:00:00Z' });
+
+  it('puts the most recently created key first', () => {
+    expect(keyNames(sortAccessKeysNewestFirst([older, newer]))).toStrictEqual(['newer', 'older']);
+  });
+
+  it('orders by the moment, not the text, when the dates carry different offsets', () => {
+    // 23:00 UTC the day before, though its text sorts after the other date.
+    const earlierMoment = serviceKey({
+      keyName: 'earlier moment',
+      createdAt: '2026-01-02T01:00:00+02:00',
+    });
+    const laterMoment = serviceKey({ keyName: 'later moment', createdAt: '2026-01-02T00:30:00Z' });
+
+    expect(keyNames(sortAccessKeysNewestFirst([earlierMoment, laterMoment]))).toStrictEqual([
+      'later moment',
+      'earlier moment',
+    ]);
+  });
+
+  it('leaves the list it was given in its own order', () => {
+    const keys = [older, newer];
+
+    sortAccessKeysNewestFirst(keys);
+
+    expect(keyNames(keys)).toStrictEqual(['older', 'newer']);
   });
 });
 
