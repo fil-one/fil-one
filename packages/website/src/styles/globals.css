@@ -74,6 +74,9 @@
   /* Height of every control a user clicks or types into (Button, SplitButton,
      Input, Select), so a button beside an input lines up exactly. Padding sets
      only the horizontal inset; see DESIGN.md §7. */
+  /* xs is for an action inside a card row (Needs attention, setup steps),
+     never beside an Input or Select, which have no xs. */
+  --control-height-xs: 28px;
   --control-height-sm: 32px;
   --control-height-md: 36px;
   --control-height-lg: 44px;

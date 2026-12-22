@@ -33,9 +33,9 @@
     "@filone/shared": "workspace:*"
   },
   "devDependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1189.0",
-    "@aws-sdk/client-lambda": "^3.1189.0",
-    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-lambda": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1193.0",
     "@filone/oxlint-rules": "workspace:*",
     "@playwright/test": "^1.65.1",
     "@pulumi/aws": "^7.53.0",
@@ -45,7 +45,7 @@
     "constructs": "^10.8.1",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.0",
-    "oxfmt": "^0.82.0",
+    "oxfmt": "^0.83.0",
     "oxlint": "^1.97.0",
     "oxlint-plugin-complexity": "^4.2.0",
     "oxlint-tsgolint": "^7.0.2009",
