@@ -25,6 +25,7 @@ import {
   clearHiddenAccessKeyFilters,
   filterAccessKeys,
   shouldShowAccessKeyControls,
+  sortAccessKeysNewestFirst,
 } from '../lib/access-key-table.js';
 import { apiRequest } from '../lib/api.js';
 import { useClientPages } from '../lib/use-client-pages.js';
@@ -93,7 +94,9 @@ function AccessKeysTab({
   // there are no controls, so nothing narrows it; above it, a filter the
   // toolbar hides (the last expired key deleted, say) stops narrowing it.
   const appliedFilters = clearHiddenAccessKeyFilters(keys, filters);
-  const shownKeys = showControls ? filterAccessKeys(keys, appliedFilters) : keys;
+  const shownKeys = sortAccessKeysNewestFirst(
+    showControls ? filterAccessKeys(keys, appliedFilters) : keys,
+  );
   // A hidden filter is cleared, not just ignored, so it cannot come back set
   // when its control reappears (a new personal key after the last was deleted).
   const hiddenFilterIsSet =

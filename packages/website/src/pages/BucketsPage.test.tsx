@@ -411,6 +411,22 @@ describe('BucketsPage: a list longer than one page', () => {
     expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
   });
 
+  it("holds Next while a region filter's request is in flight", async () => {
+    await renderBuckets(120);
+    // A region filter is sent at once, with no debounce, so only the request itself is
+    // waited on. It never answers here.
+    mockApiRequest.mockImplementation(() => new Promise(() => {}));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter buckets by region' }), {
+      target: { value: S3Region.UsEast1 },
+    });
+    await waitFor(() =>
+      expect(mockApiRequest).toHaveBeenCalledWith(`/buckets?region=${S3Region.UsEast1}`),
+    );
+
+    expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
+  });
+
   /** The unfiltered list loads and every search fails, until `recover` is called. */
   async function renderWithFailingSearch() {
     const buckets = manyBuckets(120);

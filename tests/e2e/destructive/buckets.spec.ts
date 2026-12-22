@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect, type Page } from '@playwright/test';
 import { STORAGE_STATE } from './roles.util.ts';
 import { REGIONS, type Region } from './regions.util.ts';
-import { uniqueBucketName } from './buckets.util.ts';
+import { readBucketList, uniqueBucketName } from './buckets.util.ts';
 import { deleteObject, readCsrfToken, UPLOAD_KEY_PREFIX } from './presign.util.ts';
 
 // In-memory upload fixtures so the tests do not depend on checked-in files.
@@ -85,26 +85,24 @@ async function createBucketWithKey(page: Page, bucketName: string, region: Regio
   await page.locator('#save-credentials-done-button').click();
 }
 
-// Opens the first bucket listed at /buckets for the given region and returns
-// its name. Bucket links carry the region as a search param
-// (/buckets/<name>?region=<region>), which is the stable per-region hook.
+// Opens the account's first bucket in the given region and returns its name.
+// The name comes from GET /api/buckets, which returns every bucket: the table at
+// /buckets shows one page of them, so a region's buckets may all be on a later page.
 // Upload tests reuse existing buckets rather than creating new ones because
-// the account-wide bucket limit is 100 and buckets are not yet deletable. The
+// the account-wide bucket limit is 100 and these specs do not delete buckets. The
 // `destructive-seed-buckets` project (buckets.setup.ts) creates a bucket per region for
-// every role that has none, so reaching the assertion below means the seeding
+// every role that has none, so reaching the error below means the seeding
 // did not run or did not cover this region.
 async function openFirstBucketInRegion(page: Page, region: Region): Promise<string> {
-  await page.goto('/buckets');
-  const firstBucketLink = page
-    .locator(`tbody [data-testid="bucket-link"][href*="region=${region}"]`)
-    .first();
-  await expect(
-    firstBucketLink,
-    `No ${region} bucket found for this test account — check the bucket seeding in buckets.setup.ts (see README "Seeded buckets per region")`,
-  ).toBeVisible();
-  await firstBucketLink.click();
-  await page.waitForURL((url) => /^\/buckets\/[^/]+$/.test(url.pathname));
-  return new URL(page.url()).pathname.split('/').pop()!;
+  const buckets = await readBucketList(await page.request.get('/api/buckets'));
+  const bucketName = buckets.find((bucket) => bucket.region === region)?.bucketName;
+  if (!bucketName) {
+    throw new Error(
+      `No ${region} bucket found for this test account. Check the bucket seeding in buckets.setup.ts (see README "Seeded buckets per region").`,
+    );
+  }
+  await page.goto(`/buckets/${bucketName}?${new URLSearchParams({ region })}`);
+  return bucketName;
 }
 
 // A rejected PUT to a region's S3 endpoint has taken ~30s to come back (a 502
@@ -122,7 +120,7 @@ const UPLOAD_TEST_TIMEOUT_MS = 120_000;
 // back to the bucket page reports every breakage as the same opaque toHaveURL
 // timeout: a region whose storage backend 502s looks exactly like a hung
 // browser. Read both responses instead, the way the `unpaid user cannot create
-// bucket` test below waits on GET /api/buckets.
+// bucket` test below waits on POST /api/buckets.
 //
 // Callers must raise the test timeout to UPLOAD_TEST_TIMEOUT_MS at the top of
 // the test body: the waits below can consume up to 90s on their own, and the
@@ -390,30 +388,27 @@ for (const region of REGIONS) {
       await page.locator('#bucket-name').fill(bucketName);
       await page.locator('#bucket-region').click();
       await page.locator(`[data-testid="region-option"][data-region="${region}"]`).click();
-      await page.locator('#create-bucket-submit-button').click();
-
-      // No navigation on failure — still on the create page.
-      await expect(page).toHaveURL(/\/buckets\/create$/);
-
-      // Returning to /buckets should not show a row for this bucket name. The
-      // page renders the cached list immediately and refetches in the background
-      // with no visible spinner, so toHaveCount(0) could pass against a stale
-      // list before the fresh server response lands. Clicking the nav link would
-      // not force that fetch: useBucketsListing keeps the list fresh for
-      // LIST_STALE_TIME, so an in-app navigation inside that window serves the
-      // cache and issues no request. Load the document instead — a fresh page
-      // gets a fresh QueryClient, so the list always comes from the server.
-      const listResponse = page.waitForResponse(
+      const createResponse = page.waitForResponse(
         (response) =>
           new URL(response.url()).pathname.endsWith('/api/buckets') &&
-          response.request().method() === 'GET' &&
-          response.ok(),
+          response.request().method() === 'POST',
       );
-      await page.goto('/buckets');
-      await listResponse;
-      await expect(
-        page.locator(`[data-testid="bucket-row"][data-bucket-name="${bucketName}"]`),
-      ).toHaveCount(0);
+      await page.locator('#create-bucket-submit-button').click();
+
+      // Waited on, so the checks below run after the server has answered rather
+      // than while the create is still in flight.
+      const refusal = await createResponse;
+      expect({ status: refusal.status(), body: await refusal.json() }).toMatchObject({
+        status: 403,
+        body: { code: 'GRACE_PERIOD_WRITE_BLOCKED' },
+      });
+      // No navigation on failure, so still on the create page.
+      await expect(page).toHaveURL(/\/buckets\/create$/);
+
+      // Read from the API rather than the table at /buckets, which shows one page of
+      // buckets: a missing row there could mean the bucket is on a later page.
+      const buckets = await readBucketList(await page.request.get('/api/buckets'));
+      expect(buckets.map((bucket) => bucket.bucketName)).not.toContain(bucketName);
     });
 
     test(`unpaid user cannot upload object (${region})`, async ({ page }) => {

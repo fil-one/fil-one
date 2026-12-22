@@ -557,6 +557,18 @@ describe('ApiKeysPage: a list longer than one page', () => {
     );
   });
 
+  it('shows the newest key on the first page, wherever the API lists it', async () => {
+    const newest = key({
+      id: 'newest',
+      keyName: 'newest key',
+      createdAt: '2027-01-01T00:00:00Z',
+    });
+
+    await renderKeys([...manyKeys(60), newest]);
+
+    expect(rowNames()[0]).toBe('newest key');
+  });
+
   it('finds a key past the first page and shows it on page 1', async () => {
     await renderKeys(manyKeys(60));
 
