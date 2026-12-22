@@ -2,7 +2,6 @@ import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyResultV2 } from 'aws-lambda';
-import { SubscriptionStatus } from '@filone/shared';
 import type { CreateSetupIntentResponse } from '@filone/shared';
 import { Resource } from 'sst';
 import { getStripeClient } from '../lib/stripe-client.ts';
@@ -11,7 +10,7 @@ import {
   updateSubscription,
   writeSubscription,
 } from '../lib/subscription-store.ts';
-import { canSetupContractCard } from '../lib/contract-card-setup-flag.ts';
+import { isManualAccountPortalRefused } from '../lib/contract-card-setup-flag.ts';
 import { billedManuallyResponse, ResponseBuilder } from '../lib/response-builder.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { getUserInfo } from '../lib/user-context.ts';
@@ -32,7 +31,7 @@ export async function baseHandler(event: AuthenticatedEvent): Promise<APIGateway
   // Stripe customer for the same org.
   const record = await getSubscription(orgId, { consistentRead: true });
 
-  if (record?.subscriptionStatus === SubscriptionStatus.Manual && !canSetupContractCard(record)) {
+  if (record && isManualAccountPortalRefused(record)) {
     return billedManuallyResponse();
   }
 

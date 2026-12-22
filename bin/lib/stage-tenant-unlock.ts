@@ -7,6 +7,7 @@ import { LambdaClient } from '@aws-sdk/client-lambda';
 import { applyShellOverrides, readLambdaEnv, readStageSecret } from './forge-network.ts';
 import { awsRegionForStage, exportStageState, findResourceName } from './stage.ts';
 import {
+  DELETING_ORG_TENANT_MESSAGE,
   ORCHESTRATOR_ENV_NAMES,
   orchestratorProcessEnv,
   orchestratorSecrets,
@@ -19,8 +20,11 @@ export class ContractTenantUnlockError extends Error {}
 /**
  * Set the org's provisioned tenants to `active`.
  *
- * Throws {@link ContractTenantUnlockError} when a region fails or the org has
- * no tenant. The caller has already written the billing row.
+ * Throws {@link ContractTenantUnlockError} when a region fails, the org has
+ * no tenant, or the org is being deleted. The caller has already written the
+ * billing row. The deletion read happens before any tenant is changed: a
+ * deletion that wins between the billing write and this unlock does not set
+ * tenants active, and a missing profile does not either.
  */
 export async function setOrgTenantsActive(stage: string, orgId: string): Promise<void> {
   const resources = exportStageState(stage);
@@ -79,9 +83,7 @@ export async function setOrgTenantsActive(stage: string, orgId: string): Promise
     await import('@filone/backend/src/lib/region-helpers.ts');
   const { isOrgDeletedOrDeleting } = await import('@filone/backend/src/lib/org-profile.ts');
   if (await isOrgDeletedOrDeleting(orgId)) {
-    throw new ContractTenantUnlockError(
-      'The org is being deleted, or has no profile. Tenants were not changed.',
-    );
+    throw new ContractTenantUnlockError(`${DELETING_ORG_TENANT_MESSAGE} Tenants were not changed.`);
   }
 
   const { lines, failed } = summarizeOutcomes(

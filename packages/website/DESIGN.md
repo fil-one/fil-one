@@ -173,6 +173,7 @@ height from a shared token, and horizontal padding is set independently of it:
 
 ```css
 @theme {
+  --control-height-xs: 28px;
   --control-height-sm: 32px;
   --control-height-md: 36px;
   --control-height-lg: 44px;
@@ -186,7 +187,12 @@ resolved to 42px from `py-2.5`, so every search-plus-button row was 4px out. Ali
 controls are one of the clearest signals of a system that somebody owns.
 
 Horizontal padding matches across controls of the same size so their contents share an
-inset: `px-2.5` at `sm`, `px-3` at `md`, `px-4` at `lg`. A call site that needs a taller
+inset: `px-2` at `xs`, `px-2.5` at `sm`, `px-3` at `md`, `px-4` at `lg`.
+
+`xs` exists for `Button` only, for an action inside a card row (the dashboard's Needs
+attention rows and setup steps), where a 32px button outweighs the 13px text beside it.
+It never sits beside an `Input` or `Select` (they have no `xs`), and page header actions,
+forms, and toolbars stay at `sm` or larger. A call site that needs a taller
 control than `lg` (the auth pages' full-width CTA, which matches Auth0's 48px button) sets
 `h-*`, never `py-*`.
 
@@ -324,6 +330,9 @@ confirm a clear ring does.
 - `duration-200` for elements entering or leaving (toasts, menus, popovers).
 - Standard easing: `ease-out` for entering, `ease-in` for leaving.
 - Nothing animates on page load. Nothing loops except a genuine progress indicator.
+- A looping progress illustration may run longer than 200ms per cycle, because its cycle is
+  not a response to the user. The one today is `bucket-block-drop-1` to `-3` with `bucket-settle` in
+  `CreatingBucketModal` (1800ms). It enters and leaves with the standard 150 and 200ms.
 - Respect `prefers-reduced-motion`: movement is removed, opacity may remain.
 
 **Why:** Unowned durations are why some interactions feel snappy and others sluggish in the
@@ -331,7 +340,8 @@ same product; the console currently mixes 150, 200, and 300 with no rule. Limiti
 properties transition would rule out the resizes the console uses on purpose, so the budget
 is set on duration and easing instead.
 
-**Check:** Every duration is 150 or 200. Any new keyframe animation is added to the
+**Check:** Every duration is 150 or 200, apart from a looping progress illustration's
+cycle. Any new keyframe animation is added to the
 Animations section of `DesignTokens.stories.tsx`.
 
 ## 12. Build every state

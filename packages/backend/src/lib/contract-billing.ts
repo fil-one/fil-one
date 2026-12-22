@@ -9,6 +9,33 @@ import { resolveOrgId } from './billing-org-lookup.ts';
 export const STRIPE_BILLING_MODE_METADATA_KEY = 'billing_mode';
 
 /**
+ * Set only when a conversion sets `cancel_at` from an approved stop date.
+ *
+ * The value is that `cancel_at` in unix seconds. A cancel without this marker,
+ * or with a different instant, is not the approved stop.
+ */
+export const APPROVED_STOP_METADATA_KEY = 'filone_approved_stop';
+
+export function isApprovedContractStop(subscription: {
+  metadata?: { [key: string]: string } | null;
+  cancel_at?: number | null;
+  ended_at?: number | null;
+  status?: string;
+}): boolean {
+  const marker = subscription.metadata?.[APPROVED_STOP_METADATA_KEY];
+  if (!marker) return false;
+  const ended = subscription.status === 'canceled' || typeof subscription.ended_at === 'number';
+  if (!ended) {
+    return typeof subscription.cancel_at === 'number' && marker === String(subscription.cancel_at);
+  }
+  if (typeof subscription.cancel_at === 'number' && typeof subscription.ended_at === 'number') {
+    const gap = subscription.ended_at - subscription.cancel_at;
+    return gap >= 0 && gap <= 300 && marker === String(subscription.cancel_at);
+  }
+  return typeof subscription.ended_at === 'number' && marker === String(subscription.ended_at);
+}
+
+/**
  * A manual billing row marked as a contract.
  *
  * The status stays `manual`. That is what the access guard, the grace
@@ -139,8 +166,15 @@ export function hasAmbiguousMeteredPrice(subscription: Stripe.Subscription): boo
   return meteredItems(subscription).length > 1;
 }
 
+/** Metered prices in a subscription-item list. Callers page the list themselves. */
+export function listMeteredSubscriptionItems(
+  items: readonly Stripe.SubscriptionItem[],
+): Stripe.SubscriptionItem[] {
+  return items.filter(isMeteredSubscriptionItem);
+}
+
 function meteredItems(subscription: Stripe.Subscription): Stripe.SubscriptionItem[] {
-  return (subscription.items?.data ?? []).filter(isMeteredSubscriptionItem);
+  return listMeteredSubscriptionItems(subscription.items?.data ?? []);
 }
 
 function isMeteredSubscriptionItem(item: Stripe.SubscriptionItem): boolean {

@@ -59,9 +59,9 @@ export const SubscriptionStatus = {
   Canceled: 'canceled',
   GracePeriod: 'grace_period',
   /**
-   * Billed by hand under a sales agreement, outside Stripe. Set only by ops
-   * (`bin/set-manual-billing.ts`), never by a Stripe event, and never returned
-   * by `mapStripeStatus`.
+   * Billed by hand under a sales agreement, outside Stripe. Set by ops
+   * (`bin/set-manual-billing.ts`) or by the contract conversion, never by a
+   * Stripe event, and never returned by `mapStripeStatus`.
    */
   Manual: 'manual',
   /**
