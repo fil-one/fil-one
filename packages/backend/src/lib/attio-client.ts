@@ -74,6 +74,9 @@ export interface PersonFields {
  * rename someone Attio already knows. Attio's upsert has no "only if
  * empty" option, so the name goes in a second write once the upsert shows the
  * record has none.
+ *
+ * `multiselect_values=add` keeps the person's other email addresses: by default
+ * the upsert replaces the whole list with the one address sent here.
  */
 export async function assertPerson(fields: PersonFields): Promise<string> {
   const values: Record<string, unknown> = {
@@ -88,9 +91,12 @@ export async function assertPerson(fields: PersonFields): Promise<string> {
 
   const body = await request<{
     data: { id: { record_id: string }; values: { name?: unknown[] } };
-  }>('assert person', 'PUT', '/v2/objects/people/records?matching_attribute=email_addresses', {
-    data: { values },
-  });
+  }>(
+    'assert person',
+    'PUT',
+    '/v2/objects/people/records?matching_attribute=email_addresses&multiselect_values=add',
+    { data: { values } },
+  );
   const recordId = body.data.id.record_id;
 
   if (fields.name && !body.data.values.name?.length) {
