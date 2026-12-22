@@ -53,7 +53,7 @@ export type ReminderOutcome =
   | 'not_due'
   | 'org_deleting'
   | 'no_email'
-  | 'already_claimed'
+  | 'claim_refused'
   | 'stage_sends_no_mail'
   | 'send_failed';
 
@@ -127,7 +127,7 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     return 'no_email';
   }
 
-  if (!(await claim(candidate, reminder))) return 'already_claimed';
+  if (!(await claim(candidate, reminder))) return 'claim_refused';
 
   const results = [];
   for (const recipient of recipients) {
@@ -180,18 +180,31 @@ async function getRecipients(
 }
 
 /**
- * Records the reminder on the row, unless it is already there. False when it
- * is: another run claimed it first, and this one must not send it.
+ * Records the reminder on the row, unless it is already there or the billing
+ * state it was chosen from has changed since the scan. False in either case,
+ * and this run must not send it: another run claimed it first, or the org has
+ * upgraded, reactivated or had its trial extended while earlier orgs were
+ * processed. The next run decides again from the row as it now stands.
  */
 async function claim(candidate: Candidate, reminder: TrialReminder): Promise<boolean> {
+  const { gracePeriodEndsAt } = candidate;
   const result = await updateSubscription(candidate, {
     UpdateExpression: 'ADD trialRemindersSent :reminder SET trialReminderSentAt = :now',
-    ConditionExpression:
-      'attribute_not_exists(trialRemindersSent) OR NOT contains(trialRemindersSent, :name)',
+    ConditionExpression: [
+      '(attribute_not_exists(trialRemindersSent) OR NOT contains(trialRemindersSent, :name))',
+      'subscriptionStatus = :status',
+      'trialEndsAt = :trialEndsAt',
+      gracePeriodEndsAt
+        ? 'gracePeriodEndsAt = :graceEndsAt'
+        : 'attribute_not_exists(gracePeriodEndsAt)',
+    ].join(' AND '),
     ExpressionAttributeValues: {
       ':reminder': { SS: [reminder] },
       ':name': { S: reminder },
       ':now': { S: new Date().toISOString() },
+      ':status': { S: candidate.subscriptionStatus },
+      ':trialEndsAt': { S: candidate.trialEndsAt },
+      ...(gracePeriodEndsAt ? { ':graceEndsAt': { S: gracePeriodEndsAt } } : {}),
     },
     guardAgainstScrub: { caller: JOB },
   });

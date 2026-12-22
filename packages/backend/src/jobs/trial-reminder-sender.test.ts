@@ -119,7 +119,7 @@ describe('sendTrialReminders', () => {
     expect(mockSendMail).not.toHaveBeenCalled();
   });
 
-  it('sends nothing when another run claimed it first', async () => {
+  it('sends nothing when the row refuses the claim', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [row()] });
     ddbMock.on(UpdateItemCommand).rejects(
       new ConditionalCheckFailedException({
@@ -130,9 +130,54 @@ describe('sendTrialReminders', () => {
 
     const summary = await sendTrialReminders(HALFWAY);
 
-    expect(summary.outcomes).toEqual({ already_claimed: 1 });
+    expect(summary.outcomes).toEqual({ claim_refused: 1 });
     expect(mockSendMail).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'a trialing org',
+      HALFWAY,
+      {},
+      {
+        condition: 'attribute_not_exists(gracePeriodEndsAt)',
+        values: { ':status': { S: SubscriptionStatus.Trialing } },
+      },
+    ],
+    [
+      'an org in its grace period',
+      TRIAL_ENDED,
+      {
+        subscriptionStatus: SubscriptionStatus.GracePeriod,
+        gracePeriodEndsAt: new Date(START + 37 * DAY).toISOString(),
+      },
+      {
+        condition: 'gracePeriodEndsAt = :graceEndsAt',
+        values: {
+          ':status': { S: SubscriptionStatus.GracePeriod },
+          ':graceEndsAt': { S: new Date(START + 37 * DAY).toISOString() },
+        },
+      },
+    ],
+  ])(
+    'claims only while the billing state is the one it scanned, for %s',
+    async (_case, now, overrides, expected) => {
+      ddbMock.on(ScanCommand).resolves({ Items: [row(overrides)] });
+
+      await sendTrialReminders(now);
+
+      const [claim] = updates();
+      expect(claim).toMatchObject({
+        ConditionExpression: expect.stringContaining(
+          `subscriptionStatus = :status AND trialEndsAt = :trialEndsAt AND ${expected.condition}`,
+        ),
+        ExpressionAttributeValues: {
+          ':trialEndsAt': { S: new Date(START + 30 * DAY).toISOString() },
+          ...expected.values,
+        },
+      });
+    },
+  );
 
   it('gives the claim back when SendGrid refuses, so the next run retries', async () => {
     ddbMock.on(ScanCommand).resolves({ Items: [row()] });
@@ -266,13 +311,18 @@ describe('sendTrialReminders', () => {
   });
 
   it('sends a trial-phase email only to the member who started the trial', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+    ddbMock.on(ScanCommand).resolves({ Items: [row({ userId: 'trial-starter' })] });
+    mockReadUserProfile.mockImplementation((userId: string) =>
+      Promise.resolve({ email: `${userId}@example.com` }),
+    );
     mockListMembers.mockResolvedValue([
       { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
     ]);
 
     await sendTrialReminders(HALFWAY);
 
-    expect(mockListMembers).not.toHaveBeenCalled();
+    expect(mockSendMail.mock.calls.map(([message]) => message.to)).toStrictEqual([
+      'trial-starter@example.com',
+    ]);
   });
 });

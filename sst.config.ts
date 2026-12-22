@@ -1856,7 +1856,8 @@ export default $config({
     const trialReminderSender = createFn('TrialReminderSender', {
       handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
       link: [billingTable, userInfoTable, orgTable, ...(sendGridApiKey ? [sendGridApiKey] : [])],
-      environment: { WEBSITE_URL: siteUrl },
+      // Jobs get no shared environment, and without the stage sendMail sends nothing.
+      environment: { FILONE_STAGE: $app.stage, WEBSITE_URL: siteUrl },
       timeout: '300 seconds',
       memory: '256 MB',
     });
