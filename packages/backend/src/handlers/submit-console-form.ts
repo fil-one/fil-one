@@ -1,7 +1,7 @@
 import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { errorResponse } from '../lib/console-form.ts';
+import { buildErrorResponse } from '../lib/console-form.ts';
 import { CONSOLE_FORMS, isConsoleFormName } from '../lib/console-forms.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
 import { authMiddleware } from '../middleware/auth.ts';
@@ -13,7 +13,7 @@ export async function baseHandler(
   event: AuthenticatedEvent,
 ): Promise<APIGatewayProxyStructuredResultV2> {
   const formName = event.pathParameters?.form;
-  if (!isConsoleFormName(formName)) return errorResponse(404, 'Unknown form.');
+  if (!isConsoleFormName(formName)) return buildErrorResponse(404, 'Unknown form.');
   return CONSOLE_FORMS[formName](event);
 }
 

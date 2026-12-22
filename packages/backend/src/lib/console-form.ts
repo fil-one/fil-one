@@ -10,11 +10,30 @@ import type { UserInfo } from './user-context.ts';
 /** The inbox told about each submission. filone.com's forms default to it too. */
 const TEAM_EMAIL = 'support@filone.com';
 
+interface SchemaMatch<S> {
+  success: true;
+  data: S;
+}
+
+interface SchemaMismatch {
+  success: false;
+  error: { issues: unknown[] };
+}
+
 /** What `parseConsoleForm` needs of a schema: zod's `safeParse`. */
 export interface FormSchema<S> {
-  safeParse(
-    data: unknown,
-  ): { success: true; data: S } | { success: false; error: { issues: unknown[] } };
+  safeParse(data: unknown): SchemaMatch<S> | SchemaMismatch;
+}
+
+interface AcceptedForm<S> {
+  ok: true;
+  data: S;
+}
+
+interface RefusedForm {
+  ok: false;
+  /** The 400 to answer with. */
+  response: APIGatewayProxyStructuredResultV2;
 }
 
 /**
@@ -24,12 +43,12 @@ export interface FormSchema<S> {
 export function parseConsoleForm<S>(
   body: string | undefined,
   schema: FormSchema<S>,
-): { ok: true; data: S } | { ok: false; response: APIGatewayProxyStructuredResultV2 } {
+): AcceptedForm<S> | RefusedForm {
   let json: unknown;
   try {
     json = JSON.parse(body ?? '');
   } catch {
-    return { ok: false, response: errorResponse(400, 'Invalid JSON body.') };
+    return { ok: false, response: buildErrorResponse(400, 'Invalid JSON body.') };
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) {
@@ -97,7 +116,7 @@ export async function recordConsoleForm(params: {
     await createListEntry(params.list, personId, params.entryValues);
   } catch (err) {
     console.error(`[${params.log}] Attio write failed`, { error: err });
-    return errorResponse(502, "We couldn't send your message. Try again in a minute.");
+    return buildErrorResponse(502, "We couldn't send your message. Try again in a minute.");
   }
   await Promise.all([addNote(personId, params), notifyTeam(params)]);
   return buildReceivedResponse();
@@ -150,7 +169,7 @@ async function notifyTeam(params: {
 }
 
 /** A note line for an answer, or none when the person left it empty. */
-export function answer(label: string, value: string | string[] | undefined): string[] {
+export function formatAnswer(label: string, value: string | string[] | undefined): string[] {
   const text = Array.isArray(value) ? value.join(', ') : value;
   return text ? [`${label}: ${text}`] : [];
 }
@@ -162,6 +181,9 @@ function buildReceivedResponse(): APIGatewayProxyStructuredResultV2 {
     .build();
 }
 
-export function errorResponse(status: number, message: string): APIGatewayProxyStructuredResultV2 {
+export function buildErrorResponse(
+  status: number,
+  message: string,
+): APIGatewayProxyStructuredResultV2 {
   return new ResponseBuilder().status(status).body<ErrorResponse>({ message }).build();
 }

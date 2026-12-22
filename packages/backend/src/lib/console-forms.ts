@@ -4,8 +4,8 @@ import { ConsoleContactSalesRequestSchema, ConsoleSupportRequestSchema } from '@
 import type { ListEntryValue } from './attio-client.ts';
 import type { FormSchema } from './console-form.ts';
 import {
-  answer,
-  errorResponse,
+  formatAnswer,
+  buildErrorResponse,
   getMemberOrgId,
   getSessionName,
   parseConsoleForm,
@@ -55,11 +55,11 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
     buildRecord: (form, user) => ({
       entryValues: { message: form.message, source: 'Console', language: 'English' },
       noteLines: [
-        ...answer('Fil One organization ID', getMemberOrgId(user)),
+        ...formatAnswer('Fil One organization ID', getMemberOrgId(user)),
         // Who sales should address, which may differ from the login's name
-        ...answer('Contact name', form.name),
-        ...answer('Company', form.company),
-        ...answer('How can we help', form.message),
+        ...formatAnswer('Contact name', form.name),
+        ...formatAnswer('Company', form.company),
+        ...formatAnswer('How can we help', form.message),
       ],
     }),
   }),
@@ -84,11 +84,11 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
           organization_id: orgId,
         },
         noteLines: [
-          ...answer('Fil One organization', orgName),
-          ...answer('Fil One organization ID', orgId),
-          ...answer('Contact email', form.email),
-          ...answer('Categories', categories),
-          ...answer('Description', form.message),
+          ...formatAnswer('Fil One organization', orgName),
+          ...formatAnswer('Fil One organization ID', orgId),
+          ...formatAnswer('Contact email', form.email),
+          ...formatAnswer('Categories', categories),
+          ...formatAnswer('Description', form.message),
         ],
       };
     },
@@ -109,7 +109,7 @@ function defineConsoleForm<S>(name: ConsoleFormName, form: ConsoleForm<S>): Subm
     // The auth middleware already refuses a login with no verified address.
     // Checked again here because this address picks the Attio record.
     const email = getVerifiedEmail(event);
-    if (!email) return errorResponse(403, 'Email verification required');
+    if (!email) return buildErrorResponse(403, 'Email verification required');
 
     const parsed = parseConsoleForm(event.body, form.schema);
     if (!parsed.ok) return parsed.response;

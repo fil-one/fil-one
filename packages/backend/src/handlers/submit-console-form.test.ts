@@ -24,7 +24,7 @@ import { baseHandler } from './submit-console-form.ts';
 const ORIGINAL_ENV = { ...process.env };
 const RECEIVED = { statusCode: 200, body: JSON.stringify({ status: 'received' }) };
 
-function event(
+function buildFormEvent(
   body: unknown,
   user: {
     email?: string;
@@ -38,13 +38,13 @@ function event(
     method: 'POST',
     body: JSON.stringify(body),
     userInfo: { userId: 'any-user', orgId: 'org-1', email: 'login@example.com', ...user },
-  }) as AuthenticatedEvent;
+  });
 }
 
 const submitTo = (form: string) => (submission: AuthenticatedEvent) =>
   baseHandler({ ...submission, pathParameters: { form } });
-const contactSales = submitTo('contact-sales');
-const supportRequest = submitTo('support');
+const submitContactSales = submitTo('contact-sales');
+const submitSupportRequest = submitTo('support');
 
 /**
  * The org header named an org the caller has no membership row in. `as const`
@@ -73,7 +73,7 @@ describe('console forms', () => {
   it.each(['any-unknown-form', 'constructor'])(
     'answers 404 and writes nothing for a form that does not exist: %s',
     async (form) => {
-      await expect(submitTo(form)(event({}))).resolves.toMatchObject({
+      await expect(submitTo(form)(buildFormEvent({}))).resolves.toMatchObject({
         statusCode: 404,
         body: JSON.stringify({ message: 'Unknown form.' }),
       });
@@ -89,7 +89,7 @@ describe('console forms', () => {
     async (_login, user) => {
       const body = { categories: ['PRODUCT_ISSUE'], message: 'Hi', email: 'typed@example.com' };
 
-      await expect(supportRequest(event(body, user))).resolves.toMatchObject({
+      await expect(submitSupportRequest(buildFormEvent(body, user))).resolves.toMatchObject({
         statusCode: 403,
         body: JSON.stringify({ message: 'Email verification required' }),
       });
@@ -101,9 +101,9 @@ describe('console forms', () => {
     const body = { name: 'Ada Lovelace', company: 'AE', message: 'Hi' };
 
     it('saves the signed-in person on the contact sales list, marked as console', async () => {
-      await expect(contactSales(event(body, { name: 'Any Login' }))).resolves.toMatchObject(
-        RECEIVED,
-      );
+      await expect(
+        submitContactSales(buildFormEvent(body, { name: 'Any Login' })),
+      ).resolves.toMatchObject(RECEIVED);
 
       expect(attio.assertPerson).toHaveBeenCalledWith({
         email: 'login@example.com',
@@ -118,7 +118,7 @@ describe('console forms', () => {
     });
 
     it('keeps the typed name in the note, for sales to address', async () => {
-      await contactSales(event(body, { name: 'Any Login' }));
+      await submitContactSales(buildFormEvent(body, { name: 'Any Login' }));
 
       expect(attio.addPersonNote).toHaveBeenCalledWith(
         'any-record',
@@ -133,7 +133,7 @@ describe('console forms', () => {
     });
 
     it("leaves the name out, rather than taking the contact's, when the login has no name", async () => {
-      await contactSales(event(body, { name: 'login@example.com' }));
+      await submitContactSales(buildFormEvent(body, { name: 'login@example.com' }));
 
       expect(attio.assertPerson).toHaveBeenCalledWith({
         email: 'login@example.com',
@@ -143,7 +143,7 @@ describe('console forms', () => {
     });
 
     it('leaves the organization out of the note when the sender is not a member of it', async () => {
-      await contactSales(event(body, { name: 'Any Login', ...NOT_A_MEMBER }));
+      await submitContactSales(buildFormEvent(body, { name: 'Any Login', ...NOT_A_MEMBER }));
 
       expect(attio.addPersonNote).toHaveBeenCalledWith(
         'any-record',
@@ -155,13 +155,15 @@ describe('console forms', () => {
     it('accepts a body with no company', async () => {
       const { company: _company, ...nameAndMessage } = body;
 
-      await expect(contactSales(event(nameAndMessage))).resolves.toMatchObject(RECEIVED);
+      await expect(submitContactSales(buildFormEvent(nameAndMessage))).resolves.toMatchObject(
+        RECEIVED,
+      );
     });
 
     it('answers 502 and emails no one when Attio refuses the list entry', async () => {
       attio.createListEntry.mockRejectedValue(new Error('any Attio failure'));
 
-      await expect(contactSales(event(body))).resolves.toMatchObject({
+      await expect(submitContactSales(buildFormEvent(body))).resolves.toMatchObject({
         statusCode: 502,
         body: JSON.stringify({ message: "We couldn't send your message. Try again in a minute." }),
       });
@@ -171,14 +173,14 @@ describe('console forms', () => {
     it('writes nothing to Attio on a stage without it, and still answers received', async () => {
       process.env.FILONE_STAGE = 'any-dev-stage';
 
-      await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
+      await expect(submitContactSales(buildFormEvent(body))).resolves.toMatchObject(RECEIVED);
       expect(attio.assertPerson).not.toHaveBeenCalled();
     });
 
     it('still answers received when only the note fails, since the entry is saved', async () => {
       attio.addPersonNote.mockRejectedValue(new Error('any Attio failure'));
 
-      await expect(contactSales(event(body))).resolves.toMatchObject(RECEIVED);
+      await expect(submitContactSales(buildFormEvent(body))).resolves.toMatchObject(RECEIVED);
     });
   });
 
@@ -186,7 +188,7 @@ describe('console forms', () => {
     const body = { categories: ['PRODUCT_ISSUE'], message: 'Broken' };
 
     it('carries the answers, with replies going to the signed-in person', async () => {
-      await supportRequest(event(body, { name: 'Ada Lovelace' }));
+      await submitSupportRequest(buildFormEvent(body, { name: 'Ada Lovelace' }));
 
       expect(sendMail).toHaveBeenCalledWith(
         {
@@ -208,7 +210,7 @@ describe('console forms', () => {
     });
 
     it('sends replies to the address typed on the Support page, and still names the login', async () => {
-      await supportRequest(event({ ...body, email: 'typed@example.com' }));
+      await submitSupportRequest(buildFormEvent({ ...body, email: 'typed@example.com' }));
 
       expect(sendMail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -220,7 +222,7 @@ describe('console forms', () => {
     });
 
     it('names the person by their address when the login has no name', async () => {
-      await contactSales(event({ name: 'any-contact' }, { name: undefined }));
+      await submitContactSales(buildFormEvent({ name: 'any-contact' }, { name: undefined }));
 
       expect(sendMail).toHaveBeenCalledWith(
         expect.objectContaining({ subject: 'Contact sales (console) from login@example.com' }),
@@ -229,7 +231,7 @@ describe('console forms', () => {
     });
 
     it('keeps a name with a line break on one line', async () => {
-      await supportRequest(event(body, { name: 'Ada\r\nany-line' }));
+      await submitSupportRequest(buildFormEvent(body, { name: 'Ada\r\nany-line' }));
 
       expect(sendMail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -243,7 +245,7 @@ describe('console forms', () => {
     it('says it is a test when it comes from staging', async () => {
       process.env.FILONE_STAGE = Stage.Staging;
 
-      await supportRequest(event(body, { name: 'Ada Lovelace' }));
+      await submitSupportRequest(buildFormEvent(body, { name: 'Ada Lovelace' }));
 
       expect(sendMail).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -256,7 +258,7 @@ describe('console forms', () => {
     it('is still sent when the Attio note fails', async () => {
       attio.addPersonNote.mockRejectedValue(new Error('any Attio failure'));
 
-      await supportRequest(event(body));
+      await submitSupportRequest(buildFormEvent(body));
 
       expect(sendMail).toHaveBeenCalledTimes(1);
     });
@@ -264,13 +266,13 @@ describe('console forms', () => {
     it('does not fail the request when it is refused, since the entry is saved', async () => {
       sendMail.mockResolvedValue({ sent: false, reason: 'request_failed' });
 
-      await expect(supportRequest(event(body))).resolves.toMatchObject(RECEIVED);
+      await expect(submitSupportRequest(buildFormEvent(body))).resolves.toMatchObject(RECEIVED);
     });
 
     it('is not sent on a stage without Attio', async () => {
       process.env.FILONE_STAGE = 'any-dev-stage';
 
-      await supportRequest(event(body));
+      await submitSupportRequest(buildFormEvent(body));
 
       expect(sendMail).not.toHaveBeenCalled();
     });
@@ -280,8 +282,8 @@ describe('console forms', () => {
     const body = { categories: ['PRODUCT_ISSUE'], message: 'Broken' };
 
     it("saves the login's address, not a typed one, as the person", async () => {
-      await supportRequest(
-        event({ ...body, email: 'other@example.com' }, { name: 'Ada Lovelace' }),
+      await submitSupportRequest(
+        buildFormEvent({ ...body, email: 'other@example.com' }, { name: 'Ada Lovelace' }),
       );
 
       expect(attio.assertPerson).toHaveBeenCalledWith({
@@ -292,7 +294,7 @@ describe('console forms', () => {
     });
 
     it('puts the organization ahead of the typed description in the note', async () => {
-      await supportRequest(event(body));
+      await submitSupportRequest(buildFormEvent(body));
 
       expect(attio.addPersonNote).toHaveBeenCalledWith(
         'any-record',
@@ -307,7 +309,7 @@ describe('console forms', () => {
     });
 
     it("names the session's org on the support list entry", async () => {
-      await expect(supportRequest(event(body))).resolves.toMatchObject(RECEIVED);
+      await expect(submitSupportRequest(buildFormEvent(body))).resolves.toMatchObject(RECEIVED);
 
       expect(attio.createListEntry).toHaveBeenCalledWith('support', 'any-record', {
         categories: ['Product issue'],
@@ -320,7 +322,7 @@ describe('console forms', () => {
     });
 
     it('names no organization when the sender is not a member of it', async () => {
-      await supportRequest(event(body, NOT_A_MEMBER));
+      await submitSupportRequest(buildFormEvent(body, NOT_A_MEMBER));
 
       expect(resolveOrgName).not.toHaveBeenCalled();
       expect(attio.createListEntry).toHaveBeenCalledWith('support', 'any-record', {
@@ -339,7 +341,7 @@ describe('console forms', () => {
     });
 
     it('keeps a typed address in the note, after the organization', async () => {
-      await supportRequest(event({ ...body, email: 'typed@example.com' }));
+      await submitSupportRequest(buildFormEvent({ ...body, email: 'typed@example.com' }));
 
       expect(attio.addPersonNote).toHaveBeenCalledWith(
         'any-record',
@@ -355,7 +357,7 @@ describe('console forms', () => {
     });
 
     it('leaves the name out when the login only has its address as one', async () => {
-      await supportRequest(event(body, { name: 'login@example.com' }));
+      await submitSupportRequest(buildFormEvent(body, { name: 'login@example.com' }));
 
       expect(attio.assertPerson).toHaveBeenCalledWith(expect.objectContaining({ name: '' }));
     });
