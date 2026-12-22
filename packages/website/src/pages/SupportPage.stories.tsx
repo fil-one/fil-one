@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { expect, userEvent, within } from 'storybook/test';
 
 import { queryKeys } from '../lib/query-client.js';
-import { seedPermissions } from '../lib/test-permissions.js';
 import { SupportPage } from './SupportPage';
 
 const meta: Meta<typeof SupportPage> = {
@@ -25,22 +24,6 @@ export const FilledIn: Story = {
       'I need help with my account.',
     );
   },
-};
-
-/** An account whose sign-in method gave no email address, so the form asks for one. */
-export const NoAccountEmail: Story = {
-  decorators: [
-    (Story) => {
-      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      client.setQueryDefaults(queryKeys.me, { staleTime: Infinity });
-      seedPermissions(client, undefined, { email: undefined });
-      return (
-        <QueryClientProvider client={client}>
-          <Story />
-        </QueryClientProvider>
-      );
-    },
-  ],
 };
 
 /** Send pressed on an empty form: each field shows what it needs under itself. */
@@ -76,8 +59,7 @@ const profileUnavailableClient = (() => {
 })();
 
 /**
- * `/me` failed, so the form asks for an email and the ticket goes without a
- * name or organization.
+ * `/me` failed, so the form asks where to reply.
  */
 export const ProfileUnavailable: Story = {
   decorators: [

@@ -13,7 +13,8 @@ import {
 } from './console-form.ts';
 import { SUPPORT_CATEGORY_TITLES } from './form-options.ts';
 import { resolveOrgName } from './org-profile.ts';
-import type { UserInfo } from './user-context.ts';
+import type { AuthenticatedEvent, UserInfo } from './user-context.ts';
+import { getUserInfo, getVerifiedEmail } from './user-context.ts';
 
 /** What one form writes to Attio for a submission, besides the person. */
 interface ConsoleFormRecord {
@@ -26,25 +27,20 @@ interface ConsoleFormRecord {
   noteLines: string[];
 }
 
-interface ConsoleForm<S extends { email?: string | undefined }> {
+interface ConsoleForm<S> {
   schema: FormSchema<S>;
   /** The Attio list, by slug. filone.com's form of the same name writes to it too. */
   list: string;
   noteTitle: string;
-  /** The person's name in Attio, when it is not simply the login's. */
-  getPersonName?: (form: S, user: UserInfo) => string;
   buildRecord: (form: S, user: UserInfo) => ConsoleFormRecord | Promise<ConsoleFormRecord>;
 }
 
-type SubmitConsoleForm = (
-  body: string | undefined,
-  user: UserInfo,
-) => Promise<APIGatewayProxyStructuredResultV2>;
+type SubmitConsoleForm = (event: AuthenticatedEvent) => Promise<APIGatewayProxyStructuredResultV2>;
 
 /**
  * The console's forms, by the name in their path. The person in Attio is always
- * the signed-in one, so a form cannot write to someone else's record: the body
- * carries an address only when the login has none.
+ * the signed-in one, by their verified address, so a form cannot write to
+ * someone else's record. A name or address in the body goes only in the note.
  */
 export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
   /** Contact sales from the billing page. Sends no follow-up. */
@@ -52,15 +48,12 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
     schema: ConsoleContactSalesRequestSchema,
     list: 'contact_sales',
     noteTitle: 'Contact sales (console)',
-    // The typed name is who sales should address, so it goes in the note. A
-    // login without an address has only the typed contact to go by.
-    getPersonName: (form, user) => getSessionName(user) || (user.email ? '' : form.name),
     buildRecord: (form, user) => ({
       entryValues: { message: form.message, source: 'Console', language: 'English' },
       noteLines: [
         ...answer('Fil One organization ID', getMemberOrgId(user)),
+        // Who sales should address, which may differ from the login's name
         ...answer('Contact name', form.name),
-        ...answer('Contact email', form.email),
         ...answer('Company', form.company),
         ...answer('How can we help', form.message),
       ],
@@ -88,6 +81,7 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
         noteLines: [
           ...answer('Fil One organization', orgName),
           ...answer('Fil One organization ID', orgId),
+          ...answer('Contact email', form.email),
           ...answer('Categories', categories),
           ...answer('Description', form.message),
         ],
@@ -105,21 +99,21 @@ export function isConsoleFormName(name: string | undefined): name is ConsoleForm
  * definition is checked against its own schema here, and the result no longer
  * mentions the schema, so forms with different fields fit in one record.
  */
-function defineConsoleForm<S extends { email?: string | undefined }>(
-  name: ConsoleFormName,
-  form: ConsoleForm<S>,
-): SubmitConsoleForm {
-  return async (body, user) => {
-    const parsed = parseConsoleForm(body, form.schema);
-    if (!parsed.ok) return parsed.response;
+function defineConsoleForm<S>(name: ConsoleFormName, form: ConsoleForm<S>): SubmitConsoleForm {
+  return async (event) => {
+    // The auth middleware already refuses a login with no verified address.
+    // Checked again here because this address picks the Attio record.
+    const email = getVerifiedEmail(event);
+    if (!email) return errorResponse(403, 'Email verification required');
 
-    const email = user.email ?? parsed.data.email;
-    if (!email) return errorResponse(400, 'Enter an email address.');
+    const parsed = parseConsoleForm(event.body, form.schema);
+    if (!parsed.ok) return parsed.response;
+    const user = getUserInfo(event);
 
     return recordConsoleForm({
       log: `console-form ${name}`,
       email,
-      name: form.getPersonName?.(parsed.data, user) ?? getSessionName(user),
+      name: getSessionName(user),
       list: form.list,
       noteTitle: form.noteTitle,
       ...(await form.buildRecord(parsed.data, user)),

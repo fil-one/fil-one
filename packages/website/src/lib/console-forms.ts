@@ -18,7 +18,7 @@ export function submitContactSalesForm(
   return submitConsoleForm('contact-sales', fields);
 }
 
-/** `email` only for an account without one; the API uses the login's otherwise. */
+/** `email` only when the page could not load the account; the API adds it to the note. */
 export function submitSupportForm(fields: ConsoleSupportRequest): Promise<FormSubmittedResponse> {
   return submitConsoleForm('support', fields);
 }

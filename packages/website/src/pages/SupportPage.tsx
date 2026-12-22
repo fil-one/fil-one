@@ -26,6 +26,9 @@ import { queryKeys, ME_STALE_TIME } from '../lib/query-client.js';
 // Constants
 // ---------------------------------------------------------------------------
 
+/** Longer than the default: the message names an address to read or click. */
+const SEND_FAILED_TOAST_DURATION_MS = 12_000;
+
 const CATEGORY_OPTIONS = [
   { label: 'Product issue', value: 'PRODUCT_ISSUE' },
   { label: 'Billing issue', value: 'BILLING_ISSUE' },
@@ -95,13 +98,13 @@ function getSupportFormErrors(fields: {
 
 export function SupportPage() {
   const { toast } = useToast();
-  // Who is asking comes from the signed-in profile rather than the form. The
-  // email field appears only for an account whose sign-in method gave no
-  // address, so there is still somewhere to reply.
+  // Who is asking comes from the session rather than the form, and every
+  // account that reaches this page has a verified address.
   //
   // The app still renders when `/me` fails, and an outage is when people come
-  // here. Without a profile the form asks for an email and sends the ticket
-  // without a name or organization, rather than leaving Send disabled.
+  // here. Without a profile the page cannot show where we will reply, so the
+  // form asks, rather than leaving Send disabled. The form posts to the same
+  // API, so an outage can stop it too: a failed send names our email address.
   //
   // The fallback keys on `/me` having failed at least once, not on the
   // current status: a query with no data refetches on window focus, and each
@@ -117,7 +120,6 @@ export function SupportPage() {
   });
   const profileUnavailable = me === undefined && errorUpdateCount > 0;
   const meLoading = isPending && !profileUnavailable;
-  const needsEmail = profileUnavailable || (me !== undefined && !me.email);
 
   // Contact form state
   const [formEmail, setFormEmail] = useState('');
@@ -131,7 +133,7 @@ export function SupportPage() {
     e.preventDefault();
     if (submitting || meLoading) return;
     const nextErrors = getSupportFormErrors({
-      needsEmail,
+      needsEmail: profileUnavailable,
       email: formEmail,
       category: formCategory,
       message: formMessage,
@@ -142,10 +144,10 @@ export function SupportPage() {
     if (Object.keys(nextErrors).length > 0 || !formCategory) return;
     setSubmitting(true);
     try {
-      // The API takes the name, address and organization from the session;
-      // an account without an address sends the one typed here.
+      // The API takes the name, address and organization from the session, and
+      // adds an address typed here to the note.
       await submitSupportForm({
-        ...(me?.email ? {} : { email: formEmail.trim() }),
+        ...(profileUnavailable ? { email: formEmail.trim() } : {}),
         categories: [formCategory],
         message: formMessage.trim(),
       });
@@ -154,7 +156,16 @@ export function SupportPage() {
       setFormMessage('');
       toast.success("Message sent. We'll get back to you within 1 business day.");
     } catch {
-      toast.error('Failed to send message. Please try again.');
+      toast.error(
+        <>
+          Failed to send message. Please try again, or email{' '}
+          <Link href="mailto:support@filone.com" variant="accent">
+            support@filone.com
+          </Link>
+          .
+        </>,
+        { duration: SEND_FAILED_TOAST_DURATION_MS },
+      );
     } finally {
       setSubmitting(false);
     }
@@ -173,16 +184,12 @@ export function SupportPage() {
             {/* noValidate: the browser's own bubbles do not match the console,
                 so each field shows its error under itself instead. */}
             <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
-              {needsEmail && (
+              {profileUnavailable && (
                 <FormField
                   label="Email"
                   htmlFor="support-email"
                   error={errors.email}
-                  description={
-                    profileUnavailable
-                      ? "We couldn't load your account, so tell us where to reply."
-                      : undefined
-                  }
+                  description="We couldn't load your account, so tell us where to reply."
                 >
                   <Input
                     id="support-email"

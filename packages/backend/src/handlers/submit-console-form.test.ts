@@ -23,7 +23,13 @@ const RECEIVED = { statusCode: 200, body: JSON.stringify({ status: 'received' })
 
 function event(
   body: unknown,
-  user: { email?: string; name?: string; orgId?: string; membership?: typeof NO_MEMBERSHIP } = {},
+  user: {
+    email?: string;
+    emailVerified?: boolean;
+    name?: string;
+    orgId?: string;
+    membership?: typeof NO_MEMBERSHIP;
+  } = {},
 ) {
   return buildEvent({
     method: 'POST',
@@ -71,8 +77,24 @@ describe('console forms', () => {
     },
   );
 
+  it.each([
+    ['no address', { email: undefined }],
+    ['an unverified address', { emailVerified: false }],
+  ])(
+    'answers 403 and writes nothing for a login with %s, even when one is typed',
+    async (_login, user) => {
+      const body = { categories: ['PRODUCT_ISSUE'], message: 'Hi', email: 'typed@example.com' };
+
+      await expect(supportRequest(event(body, user))).resolves.toMatchObject({
+        statusCode: 403,
+        body: JSON.stringify({ message: 'Email verification required' }),
+      });
+      expect(attio.assertPerson).not.toHaveBeenCalled();
+    },
+  );
+
   describe('contact sales', () => {
-    const body = { name: 'Ada Lovelace', company: 'AE', email: 'ada@example.com', message: 'Hi' };
+    const body = { name: 'Ada Lovelace', company: 'AE', message: 'Hi' };
 
     it('saves the signed-in person on the contact sales list, marked as console', async () => {
       await expect(contactSales(event(body, { name: 'Any Login' }))).resolves.toMatchObject(
@@ -91,7 +113,7 @@ describe('console forms', () => {
       });
     });
 
-    it('keeps the typed contact in the note, for sales to reply to', async () => {
+    it('keeps the typed name in the note, for sales to address', async () => {
       await contactSales(event(body, { name: 'Any Login' }));
 
       expect(attio.addPersonNote).toHaveBeenCalledWith(
@@ -100,14 +122,13 @@ describe('console forms', () => {
         [
           'Fil One organization ID: org-1',
           'Contact name: Ada Lovelace',
-          'Contact email: ada@example.com',
           'Company: AE',
           'How can we help: Hi',
         ].join('\n\n'),
       );
     });
 
-    it("leaves the name out, rather than taking the contact's, when the login has an address but no name", async () => {
+    it("leaves the name out, rather than taking the contact's, when the login has no name", async () => {
       await contactSales(event(body, { name: 'login@example.com' }));
 
       expect(attio.assertPerson).toHaveBeenCalledWith({
@@ -123,36 +144,14 @@ describe('console forms', () => {
       expect(attio.addPersonNote).toHaveBeenCalledWith(
         'any-record',
         'Contact sales (console)',
-        [
-          'Contact name: Ada Lovelace',
-          'Contact email: ada@example.com',
-          'Company: AE',
-          'How can we help: Hi',
-        ].join('\n\n'),
+        ['Contact name: Ada Lovelace', 'Company: AE', 'How can we help: Hi'].join('\n\n'),
       );
     });
 
-    it('uses the typed address and name when the login has neither', async () => {
-      await contactSales(event(body, { email: undefined, name: 'login@example.com' }));
-
-      expect(attio.assertPerson).toHaveBeenCalledWith(
-        expect.objectContaining({ email: 'ada@example.com', name: 'Ada Lovelace' }),
-      );
-    });
-
-    it('accepts a body with no company and no address, as the dialog sends for most logins', async () => {
-      const { company: _company, email: _email, ...nameAndMessage } = body;
+    it('accepts a body with no company', async () => {
+      const { company: _company, ...nameAndMessage } = body;
 
       await expect(contactSales(event(nameAndMessage))).resolves.toMatchObject(RECEIVED);
-    });
-
-    it('refuses a request with no address at all', async () => {
-      const { email: _email, ...noAddress } = body;
-
-      await expect(contactSales(event(noAddress, { email: undefined }))).resolves.toMatchObject({
-        statusCode: 400,
-        body: JSON.stringify({ message: 'Enter an email address.' }),
-      });
     });
 
     it('answers 502 when Attio refuses the list entry', async () => {
@@ -240,19 +239,20 @@ describe('console forms', () => {
       );
     });
 
-    it('uses the typed address when the login has none', async () => {
-      await supportRequest(event({ ...body, email: 'typed@example.com' }, { email: undefined }));
+    it('keeps a typed address in the note, after the organization', async () => {
+      await supportRequest(event({ ...body, email: 'typed@example.com' }));
 
-      expect(attio.assertPerson).toHaveBeenCalledWith(
-        expect.objectContaining({ email: 'typed@example.com' }),
+      expect(attio.addPersonNote).toHaveBeenCalledWith(
+        'any-record',
+        'Support request (console)',
+        [
+          'Fil One organization: Analytical Engines',
+          'Fil One organization ID: org-1',
+          'Contact email: typed@example.com',
+          'Categories: Product issue',
+          'Description: Broken',
+        ].join('\n\n'),
       );
-    });
-
-    it('refuses a request with no address at all', async () => {
-      await expect(supportRequest(event(body, { email: undefined }))).resolves.toMatchObject({
-        statusCode: 400,
-        body: JSON.stringify({ message: 'Enter an email address.' }),
-      });
     });
 
     it('leaves the name out when the login only has its address as one', async () => {

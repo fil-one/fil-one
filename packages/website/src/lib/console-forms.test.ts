@@ -12,7 +12,7 @@ beforeEach(() => {
 
 describe('submitContactSalesForm', () => {
   it('posts what the person typed to the contact sales route', async () => {
-    const fields = { name: 'Jane Doe', company: 'Acme', email: 'jane@acme.com', message: 'Hi' };
+    const fields = { name: 'Jane Doe', company: 'Acme', message: 'Hi' };
 
     await expect(submitContactSalesForm(fields)).resolves.toStrictEqual({ status: 'received' });
 

@@ -84,6 +84,7 @@ export type {
 } from './api/forms.ts';
 export {
   CONSOLE_FORM_NAMES,
+  CONTACT_FIELD_MAX_LENGTH,
   ConsoleContactSalesRequestSchema,
   ConsoleSupportRequestSchema,
   SUPPORT_CATEGORIES,
