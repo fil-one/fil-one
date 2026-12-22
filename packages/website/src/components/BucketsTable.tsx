@@ -11,6 +11,7 @@ import {
 import type { Bucket, S3Region } from '@filone/shared';
 import { S3_REGION, getRegionLabel, getS3Endpoint } from '@filone/shared';
 
+import { Alert } from './Alert';
 import { Button } from './Button';
 import { EmptyStateCard } from './EmptyStateCard';
 import { ListingPager } from './ListingPager';
@@ -56,13 +57,16 @@ type BucketsTableProps = {
   sort: BucketSort;
   onSortChange: (sort: BucketSort) => void;
   regions: string[];
-  matchCount: number;
+  /** Undefined when the matches did not load. */
+  matchCount?: number;
   totalCount: number;
   /**
    * Whether `buckets` is still the result of an earlier search, filter or sort. The pager
    * waits meanwhile, so Next cannot open page 2 of the matches about to be replaced.
    */
   isAwaitingResults?: boolean;
+  /** The search, filter or sort did not load. Stands where the table would. */
+  error?: { message: string; onRetry: () => void };
 };
 
 export function BucketsTable({
@@ -77,6 +81,7 @@ export function BucketsTable({
   matchCount,
   totalCount,
   isAwaitingResults = false,
+  error,
 }: BucketsTableProps) {
   // A new search, filter or sort opens on its first page. The search as typed,
   // not as sent: the page turns back at once, while the previous matches stay
@@ -109,7 +114,19 @@ export function BucketsTable({
         />
       )}
 
-      {buckets.length === 0 ? (
+      {error ? (
+        // The toolbar stays above it, so the search or filter can be changed or cleared.
+        <Alert
+          variant="red"
+          title="Buckets did not load"
+          description={error.message}
+          action={
+            <Button variant="tertiary" size="sm" onClick={error.onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : buckets.length === 0 ? (
         <EmptyStateCard
           icon={MagnifyingGlassIcon}
           iconColor="grey"

@@ -64,7 +64,13 @@ const MANY: Bucket[] = [
  * purely presentational. This wrapper simulates that backend round-trip
  * client-side, only so the story stays interactive.
  */
-function InteractiveBucketsTable({ buckets }: { buckets: Bucket[] }) {
+function InteractiveBucketsTable({
+  buckets,
+  error,
+}: {
+  buckets: Bucket[];
+  error?: { message: string; onRetry: () => void };
+}) {
   const [filters, setFilters] = useState<BucketFilters>(EMPTY_BUCKET_FILTERS);
   const [sort, setSort] = useState<BucketSort>(DEFAULT_BUCKET_SORT);
   const showControls = shouldShowBucketControls(buckets.length);
@@ -99,8 +105,9 @@ function InteractiveBucketsTable({ buckets }: { buckets: Bucket[] }) {
       sort={sort}
       onSortChange={setSort}
       regions={regions}
-      matchCount={visible.length}
+      matchCount={error ? undefined : visible.length}
       totalCount={buckets.length}
+      error={error}
     />
   );
 }
@@ -136,6 +143,14 @@ export const WithControls: Story = {
 /** Same long list confined to one region, so the region filter stays hidden. */
 export const SingleRegion: Story = {
   args: { buckets: MANY.map((b) => ({ ...b, region: S3Region.EuWest1 })) },
+};
+
+/** A search, filter or sort that failed: the toolbar stays, so it can be changed or cleared. */
+export const RefinementFailed: Story = {
+  args: {
+    buckets: MANY,
+    error: { message: 'Storage is temporarily unavailable. Try again shortly.', onRetry: () => {} },
+  },
 };
 
 /**

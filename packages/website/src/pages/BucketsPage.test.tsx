@@ -411,6 +411,51 @@ describe('BucketsPage: a list longer than one page', () => {
     expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
   });
 
+  /** The unfiltered list loads and every search fails, until `recover` is called. */
+  async function renderWithFailingSearch() {
+    const buckets = manyBuckets(120);
+    let failing = true;
+    mockApiRequest.mockImplementation((path: string) => {
+      if (path.includes('/analytics')) return Promise.resolve(EMPTY_ANALYTICS);
+      const query = new URLSearchParams(path.split('?')[1]).get('search');
+      if (!query) return Promise.resolve({ buckets });
+      if (failing) return Promise.reject(new Error('any search failure'));
+      return Promise.resolve({ buckets: buckets.filter((b) => b.bucketName.includes(query)) });
+    });
+    renderPage();
+    await screen.findByText('any-bucket-001');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket-055' },
+    });
+    await screen.findByText('any search failure');
+    return { recover: () => (failing = false) };
+  }
+
+  it('shows the error in place of the unfiltered rows when a search fails', async () => {
+    await renderWithFailingSearch();
+
+    expect(screen.queryAllByTestId('bucket-row')).toHaveLength(0);
+  });
+
+  it('shows the matches once Try again succeeds after a failed search', async () => {
+    const { recover } = await renderWithFailingSearch();
+    recover();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(rowNames()).toStrictEqual(['any-bucket-055']));
+  });
+
+  it('brings the list and its pager back when a failed search is cleared', async () => {
+    await renderWithFailingSearch();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: '' },
+    });
+
+    await waitFor(() => expect(screen.getByTestId('listing-pager-next')).toBeEnabled());
+  });
+
   it("offers Next again once a new search's matches arrive", async () => {
     await renderBuckets(120);
 
