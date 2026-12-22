@@ -96,6 +96,10 @@ pnpx sst secret set StripePriceId <value> [--stage <stage>]
 pnpx sst secret set AuroraBackofficeToken <value> [--stage <stage>]
 pnpx sst secret set SendGridApiKey <value> [--stage <stage>]
 pnpx sst secret set HubSpotServiceKey <value> [--stage <stage>]
+pnpx sst secret set AttioApiKey <value> --stage <staging|production>
+pnpx sst secret set SendGridMarketingGroupId <value> --stage <staging|production>
+pnpx sst secret set SendGridWebhookPublicKey <value> --stage <staging|production>
+pnpx sst secret set SendGridMarketingListId <value> --stage <staging|production>
 pnpx sst secret set GrafanaLokiAuth '<instanceId>:<apiKey>' [--stage <stage>]
 pnpx sst secret set DeletionCodeHmacKey <value> [--stage <stage>]
 ```
@@ -103,6 +107,8 @@ pnpx sst secret set DeletionCodeHmacKey <value> [--stage <stage>]
 Omit `--stage` to set for your personal dev stage (defaults to OS username).
 
 There are two Auth0 M2M credentials with different scopes — see [`docs/Auth0OneTimeSetup.md`](./docs/Auth0OneTimeSetup.md). The `AuroraBackofficeToken` is from the Aurora Back Office dashboard — see the [API token](#api-token) section below. The `GrafanaLokiAuth` secret is from Grafana Cloud — see the [Observability](#observability) section below.
+
+`AttioApiKey`, `SendGridMarketingGroupId`, `SendGridWebhookPublicKey` and `SendGridMarketingListId` exist only on `staging` and `production`, and those deploys fail without the first three. `SendGridMarketingListId` defaults to `unset`, which adds nobody to the marketing list.
 
 `DeletionCodeHmacKey` is the only entry with no dashboard to copy from — it is our own key, not a vendor credential, so generate it with `openssl rand -hex 32`. It keys the account-deletion code HMAC, and rotating it invalidates every code already issued on that stage. It has no default and is linked on every stage, so `sst deploy` fails without it; `staging` and `production` therefore need it set before any branch that links it reaches main, since both deploy automatically from there. CI preview stages generate their own.
 
@@ -602,13 +608,15 @@ stripe webhook_endpoints list --limit 100 | \
 
 Stripe credentials are managed as SST secrets (`StripeSecretKey`, `StripePriceId`, `StripePublishableKey`). See the "Set SST secrets" step above.
 
-## SendGrid (Transactional Email)
+## SendGrid
 
 Auth0 transactional emails (verification, password reset, etc.) are sent via SendGrid. The deploy-time setup Lambda configures Auth0 to use SendGrid automatically.
 
 API keys are managed at: https://app.sendgrid.com/settings/api_keys
 
-The `SendGridApiKey` SST secret should be a key with **Mail Send** permission only. See the "Set SST secrets" step above.
+The console also stores each person's marketing email choice in SendGrid: a marketing list and an unsubscribe group (`packages/backend/src/lib/sendgrid-marketing.ts`).
+
+The `SendGridApiKey` SST secret should be a key with the **Mail Send** permission. On `staging` and `production` it also needs **Suppressions** and **Marketing**; without Suppressions, Settings cannot load the marketing email toggle. See the "Set SST secrets" step above.
 
 ## Aurora API Clients
 

@@ -14,20 +14,21 @@ import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
 /**
  * Turn the signed-in user's marketing email on or off. Each step is ordered so
- * that a failure part-way leaves the toggle reading off (get-preferences.ts
- * reads the group suppression and Attio) and nobody receiving marketing email
- * with the toggle off.
+ * that a failure part-way leaves nobody receiving marketing email with the
+ * toggle off (get-preferences.ts reads the group suppression and Attio).
  *
  * - On: Attio records the opt-in first, since it is what the toggle reads;
  *   then SendGrid clears the group suppression. A failure of either fails the
- *   request. The list add that follows is best-effort: until the list exists
- *   it adds nobody, and Attio keeps the opt-in to add them from later.
+ *   request. When only the second fails, an address that was not suppressed
+ *   reads on without being on the list. The list add that follows is
+ *   best-effort: until the list exists it adds nobody. Attio keeps the opt-in
+ *   in both cases, to add them from later.
  * - Off: SendGrid suppresses the address first, since that stops the sends
  *   and turns the toggle off; its failure fails the request. Attio's record of
  *   the opt-out is then logged on failure rather than returned.
  */
 async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyResultV2> {
-  const { email } = getUserInfo(event);
+  const { email, userId } = getUserInfo(event);
 
   let body: unknown;
   try {
@@ -61,6 +62,7 @@ async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyRe
     const listAdd = await subscribeToMarketing({ email });
     if (!listAdd.added) {
       console.log('[update-preferences] Opted in without a marketing list add', {
+        userId,
         reason: listAdd.reason,
       });
     }

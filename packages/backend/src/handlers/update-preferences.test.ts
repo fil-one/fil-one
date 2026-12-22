@@ -179,6 +179,18 @@ describe('PATCH /api/me/preferences handler', () => {
     });
   });
 
+  it('logs the user and the reason when the list add fails', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    mockSubscribeToMarketing.mockResolvedValue({ added: false, reason: 'request_failed' });
+
+    await handler(preferencesEvent({ marketingEmailsOptedIn: true }), buildContext());
+
+    expect(log).toHaveBeenCalledWith('[update-preferences] Opted in without a marketing list add', {
+      userId: MOCK_USER_ID,
+      reason: 'request_failed',
+    });
+  });
+
   it('returns 500 and changes nothing in SendGrid when Attio cannot record an opt-in', async () => {
     mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
 
