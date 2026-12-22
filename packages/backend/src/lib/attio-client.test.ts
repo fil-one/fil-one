@@ -45,7 +45,7 @@ describe('assertPerson', () => {
     vi.clearAllMocks();
   });
 
-  it('upserts the person by email address without a name and returns their record id', async () => {
+  it('upserts the person by email address without a name, keeps their other addresses, and returns their record id', async () => {
     answer(upsertedPerson(anyStoredName));
 
     const recordId = await assertPerson({
@@ -56,7 +56,7 @@ describe('assertPerson', () => {
 
     expect(recordId).toBe('any-record');
     expect(sentRequest()).toStrictEqual({
-      url: 'https://api.attio.com/v2/objects/people/records?matching_attribute=email_addresses',
+      url: 'https://api.attio.com/v2/objects/people/records?matching_attribute=email_addresses&multiselect_values=add',
       method: 'PUT',
       body: { data: { values: { email_addresses: [{ email_address: 'any@example.com' }] } } },
     });
