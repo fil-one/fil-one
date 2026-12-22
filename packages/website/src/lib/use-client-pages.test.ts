@@ -83,3 +83,55 @@ describe('useClientPages', () => {
     expect(result.current.paging).toMatchObject({ hasPrevious: false, hasNext: false });
   });
 });
+
+describe('useClientPages with a reset key', () => {
+  it('returns to the first page when the reset key changes', () => {
+    const { result, rerender } = renderHook(({ key }) => useClientPages(items(7), 3, key), {
+      initialProps: { key: 'any-search' },
+    });
+    act(() => result.current.paging.onNext());
+
+    rerender({ key: 'another-search' });
+
+    expect(result.current).toMatchObject({
+      pageItems: [1, 2, 3],
+      paging: { rangeStart: 1, hasPrevious: false },
+    });
+  });
+
+  it('returns to the first page when the reset key changes back to an earlier one', () => {
+    const { result, rerender } = renderHook(({ key }) => useClientPages(items(7), 3, key), {
+      initialProps: { key: 'any-search' },
+    });
+    act(() => result.current.paging.onNext());
+
+    rerender({ key: 'another-search' });
+    rerender({ key: 'any-search' });
+
+    expect(result.current.pageItems).toStrictEqual([1, 2, 3]);
+  });
+
+  it('stays on its page while the reset key holds', () => {
+    const { result, rerender } = renderHook(({ list }) => useClientPages(list, 3, 'any-search'), {
+      initialProps: { list: items(7) },
+    });
+    act(() => result.current.paging.onNext());
+
+    // A refetch hands back a new array holding the same rows.
+    rerender({ list: items(7) });
+
+    expect(result.current.pageItems).toStrictEqual([4, 5, 6]);
+  });
+
+  it('pages forward again after a reset', () => {
+    const { result, rerender } = renderHook(({ key }) => useClientPages(items(7), 3, key), {
+      initialProps: { key: 'any-search' },
+    });
+    act(() => result.current.paging.onNext());
+    rerender({ key: 'another-search' });
+
+    act(() => result.current.paging.onNext());
+
+    expect(result.current.pageItems).toStrictEqual([4, 5, 6]);
+  });
+});

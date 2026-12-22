@@ -490,6 +490,17 @@ describe('AccessKeysTable — who rotated a key', () => {
     expect(screen.getByText('Created by')).toBeInTheDocument();
     expect(screen.getByText('Rotated by Grace Hopper')).toBeInTheDocument();
   });
+
+  it('keeps the column on a page of unattributed keys when a key on another page names its owner', () => {
+    // Only the key off this page carries an owner
+    const shownKey = makeKey({ id: 'any-key' });
+    const otherKey = makeKey({ id: 'other-key', createdBy: USER_1 });
+    renderWithProviders(
+      <AccessKeysTable keys={[shownKey]} allKeys={[shownKey, otherKey]} creatorFor={names} />,
+    );
+
+    expect(screen.getByText('Created by')).toBeInTheDocument();
+  });
 });
 
 describe('AccessKeysTable — key status', () => {

@@ -50,7 +50,12 @@ export function useBucketsListing(filters: BucketFilters, sort: BucketSort) {
   // view is exactly what the baseline query above already holds.
   const refining = showControls && hasRefinements(debouncedFilters, sort);
   const params = bucketsQueryParams(debouncedFilters, sort);
-  const { data: refinedData } = useQuery({
+  const {
+    data: refinedData,
+    isPlaceholderData,
+    error: refinedQueryError,
+    refetch: refetchRefined,
+  } = useQuery({
     queryKey: queryKeys.bucketsFiltered(Object.fromEntries(params)),
     queryFn: () => apiRequest<ListBucketsResponse>(`/buckets?${params.toString()}`),
     enabled: refining,
@@ -63,6 +68,17 @@ export function useBucketsListing(filters: BucketFilters, sort: BucketSort) {
   // Falls back to the unfiltered baseline while the very first refined result
   // is still in flight, rather than flashing an empty table.
   const buckets = refining ? (refinedData?.buckets ?? baseBuckets) : baseBuckets;
+  // The search, filter or sort did not load, and there is no earlier answer for it to show.
+  // A failed background refetch keeps its data, so it is not an error here.
+  const refinedError =
+    refining && refinedQueryError && refinedData === undefined
+      ? { message: refinedQueryError.message, onRetry: () => void refetchRefined() }
+      : undefined;
+  // Whether `buckets` is still an earlier result: the search as typed has not been sent
+  // yet, or the result for what was sent has not landed. A failed request is not awaited.
+  const isAwaitingResults =
+    debouncedQuery !== filters.query ||
+    (refining && !refinedError && (isPlaceholderData || refinedData === undefined));
 
   return {
     buckets,
@@ -70,6 +86,8 @@ export function useBucketsListing(filters: BucketFilters, sort: BucketSort) {
     showControls,
     regions,
     unavailableRegions,
+    isAwaitingResults,
+    refinedError,
     isPending,
     isError,
     error,

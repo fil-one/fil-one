@@ -504,3 +504,137 @@ describe('ApiKeysPage: a bulk delete that partly fails', () => {
     expect(await screen.findByText('2 access keys deleted')).toBeInTheDocument();
   });
 });
+
+describe('ApiKeysPage: a list longer than one page', () => {
+  // The app's shared client, as the bulk delete above uses, so the confirm
+  // dialog's request reaches the same cache the page reads.
+  afterEach(() => {
+    sharedQueryClient.clear();
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** `count` keys named in order, `any-key-001` onwards, so a page reads as positions. */
+  function manyKeys(count: number, over: Partial<ServiceAccessKey> = {}) {
+    return Array.from({ length: count }, (_, index) => {
+      const number = String(index + 1).padStart(3, '0');
+      return key({
+        id: `key-${number}`,
+        keyName: `any-key-${number}`,
+        accessKeyId: `ANYACCESSKEYID00${number}`,
+        ...over,
+      });
+    });
+  }
+
+  const rowNames = () =>
+    screen.getAllByTestId('access-key-row').map((row) => row.querySelector('button')?.textContent);
+  const range = () => screen.getByTestId('listing-pager-range').textContent;
+
+  async function renderKeys(keys: ServiceAccessKey[]) {
+    mockApiRequest.mockResolvedValue({ keys });
+    renderPage(OrgRole.Owner, sharedQueryClient);
+    await screen.findByText('any-key-001');
+  }
+
+  it('shows the first 50 keys and the total', async () => {
+    await renderKeys(manyKeys(60));
+
+    expect(rowNames()).toHaveLength(50);
+    expect(range()).toBe('Showing 1–50 of 60');
+  });
+
+  it('shows the rest of the keys on the next page', async () => {
+    await renderKeys(manyKeys(60));
+
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    expect(rowNames()).toStrictEqual(
+      manyKeys(60)
+        .slice(50)
+        .map((k) => k.keyName),
+    );
+  });
+
+  it('shows the newest key on the first page, wherever the API lists it', async () => {
+    const newest = key({
+      id: 'newest',
+      keyName: 'newest key',
+      createdAt: '2027-01-01T00:00:00Z',
+    });
+
+    await renderKeys([...manyKeys(60), newest]);
+
+    expect(rowNames()[0]).toBe('newest key');
+  });
+
+  it('finds a key past the first page and shows it on page 1', async () => {
+    await renderKeys(manyKeys(60));
+
+    // Row 55 of the unfiltered list, so on the second page before the search.
+    fireEvent.change(screen.getByRole('searchbox', { name: /search keys/i }), {
+      target: { value: 'any-key-055' },
+    });
+
+    expect(rowNames()).toStrictEqual(['any-key-055']);
+  });
+
+  it('returns to the first page when the search changes', async () => {
+    await renderKeys(manyKeys(120));
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    // Every key matches, so the search narrows nothing and only the page moves.
+    fireEvent.change(screen.getByRole('searchbox', { name: /search keys/i }), {
+      target: { value: 'any-key' },
+    });
+
+    expect(range()).toBe('Showing 1–50 of 120');
+  });
+
+  it('returns to the first page when a filter changes', async () => {
+    const keys = [...manyKeys(110), ...manyKeys(1, { id: 'key-x', status: 'expired' })];
+    await renderKeys(keys);
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    fireEvent.change(screen.getByRole('combobox', { name: /filter keys by status/i }), {
+      target: { value: 'active' },
+    });
+
+    expect(range()).toBe('Showing 1–50 of 110');
+  });
+
+  it('selects only the keys on the current page and says so', async () => {
+    await renderKeys(manyKeys(60));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all keys on this page' }));
+
+    expect(screen.getByText('50 selected on this page')).toBeInTheDocument();
+  });
+
+  it('asks to delete only the 50 keys on the current page when all are selected', async () => {
+    await renderKeys(manyKeys(60));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all keys on this page' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByRole('button', { name: 'Delete 50 keys' })).toBeInTheDocument();
+  });
+
+  it('drops the selection when the page changes, so no unseen key is deleted', async () => {
+    await renderKeys(manyKeys(60));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select any-key-001' }));
+
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the plain selection wording when every key fits on one page', async () => {
+    await renderKeys(manyKeys(50));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all keys' }));
+
+    expect(screen.getByText('50 selected')).toBeInTheDocument();
+  });
+});
