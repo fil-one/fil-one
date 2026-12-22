@@ -1,21 +1,20 @@
 import { useQuery } from '@tanstack/react-query';
 
 import type {
-  GetBucketResponse,
   ObjectMetadataResponse,
   ObjectRetentionInfo,
   S3ObjectVersion,
   S3Region,
 } from '@filone/shared';
 
-import { apiRequest } from './api.js';
 import {
   executePresignedUrl,
   parseGetObjectRetentionResponse,
   parseHeadObjectResponse,
   S3RequestError,
 } from './aurora-s3.js';
-import { LIST_GC_TIME, LIST_STALE_TIME, queryClient, queryKeys } from './query-client.js';
+import { getBucketQueryOptions } from './bucket-page-queries.js';
+import { queryClient, queryKeys } from './query-client.js';
 import { batchPresign } from './use-presign.js';
 
 /** One object, or one version of it, in one bucket. */
@@ -65,27 +64,9 @@ async function fetchObjectRetention(
   }
 }
 
-/**
- * The bucket's settings, under the bucket page's own key and cache times, so
- * arriving from there costs nothing. Fetched here too because a shared link or a
- * reload lands on the object page cold, and Object Lock decides whether the object
- * can hold a retention period at all.
- */
-export function bucketQueryOptions(bucketName: string, region: S3Region) {
-  return {
-    queryKey: queryKeys.bucket(bucketName, region),
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () =>
-      apiRequest<GetBucketResponse>(
-        `/buckets/${encodeURIComponent(bucketName)}?${new URLSearchParams({ region }).toString()}`,
-      ),
-  };
-}
-
 async function isObjectLockEnabled(bucketName: string, region: S3Region): Promise<boolean> {
   try {
-    const { bucket } = await queryClient.ensureQueryData(bucketQueryOptions(bucketName, region));
+    const { bucket } = await queryClient.ensureQueryData(getBucketQueryOptions(bucketName, region));
     return bucket.objectLockEnabled ?? false;
   } catch {
     // Without the bucket's settings the object's own details still load; only the

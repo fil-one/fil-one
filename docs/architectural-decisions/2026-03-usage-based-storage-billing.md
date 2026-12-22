@@ -35,6 +35,8 @@ EventBridge (cron: daily at 06:00 UTC)
 
 The worker computes a running average from `current_period_start` to now. Because `last_during_period` always takes the most recent value, the final report before invoice generation reflects the full-period average — reporting the same day twice is harmless.
 
+An average of zero is reported like any other value, so a period whose storage drops to zero is not invoiced at an earlier, higher value. Only a period with no samples reports nothing, because its usage is unknown rather than zero.
+
 ## Consequences
 
 - Customers are billed for actual average storage usage rather than a point-in-time snapshot.
