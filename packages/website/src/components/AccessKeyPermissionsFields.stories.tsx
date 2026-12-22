@@ -1,6 +1,7 @@
 import { useState } from 'react';
 
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, userEvent, within } from 'storybook/test';
 
 import type { AccessKeyPermission, GranularPermission } from '@filone/shared';
 import { S3Region } from '@filone/shared';
@@ -49,6 +50,12 @@ export const WithGranularPermissions: Story = {
   args: {
     value: ['read', 'write'],
     granularPermissions: ['GetObjectVersion', 'GetObjectRetention', 'PutObjectRetention'],
+  },
+  // Read's finer options are opened and Write's left closed, so both states show side by side
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole('button', { name: /More options for Read/ }));
+    await expect(canvas.getByRole('checkbox', { name: 'Read object versions' })).toBeVisible();
   },
 };
 
