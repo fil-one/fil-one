@@ -8,9 +8,10 @@ import { sstResourceMock } from '../test/sst-resource-mock.ts';
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
 const PUBLIC_KEY_BASE64 = publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
 
+const webhookPublicKey = { value: PUBLIC_KEY_BASE64 };
 vi.mock('sst', () =>
   sstResourceMock({
-    SendGridWebhookPublicKey: { value: PUBLIC_KEY_BASE64 },
+    SendGridWebhookPublicKey: webhookPublicKey,
     SendGridMarketingGroupId: { value: '42' },
   }),
 );
@@ -27,9 +28,9 @@ const ORIGINAL_STAGE = process.env.FILONE_STAGE;
 const TIMESTAMP = '1765368000';
 
 /** A webhook delivery of `events`, signed with the test key unless told otherwise. */
-function delivery(
+function buildDelivery(
   events: unknown,
-  signature: string | null = signedBy(TIMESTAMP, JSON.stringify(events)),
+  signature: string | null = signBody(TIMESTAMP, JSON.stringify(events)),
   timestamp = TIMESTAMP,
 ): APIGatewayProxyEventV2 {
   const headers: Record<string, string> = {
@@ -43,7 +44,7 @@ function delivery(
   } as APIGatewayProxyEventV2;
 }
 
-function signedBy(timestamp: string, body: string): string {
+function signBody(timestamp: string, body: string): string {
   return sign('sha256', Buffer.from(timestamp + body), privateKey).toString('base64');
 }
 
@@ -61,6 +62,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   mockEnqueueMarketingConsentChanges.mockResolvedValue(undefined);
   process.env.FILONE_STAGE = Stage.Production;
+  webhookPublicKey.value = PUBLIC_KEY_BASE64;
   // Deliveries are checked against the clock, so it stands at the delivery's time
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(Number(TIMESTAMP) * 1000);
@@ -79,7 +81,9 @@ describe('sendgrid-webhook handler', () => {
     const body = JSON.stringify([unsubscribe]);
     const timestamp = String(Number(TIMESTAMP) + offsetSeconds);
 
-    const result = await handler(delivery([unsubscribe], signedBy(timestamp, body), timestamp));
+    const result = await handler(
+      buildDelivery([unsubscribe], signBody(timestamp, body), timestamp),
+    );
 
     expect(result).toStrictEqual({
       statusCode: 400,
@@ -92,13 +96,15 @@ describe('sendgrid-webhook handler', () => {
     const body = JSON.stringify([unsubscribe]);
     const timestamp = String(Number(TIMESTAMP) - 23 * 60 * 60);
 
-    const result = await handler(delivery([unsubscribe], signedBy(timestamp, body), timestamp));
+    const result = await handler(
+      buildDelivery([unsubscribe], signBody(timestamp, body), timestamp),
+    );
 
     expect(result).toMatchObject({ statusCode: 200 });
   });
 
   it('queues a marketing unsubscribe at the time of the event', async () => {
-    const result = await handler(delivery([unsubscribe]));
+    const result = await handler(buildDelivery([unsubscribe]));
 
     expect(result).toMatchObject({ statusCode: 200 });
     expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
@@ -109,7 +115,9 @@ describe('sendgrid-webhook handler', () => {
   it('queues only the marketing consent changes of a mixed batch', async () => {
     const resubscribe = { ...unsubscribe, event: 'group_resubscribe', email: 'other@example.com' };
 
-    await handler(delivery([unsubscribe, { ...unsubscribe, event: 'delivered' }, resubscribe]));
+    await handler(
+      buildDelivery([unsubscribe, { ...unsubscribe, event: 'delivered' }, resubscribe]),
+    );
 
     expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
       { email: 'any@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
@@ -120,7 +128,7 @@ describe('sendgrid-webhook handler', () => {
   it('drops a marketing group event that has no timestamp', async () => {
     const { timestamp: _timestamp, ...untimed } = unsubscribe;
 
-    await handler(delivery([untimed, { ...unsubscribe, email: 'other@example.com' }]));
+    await handler(buildDelivery([untimed, { ...unsubscribe, email: 'other@example.com' }]));
 
     expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
       { email: 'other@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
@@ -128,7 +136,7 @@ describe('sendgrid-webhook handler', () => {
   });
 
   it('refuses a delivery without a signature and queues nothing', async () => {
-    const result = await handler(delivery([unsubscribe], null));
+    const result = await handler(buildDelivery([unsubscribe], null));
 
     expect(result).toMatchObject({
       statusCode: 400,
@@ -140,7 +148,7 @@ describe('sendgrid-webhook handler', () => {
   it('refuses a delivery whose body was changed after signing', async () => {
     // Signed over a different body than the one delivered.
     const result = await handler(
-      delivery([unsubscribe], signedBy(TIMESTAMP, JSON.stringify([{ event: 'open' }]))),
+      buildDelivery([unsubscribe], signBody(TIMESTAMP, JSON.stringify([{ event: 'open' }]))),
     );
 
     expect(result).toMatchObject({
@@ -150,10 +158,39 @@ describe('sendgrid-webhook handler', () => {
     expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
   });
 
+  it('answers 500 and names the secret when the public key cannot be read', async () => {
+    webhookPublicKey.value = 'any-wrong-value';
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const result = await handler(buildDelivery([unsubscribe]));
+
+    expect(result).toMatchObject({ statusCode: 500 });
+    expect(logError).toHaveBeenCalledWith(
+      '[sendgrid-webhook] SendGridWebhookPublicKey is not a valid public key',
+      { error: expect.any(Error) },
+    );
+    expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
+  });
+
+  it('queues the change from a body API Gateway sent as base64', async () => {
+    const plain = buildDelivery([unsubscribe]);
+
+    const result = await handler({
+      ...plain,
+      body: Buffer.from(plain.body ?? '').toString('base64'),
+      isBase64Encoded: true,
+    });
+
+    expect(result).toMatchObject({ statusCode: 200 });
+    expect(mockEnqueueMarketingConsentChanges).toHaveBeenCalledWith([
+      { email: 'any@example.com', optedIn: false, at: new Date(1765368000 * 1000) },
+    ]);
+  });
+
   it('answers 404 on a stage with no SendGrid webhook', async () => {
     process.env.FILONE_STAGE = 'any-dev-stage';
 
-    const result = await handler(delivery([unsubscribe]));
+    const result = await handler(buildDelivery([unsubscribe]));
 
     expect(result).toMatchObject({ statusCode: 404 });
     expect(mockEnqueueMarketingConsentChanges).not.toHaveBeenCalled();
@@ -162,13 +199,13 @@ describe('sendgrid-webhook handler', () => {
   it('answers 500 so SendGrid delivers again when the changes cannot be queued', async () => {
     mockEnqueueMarketingConsentChanges.mockRejectedValue(new Error('any SQS failure'));
 
-    const result = await handler(delivery([unsubscribe]));
+    const result = await handler(buildDelivery([unsubscribe]));
 
     expect(result).toMatchObject({ statusCode: 500 });
   });
 
   it('refuses a signed body that is not a list of events', async () => {
-    const result = await handler(delivery({ event: 'group_unsubscribe' }));
+    const result = await handler(buildDelivery({ event: 'group_unsubscribe' }));
 
     expect(result).toMatchObject({
       statusCode: 400,
@@ -189,6 +226,11 @@ describe('getMarketingConsentChange', () => {
     {
       case: 'an unsubscribe from all email, which names no group',
       event: { ...unsubscribe, event: 'unsubscribe', asm_group_id: undefined },
+      optedIn: false,
+    },
+    {
+      case: "an unsubscribe from all email sent from another group's email",
+      event: { ...unsubscribe, event: 'unsubscribe', asm_group_id: 7 },
       optedIn: false,
     },
   ])('reads $case as a marketing choice', ({ event, optedIn }) => {

@@ -314,6 +314,18 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "MarketingConsentDlq": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "MarketingConsentQueue": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "MarketingConsentWorker": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "OrgLogoBucket": {
       "name": string
       "type": "sst.aws.Bucket"

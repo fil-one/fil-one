@@ -618,6 +618,12 @@ The console also stores each person's marketing email choice in SendGrid: a mark
 
 The `SendGridApiKey` SST secret should be a key with the **Mail Send** permission. On `staging` and `production` it also needs **Suppressions** and **Marketing**; without Suppressions, Settings cannot load the marketing email toggle. See the "Set SST secrets" step above.
 
+SendGrid also reports unsubscribes made from an email, so Attio can record them. Set this up once for `staging` and once for `production`, under Settings > Mail Settings > Event Webhooks in SendGrid:
+
+1. Create a webhook that posts to `https://<console host>/api/sendgrid/webhook`.
+2. Select the events **Unsubscribed**, **Group Unsubscribes** and **Group Resubscribes**.
+3. Turn on **Signature Verification**, save, and set the verification key it shows as the `SendGridWebhookPublicKey` SST secret.
+
 ## Aurora API Clients
 
 The project includes generated TypeScript clients for the Aurora APIs, built

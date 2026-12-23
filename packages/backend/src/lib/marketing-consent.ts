@@ -42,8 +42,8 @@ export async function recordMarketingConsent(choice: {
  *
  * A suppression in SendGrid, in the marketing group or for all email, means
  * off, whatever Attio says: it is what stops the sends, and an unsubscribe link
- * sets it before its webhook event reaches Attio. Otherwise Attio decides: on when the person's
- * latest opt-in is newer than their latest opt-out.
+ * sets it before its webhook event reaches Attio. Otherwise Attio decides: on
+ * when the person's latest opt-in is newer than their latest opt-out.
  *
  * Neither read needs the marketing list or Marketing Campaigns, so the answer
  * is right before the list exists. False on a stage with no Attio or SendGrid

@@ -144,8 +144,8 @@ export default $config({
     // (handlers/sendgrid-webhook.ts).
     const sendGridWebhookPublicKey =
       isStaging || isProduction ? new sst.Secret('SendGridWebhookPublicKey') : undefined;
-    // What the marketing email toggle and the SendGrid webhook need: the
-    // marketing list and group in SendGrid, and the consent record in Attio.
+    // What the marketing email toggle needs: the marketing list and group in
+    // SendGrid, and the consent record in Attio.
     const marketingPreferenceLinks = [
       ...(sendGridApiKey ? [sendGridApiKey] : []),
       ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),

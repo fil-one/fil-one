@@ -1,7 +1,7 @@
 // Delivery for the marketing consent worker.
 //
 // The SendGrid webhook verifies the batch's signature and hands each marketing
-// group change to this queue, so it can acknowledge SendGrid before any Attio
+// consent change to this queue, so it can acknowledge SendGrid before any Attio
 // call runs. A batch of any size then reaches Attio: SQS keeps every change
 // until the worker records it, redelivers a failed one, and gives up into a
 // dead-letter queue after a bounded number of attempts.
