@@ -210,7 +210,7 @@ type DropzoneAreaProps = {
 function DropzoneArea({ fileInputRef, folderInputRef, onDrop }: DropzoneAreaProps) {
   return (
     <div
-      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-(--state-card-border-color) px-6 py-10 text-center"
+      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-zinc-200 px-6 py-10 text-center"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
