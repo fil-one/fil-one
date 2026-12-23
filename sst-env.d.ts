@@ -202,6 +202,10 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "EmailQueue": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
     "EnrollMfa": {
       "name": string
       "type": "sst.aws.Function"
