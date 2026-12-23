@@ -95,8 +95,13 @@ variants, so it has no name for console-specific roles like page surface, table 
 or row hover. That missing vocabulary is what pushes people to raw values. Growing the
 semantic layer is the intended path, not a workaround.
 
+A status is `success`, `warning`, `error` or `info`, and each has the same roles: `surface`,
+`surface-strong`, `border`, `dot`, `accent`, `solid` and `foreground` (`bg-error-surface`,
+`text-warning-foreground`). Never pick a green, amber or red step for a status.
+
 **Check:** New semantic variables are defined once in `globals.css` under both the
-`:root, .light-section` and `.dark-section` blocks, never inline.
+`:root, .light-section` and `.dark-section` blocks, never inline. The status and table
+tokens are the exception: only the console uses them, so they live in `@theme`.
 
 ## 4. Use the console type scale
 

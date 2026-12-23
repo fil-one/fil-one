@@ -356,7 +356,7 @@ function NotificationsSection() {
           onChange={() => mutation.mutate({ marketingEmailsOptedIn: !marketingEnabled })}
         />
         {isError && (
-          <p className="text-xs text-red-500">
+          <p className="text-xs text-error-accent">
             Couldn&apos;t load preferences. Refresh to try again.
           </p>
         )}

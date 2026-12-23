@@ -47,7 +47,7 @@ export function FormField({
       </Label>
       {children}
       {error ? (
-        <Description role="alert" className="text-xs text-red-600">
+        <Description role="alert" className="text-xs text-error-accent">
           {error}
         </Description>
       ) : description ? (

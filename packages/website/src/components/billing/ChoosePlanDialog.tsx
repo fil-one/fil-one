@@ -30,7 +30,7 @@ function FeatureList({ features }: { features: string[] }) {
     <ul className="flex flex-col gap-2.5">
       {features.map((f) => (
         <li key={f} className="flex items-center gap-2 text-xs text-zinc-600">
-          <CheckIcon size={14} className="shrink-0 text-green-600" weight="bold" />
+          <CheckIcon size={14} className="shrink-0 text-success-accent" weight="bold" />
           {f}
         </li>
       ))}

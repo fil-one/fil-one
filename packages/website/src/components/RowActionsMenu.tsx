@@ -97,7 +97,7 @@ export function RowActionsMenu({
                 // the arrow keys, and a hover-only highlight leaves a keyboard
                 // caller with no idea which item they are on.
                 action.destructive
-                  ? 'text-red-600 data-focus:bg-red-50'
+                  ? 'text-error-accent data-focus:bg-error-surface'
                   : 'text-zinc-700 data-focus:bg-zinc-100',
                 'disabled:cursor-not-allowed disabled:opacity-50',
               )}
