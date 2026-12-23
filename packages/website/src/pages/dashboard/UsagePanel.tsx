@@ -141,7 +141,7 @@ export function UsagePanel({
           )}
           {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
           {regionsReporting === false && (
-            <span className="text-meta text-amber-700">
+            <span className="text-meta text-warning-foreground">
               A region is not reporting, so figures may be low
             </span>
           )}

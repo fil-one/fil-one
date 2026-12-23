@@ -116,8 +116,8 @@ export function StatusBanners({
       )}
 
       {!collapsed && isPastDue && (
-        <div className="border-t border-amber-200 bg-amber-50 px-3 py-4">
-          <p className="text-xs font-medium text-amber-800" title={graceEndsLabel}>
+        <div className="border-t border-warning-border bg-warning-surface px-3 py-4">
+          <p className="text-xs font-medium text-warning-foreground" title={graceEndsLabel}>
             Payment failed. Update your payment method to avoid losing access.
             {graceDays !== null ? ` ${daysRemainingLabel(graceDays)}.` : ''}
           </p>
@@ -161,8 +161,8 @@ function nearestCapNote({
 
 const CAP_DOT: Record<CapLevel, string> = {
   ok: 'bg-brand-600',
-  warning: 'bg-amber-500',
-  critical: 'bg-red-600',
+  warning: 'bg-warning-dot',
+  critical: 'bg-error-dot',
 };
 
 /** The figures the card no longer draws, on hover, for anyone who wants them here. */
