@@ -21,19 +21,24 @@ describe('renderBlocksText', () => {
       expected: 'any@example.com',
     },
     {
+      case: 'an email link with other words as those words and then the address',
+      block: buildParagraph(buildInlineLink('Email us', 'mailto:any@example.com')),
+      expected: 'Email us (any@example.com)',
+    },
+    {
       case: 'a button as its label and address',
       block: buildButtonBlock('Open', 'https://any.example'),
       expected: 'Open: https://any.example',
     },
     {
-      case: 'every cell of a two-column table',
+      case: 'the header and every cell of a two-column table',
       block: { kind: 'table', header: ['A', 'B'], rows: [['a1', 'b1']] },
-      expected: 'a1  b1',
+      expected: 'A  B\na1  b1',
     },
     {
-      case: 'every cell of a four-column table',
+      case: 'the header and every cell of a four-column table',
       block: { kind: 'table', header: ['A', 'B', 'C', 'D'], rows: [['a1', 'b1', 'c1', 'd1']] },
-      expected: 'a1  b1  c1  d1',
+      expected: 'A  B  C  D\na1  b1  c1  d1',
     },
   ])('renders $case', ({ block, expected }) => {
     expect(renderBlocksText([block])).toBe(expected);
