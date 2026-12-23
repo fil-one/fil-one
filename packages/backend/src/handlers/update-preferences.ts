@@ -71,7 +71,7 @@ async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyRe
     try {
       await recordMarketingConsent({ email, optedIn: false, at });
     } catch (err) {
-      console.error('[update-preferences] Attio opt-out record failed', { error: err });
+      console.error('[update-preferences] Attio opt-out record failed', { userId, error: err });
     }
   }
 
