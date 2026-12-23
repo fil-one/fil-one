@@ -1272,6 +1272,34 @@ export default $config({
     // applies. One event at a time, so a failure redelivers only that event.
     stripeEventQueue.subscribe(stripeEventWorker.arn, { batch: { size: 1 } });
 
+    // ── Outgoing email (job → queue → worker) ────────────────────────
+    // A job queues one message per recipient and the worker sends it, so each
+    // copy is retried on its own and one that keeps failing stays in the
+    // dead-letter queue. See packages/backend/src/lib/email-queue.ts.
+    const emailDlq = new sst.aws.Queue('EmailDlq', {
+      // The SQS maximum, 14 days rather than the default 4: whoever queued the
+      // message does not queue it again, so the one parked here is the only copy.
+      transform: { queue: { messageRetentionSeconds: 14 * 24 * 60 * 60 } },
+    });
+
+    const emailQueue = new sst.aws.Queue('EmailQueue', {
+      // Six times the worker's timeout, AWS's guidance for a queue driving a
+      // Lambda, so SQS never redelivers a message still in progress. It is also
+      // the wait between attempts: five of them ride out about 12 minutes.
+      visibilityTimeout: '3 minutes',
+      dlq: { queue: emailDlq.arn, retry: 5 },
+    });
+
+    const emailWorker = createFn('EmailWorker', {
+      handler: 'packages/backend/src/jobs/email-worker.handler',
+      link: [emailQueue, ...(sendGridApiKey ? [sendGridApiKey] : [])],
+      // Without the stage, sendMail sends nothing.
+      environment: { FILONE_STAGE: $app.stage },
+      timeout: '30 seconds',
+    });
+    // One message at a time, so a failure redelivers only that message.
+    emailQueue.subscribe(emailWorker.arn, { batch: { size: 1 } });
+
     // ── Routes ───────────────────────────────────────────────────────
     // The manifest is the route list: every entry becomes a Lambda and an API
     // Gateway route below, so a handler cannot reach the internet without a
