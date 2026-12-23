@@ -427,7 +427,7 @@ export function UploadObjectPage({ bucketName, region }: UploadObjectPageProps) 
       </div>
 
       <Card>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           {isUploading && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">

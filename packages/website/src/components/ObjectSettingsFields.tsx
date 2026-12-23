@@ -162,11 +162,11 @@ export function ObjectSettingsFields({
               >
                 {/* Retention mode */}
                 <fieldset className="flex flex-col">
-                  <legend className="mb-1.5 text-xs font-medium text-zinc-900">
+                  <legend className="mb-2 text-xs font-medium text-zinc-900">
                     Default Retention Policy
                   </legend>
                   <div
-                    className="flex flex-col gap-1.5"
+                    className="flex flex-col gap-2"
                     role="radiogroup"
                     aria-label="Retention mode"
                   >
@@ -186,7 +186,7 @@ export function ObjectSettingsFields({
                 </fieldset>
 
                 {/* Lock period */}
-                <Field className="flex flex-col gap-1.5">
+                <Field className="flex flex-col gap-2">
                   <label
                     htmlFor="lock-period-duration"
                     className="text-xs font-medium text-zinc-900"

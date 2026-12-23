@@ -27,7 +27,7 @@ const BUSINESS_FEATURES = [
 
 function FeatureList({ features }: { features: string[] }) {
   return (
-    <ul className="flex flex-col gap-2.5">
+    <ul className="flex flex-col gap-2">
       {features.map((f) => (
         <li key={f} className="flex items-center gap-2 text-xs text-zinc-600">
           <CheckIcon size={14} className="shrink-0 text-success-accent" weight="bold" />
