@@ -49,7 +49,7 @@ export function CardBrandMark({ brand }: CardBrandMarkProps) {
     return (
       <span
         aria-hidden="true"
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-zinc-200 text-zinc-600"
+        className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-surface-strong text-zinc-600"
       >
         <CreditCardIcon size={18} />
       </span>
@@ -120,7 +120,7 @@ function AmexMark() {
   return (
     <span
       aria-hidden="true"
-      className="inline-flex size-8 shrink-0 overflow-hidden rounded-md bg-white"
+      className="inline-flex size-8 shrink-0 overflow-hidden rounded-md bg-surface"
     >
       <svg
         viewBox="0 0 24 24"
@@ -150,7 +150,7 @@ function DiscoverMark() {
   return (
     <span
       aria-hidden="true"
-      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-white"
+      className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line bg-surface"
     >
       <svg viewBox="0 0 24 24" width={26} height={26} focusable="false">
         <path d={DISCOVER_PATH} className="fill-zinc-900" />

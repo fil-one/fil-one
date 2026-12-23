@@ -75,7 +75,7 @@ export function ObjectSettingsFields({
       {/* Named for screen readers only: on the page the Advanced settings toggle above already titles it */}
       <legend className="sr-only">Object settings</legend>
 
-      <div className="overflow-hidden rounded-lg border border-zinc-200">
+      <div className="overflow-hidden rounded-lg border border-line">
         {/* Versioning */}
         {/* Each row is a Headless UI Field, so its switch is described by the row's Description
             elements; Headless UI discards an aria-describedby passed to the switch itself */}
@@ -91,7 +91,7 @@ export function ObjectSettingsFields({
         </Field>
 
         {/* Object Lock */}
-        <div className="border-t border-zinc-200/60">
+        <div className="border-t border-line/60">
           {/* An unavailable row stays readable: only its switch shows as disabled, and the
               badge, a Description too, says what unlocks it */}
           <Field className="flex items-center justify-between gap-8 px-3.5 py-3">
@@ -124,7 +124,7 @@ export function ObjectSettingsFields({
         </div>
 
         {/* Retention */}
-        <div className="border-t border-zinc-200/60">
+        <div className="border-t border-line/60">
           <div className="flex flex-col px-3.5 py-3">
             <Field className="flex items-center justify-between gap-8">
               <div className="flex flex-col gap-0.5">

@@ -58,7 +58,7 @@ export function StatusBanners({
         // reminder, not a second copy of the figures. The dot warms as the
         // nearer cap fills, so a glance from any page still says "look".
         <div className="px-2 py-3">
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 py-2 pr-2 pl-3">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle py-2 pr-2 pl-3">
             <p
               className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-zinc-900"
               title={capTitle({
@@ -97,7 +97,7 @@ export function StatusBanners({
 
       {!collapsed && isInactive && (
         <div className="px-2 py-3">
-          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3">
+          <div className="rounded-lg border border-line bg-surface-subtle p-3">
             <p className="text-xs font-medium text-zinc-900">No active plan</p>
             <p className="mt-1 text-xs text-zinc-500">Choose a plan to start storing data.</p>
             <div className="mt-3">

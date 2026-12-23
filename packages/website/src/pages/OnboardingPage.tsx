@@ -52,7 +52,7 @@ type TaskProps = {
 function Task({ title, description, image, children }: TaskProps) {
   return (
     <div className="flex flex-1 flex-col gap-4">
-      <div className="relative h-56 overflow-hidden rounded-xl border border-zinc-200 bg-zinc-100">
+      <div className="relative h-56 overflow-hidden rounded-xl border border-line bg-surface-muted">
         <img
           src={image}
           alt=""
@@ -131,7 +131,7 @@ export function OnboardingPage({ hasBucket, hasKey, mayInvite }: OnboardingPageP
       title="Get started"
       description="Create a bucket to start storing objects or add an API key to connect an S3 client."
     >
-      <div className="flex flex-col divide-y divide-zinc-200 sm:flex-row sm:divide-x sm:divide-y-0">
+      <div className="flex flex-col divide-y divide-line sm:flex-row sm:divide-x sm:divide-y-0">
         <div className="pb-6 sm:flex-1 sm:pr-6 sm:pb-0">
           <Task
             title="Create a bucket"
@@ -156,7 +156,7 @@ export function OnboardingPage({ hasBucket, hasKey, mayInvite }: OnboardingPageP
         </div>
       </div>
 
-      <div className="mt-6 border-t border-zinc-200 pt-6">
+      <div className="mt-6 border-t border-line pt-6">
         <h2 className="mb-4 text-base font-medium text-zinc-900">Explore more</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {mayInvite && (

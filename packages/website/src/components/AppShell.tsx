@@ -173,17 +173,17 @@ export function AppShell({ children }: AppShellProps) {
   return (
     // The console's own default background: zinc-50 everywhere, so anything
     // not explicitly given a different color (the sidebar and the frame
-    // around the content window, both bg-white below) reads as the same
+    // around the content window, both bg-surface below) reads as the same
     // soft grey as the content window itself, whatever gets revealed by a
     // short page, a resize, or a scroll bounce overshooting its bounds.
-    <div className="flex h-screen flex-col overflow-hidden bg-zinc-50">
+    <div className="flex h-screen flex-col overflow-hidden bg-surface-subtle">
       <TenantBanners
         tenantStatus={tenantStatus}
         mayReadBilling={mayReadBilling}
         isGracePeriod={isGracePeriod}
         graceDays={graceDays}
       />
-      <div className="flex flex-1 overflow-hidden bg-white">
+      <div className="flex flex-1 overflow-hidden bg-surface">
         {/* Desktop sidebar — unchanged */}
         <div
           className={`hidden flex-shrink-0 transition-all duration-200 lg:block ${collapsed ? 'w-20' : 'w-60'}`}
@@ -208,7 +208,7 @@ export function AppShell({ children }: AppShellProps) {
           role="dialog"
           aria-modal="true"
           aria-label="Navigation menu"
-          className={`fixed inset-y-0 right-0 z-40 flex w-72 flex-col bg-white shadow-xl transition-transform duration-200 motion-reduce:duration-0 lg:hidden ${
+          className={`fixed inset-y-0 right-0 z-40 flex w-72 flex-col bg-surface shadow-xl transition-transform duration-200 motion-reduce:duration-0 lg:hidden ${
             mobileOpen ? 'translate-x-0 ease-out' : 'translate-x-full ease-in'
           }`}
           // Hide from assistive technology when closed
@@ -217,7 +217,7 @@ export function AppShell({ children }: AppShellProps) {
           {/* Drawer header: the org menu, the same control the desktop sidebar
               pins at its top, then close. Without it the drawer offered no way
               to switch, create, or manage an organization. */}
-          <div className="flex h-14 flex-shrink-0 items-center gap-2 border-b border-zinc-200 px-3">
+          <div className="flex h-14 flex-shrink-0 items-center gap-2 border-b border-line px-3">
             <div className="min-w-0 flex-1">
               <OrgSwitcherMenu
                 collapsed={false}
@@ -231,7 +231,7 @@ export function AppShell({ children }: AppShellProps) {
               type="button"
               onClick={closeDrawer}
               aria-label="Close"
-              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-600 focus-visible:brand-outline"
+              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-control-hover hover:text-zinc-600 focus-visible:brand-outline"
             >
               <XIcon size={20} />
             </button>
@@ -266,9 +266,9 @@ export function AppShell({ children }: AppShellProps) {
               white) instead of anything this app styles. Containing the
               overscroll here keeps the bounce inside the panel, where its own
               background already matches. */}
-          <div className="flex-1 overflow-auto overscroll-contain bg-zinc-50 lg:rounded-xl lg:border lg:border-zinc-200 lg:shadow-xs">
+          <div className="flex-1 overflow-auto overscroll-contain bg-surface-subtle lg:rounded-xl lg:border lg:border-line lg:shadow-xs">
             {/* Mobile top bar */}
-            <div className="sticky top-0 z-20 flex h-14 flex-shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3 lg:hidden">
+            <div className="sticky top-0 z-20 flex h-14 flex-shrink-0 items-center justify-between border-b border-line bg-surface px-3 lg:hidden">
               <MobileUserMenu />
               <button
                 ref={hamburgerButtonRef}
@@ -278,7 +278,7 @@ export function AppShell({ children }: AppShellProps) {
                 aria-label="Open navigation menu"
                 aria-expanded={mobileOpen}
                 aria-controls={drawerId}
-                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
+                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 transition-colors duration-150 hover:bg-control-hover focus-visible:brand-outline"
               >
                 <ListIcon size={20} />
               </button>

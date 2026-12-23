@@ -43,7 +43,7 @@ export function BillingPage() {
       }
       fallback={
         <PageLayout title="Billing" description={BILLING_DESCRIPTION}>
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600">
+          <div className="rounded-xl border border-line bg-surface p-5 text-sm text-zinc-600">
             Billing is managed by your organization&rsquo;s owners and admins. Ask one of them for
             plan or invoice details.
           </div>

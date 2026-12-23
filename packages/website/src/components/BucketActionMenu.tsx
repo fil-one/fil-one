@@ -96,7 +96,7 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
         aria-expanded={open}
         aria-haspopup="menu"
         onClick={handleOpen}
-        className="rounded-md p-1.5 text-zinc-700 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:brand-outline"
+        className="rounded-md p-1.5 text-zinc-700 transition-colors duration-150 hover:bg-control-hover hover:text-zinc-900 focus-visible:brand-outline"
       >
         <DotsThreeIcon weight="bold" width={18} height={18} aria-hidden="true" />
       </button>
@@ -107,7 +107,7 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
         data-testid="bucket-action-menu-list"
         role="menu"
         style={{ top: pos.top, right: pos.right }}
-        className={`fixed z-50 w-auto min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md ${MENU_FADE}`}
+        className={`fixed z-50 w-auto min-w-36 rounded-lg border border-line bg-surface py-1 shadow-md ${MENU_FADE}`}
       >
         {items.map((item) => {
           const Icon = item.icon;
@@ -125,7 +125,7 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
                 setOpen(false);
                 item.onSelect();
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 focus-visible:bg-zinc-50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150 hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
             >
               <Icon size={13} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
               {item.label}

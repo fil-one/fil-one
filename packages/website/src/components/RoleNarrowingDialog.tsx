@@ -159,7 +159,7 @@ function PreviewBody({
           ? 'This access key stops working straight away:'
           : `These ${keysToRevoke.length} access keys stop working straight away:`}
       </p>
-      <ul className="flex flex-col gap-2 rounded-lg border border-zinc-200 p-3">
+      <ul className="flex flex-col gap-2 rounded-lg border border-line p-3">
         {keysToRevoke.map((key) => (
           <AccessKeyRow key={key.id} accessKey={key} />
         ))}

@@ -6,7 +6,7 @@
   /* Compact, so a toast reads as a note rather than a card, and one width for
      every toast, so a stack reads as one column. */
   .toast-item {
-    @apply flex w-80 max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-lg border border-zinc-200 bg-white py-2.5 pr-2 pl-3 shadow-lg;
+    @apply flex w-80 max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-lg border border-line bg-surface py-2.5 pr-2 pl-3 shadow-lg;
     animation: toast-enter 200ms ease-out;
 
     /* Leaving fades out; ToastProvider removes the toast once this has played. */
@@ -32,7 +32,7 @@
      which has no hover to reveal it. The space stays reserved, so the message
      does not shift when it appears. */
   .toast-close {
-    @apply flex h-lh shrink-0 cursor-pointer items-center rounded-md px-1 text-ui text-zinc-400 transition duration-150 hover:bg-zinc-100 hover:text-zinc-700 pointer-fine:opacity-0;
+    @apply flex h-lh shrink-0 cursor-pointer items-center rounded-md px-1 text-ui text-zinc-400 transition duration-150 hover:bg-control-hover hover:text-zinc-700 pointer-fine:opacity-0;
 
     &:focus-visible {
       @apply brand-outline pointer-fine:opacity-100;

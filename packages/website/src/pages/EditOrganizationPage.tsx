@@ -296,7 +296,7 @@ export function EditOrganizationPage() {
       }
       fallback={
         <PageLayout title="Edit organization">
-          <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600">
+          <div className="rounded-xl border border-line bg-surface p-5 text-sm text-zinc-600">
             Organization details are managed by your organization&rsquo;s owners and admins.
           </div>
         </PageLayout>

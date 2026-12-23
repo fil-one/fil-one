@@ -39,7 +39,7 @@ const containerStyles: Record<AlertVariant, string> = {
   blue: 'border-info-border bg-info-surface',
   green: 'border-success-border bg-success-surface',
   red: 'border-error-border bg-error-surface',
-  grey: 'border-zinc-200 bg-zinc-100',
+  grey: 'border-line bg-surface-muted',
   amber: 'border-warning-border bg-warning-surface',
 };
 

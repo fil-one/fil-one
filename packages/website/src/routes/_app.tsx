@@ -122,10 +122,10 @@ function NotAMember() {
   const other = me?.memberships?.find((membership) => membership.orgId !== me.orgId);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 px-6">
+    <div className="flex min-h-screen items-center justify-center bg-surface-subtle px-6">
       <div
         data-testid="not-a-member"
-        className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-6 text-center"
+        className="w-full max-w-md rounded-xl border border-line bg-surface p-6 text-center"
       >
         <h1 className="text-base font-medium text-zinc-900">
           Your account is not a member of this organization

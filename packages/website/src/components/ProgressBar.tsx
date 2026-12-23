@@ -51,7 +51,7 @@ export function ProgressBar({
       aria-valuemax={100}
       aria-label={label}
       className={clsx(
-        'w-full overflow-hidden rounded-full bg-zinc-100',
+        'w-full overflow-hidden rounded-full bg-surface-muted',
         sizeClasses[size],
         className,
       )}

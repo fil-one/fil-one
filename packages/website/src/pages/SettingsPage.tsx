@@ -67,7 +67,7 @@ function ToggleRow({
         className={`flex h-6 w-11 items-center rounded-full border-2 border-transparent p-0.5 outline-none transition-colors focus-visible:brand-outline ${enabled ? 'bg-brand-600' : 'bg-zinc-300'} ${interactive ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
       >
         <div
-          className={`size-4 rounded-full bg-white shadow transition-transform ${enabled ? 'translate-x-5' : 'translate-x-0'}`}
+          className={`size-4 rounded-full bg-surface shadow transition-transform ${enabled ? 'translate-x-5' : 'translate-x-0'}`}
         />
       </button>
     </div>
@@ -390,7 +390,7 @@ function SecuritySection({ me }: { me: MeResponse }) {
           `SettingRow`'s padding, which `MfaSettings` also depends on. */}
       <div className="flex flex-col gap-3 px-5 pt-4 pb-4">
         <MfaSettings me={me} />
-        <div className="h-px bg-zinc-200" />
+        <div className="h-px bg-line" />
         {!social && (
           <SettingRow
             label="Password"

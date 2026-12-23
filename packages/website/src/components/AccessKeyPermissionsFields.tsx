@@ -140,7 +140,7 @@ export function AccessKeyPermissionsFields({
             <div key={option.value}>
               <label
                 data-testid={`permission-${option.value}`}
-                className="flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-zinc-50"
+                className="flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2 transition-colors hover:bg-surface-hover"
               >
                 <Checkbox
                   aria-label={option.label}
@@ -179,7 +179,7 @@ export function AccessKeyPermissionsFields({
               {isChecked && isExpanded && granularOptions.length > 0 && (
                 <div
                   id={granularListId}
-                  className="ml-9 mb-1 flex flex-col border-l-2 border-zinc-100 pl-2"
+                  className="ml-9 mb-1 flex flex-col border-l-2 border-line-subtle pl-2"
                 >
                   {granularOptions.map((granular) => {
                     const meta = GRANULAR_PERMISSION_LABELS[granular];
@@ -187,7 +187,7 @@ export function AccessKeyPermissionsFields({
                       <label
                         key={granular}
                         data-testid={`granular-permission-${granular}`}
-                        className="flex cursor-pointer items-start gap-3 rounded-lg px-2 py-1.5 hover:bg-zinc-50"
+                        className="flex cursor-pointer items-start gap-3 rounded-lg px-2 py-1.5 hover:bg-surface-hover"
                       >
                         <Checkbox
                           aria-label={meta.label}

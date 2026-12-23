@@ -54,14 +54,16 @@ export function Input({
       onChange={(event) => onChange(event.target.value)}
       className={clsx(
         'block w-full rounded-md border text-(--color-text-base)',
-        locked ? 'cursor-default bg-zinc-100' : 'bg-white shadow-(--control-shadow-recessed)',
+        locked
+          ? 'cursor-default bg-surface-muted'
+          : 'bg-surface shadow-(--control-shadow-recessed)',
         SIZES[inputSize],
         'placeholder:text-(--input-placeholder-color)',
         'transition-colors',
         invalid
           ? 'border-red-400 focus-visible:outline-2 focus-visible:outline-red-500 focus-visible:outline-offset-0'
           : 'border-(--input-border-color) focus-visible:brand-outline',
-        'disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 disabled:shadow-none',
+        'disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-zinc-400 disabled:shadow-none',
         className,
       )}
     />

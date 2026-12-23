@@ -85,7 +85,7 @@ export function ConnectCard() {
       </div>
       {/* Docs sit where the question comes up: after the values, for someone
           wiring them into a client for the first time. */}
-      <p className="border-t border-zinc-200 px-4 py-3 text-meta text-zinc-500">
+      <p className="border-t border-line px-4 py-3 text-meta text-zinc-500">
         Works with any S3-compatible client or SDK.{' '}
         <AppLink href={DOCS_URL} className="text-meta">
           Setup guides

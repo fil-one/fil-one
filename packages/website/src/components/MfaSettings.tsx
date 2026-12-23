@@ -47,9 +47,7 @@ function formatEnrollmentType(type: MfaEnrollment['type']): string {
  */
 function MethodList({ children }: { children: React.ReactNode }) {
   return (
-    <ul className="flex flex-col divide-y divide-zinc-200 rounded-lg border border-zinc-200">
-      {children}
-    </ul>
+    <ul className="flex flex-col divide-y divide-line rounded-lg border border-line">{children}</ul>
   );
 }
 
@@ -289,7 +287,7 @@ function EnrolledView({ me }: { me: MeResponse }) {
           Remove all methods
         </Button>
       )}
-      <div className="h-px bg-zinc-200" />
+      <div className="h-px bg-line" />
       <RecoveryCodeSection />
       <EnrolledDialogs
         enrollmentBeingDeleted={enrollmentBeingDeleted}
@@ -430,7 +428,7 @@ export function MfaSettings({ me }: { me: MeResponse }) {
       {me.mfaEnrollments.length > 0 ? <EnrolledView me={me} /> : <EnableView />}
       {showPasskeys && (
         <>
-          <div className="h-px bg-zinc-200" />
+          <div className="h-px bg-line" />
           <PasskeySettings passkeys={passkeys} />
         </>
       )}

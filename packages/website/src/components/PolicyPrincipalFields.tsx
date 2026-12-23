@@ -69,7 +69,7 @@ export function PolicyPrincipalFields({ value, onChange }: PolicyPrincipalFields
       </div>
 
       {!isEveryoneSelected && (
-        <div className="rounded-lg border border-zinc-200 bg-white px-4 py-3">
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
           {isLoadingMembers && (
             <div className="flex items-center justify-center py-4" role="status">
               <span className="animate-spin text-brand-700">
@@ -144,7 +144,7 @@ function MemberRow({
   return (
     // Same shape as CheckboxRow: the row toggles, the checkbox's click stays its own.
     <div
-      className="flex cursor-pointer items-center gap-2.5 rounded-md py-1 transition-colors duration-150 hover:bg-zinc-50"
+      className="flex cursor-pointer items-center gap-2.5 rounded-md py-1 transition-colors duration-150 hover:bg-surface-hover"
       onClick={onChange}
     >
       <Checkbox

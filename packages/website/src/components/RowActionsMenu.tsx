@@ -73,7 +73,7 @@ export function RowActionsMenu({
         aria-label={ariaLabel}
         data-testid={testId}
         disabled={disabled}
-        className="text-zinc-600 data-open:bg-zinc-100 data-open:text-zinc-900"
+        className="text-zinc-600 data-open:bg-control-hover data-open:text-zinc-900"
       />
       <MenuItems
         anchor="bottom end"
@@ -82,7 +82,7 @@ export function RowActionsMenu({
         // dropdown size (DESIGN.md rule 4a). No outline on the panel: it holds
         // focus while the arrow keys move between items, so the highlighted
         // item is what shows a keyboard user where they are.
-        className={`z-50 mt-1 min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md outline-none ${MENU_FADE}`}
+        className={`z-50 mt-1 min-w-36 rounded-lg border border-line bg-surface py-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {actions.map((action) => (
           <MenuItem key={action.label} disabled={action.disabled}>
@@ -98,7 +98,7 @@ export function RowActionsMenu({
                 // caller with no idea which item they are on.
                 action.destructive
                   ? 'text-error-accent data-focus:bg-error-surface'
-                  : 'text-zinc-700 data-focus:bg-zinc-100',
+                  : 'text-zinc-700 data-focus:bg-control-hover',
                 'disabled:cursor-not-allowed disabled:opacity-50',
               )}
             >

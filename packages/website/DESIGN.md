@@ -85,22 +85,24 @@ with white text, and a hand-picked blue is not.
 
 ## 3. Reach for a semantic colour variable before a raw scale step
 
+Backgrounds, borders and dividers have names: `surface`, `surface-subtle`, `surface-muted`,
+`surface-strong`, `surface-hover` (a row), `control-hover` (a button or menu item), `line`,
+`line-subtle` and `line-strong`. `globals.css` says what each is for. Write `bg-surface` and
+`border-line`, not `bg-white` and `border-zinc-200`.
+
 Use `brand-*` and `zinc-*` directly only when no semantic variable covers the role. When
 you find yourself wanting a semantic name that does not exist, add it to `globals.css`
 rather than hardcoding the scale step at the call site.
 
-**Why:** The existing semantic layer (`--color-text-base`, `--color-border-base`,
-`--color-paragraph-text`, `--color-card-background`) was written for marketing section
-variants, so it has no name for console-specific roles like page surface, table divider,
-or row hover. That missing vocabulary is what pushes people to raw values. Growing the
-semantic layer is the intended path, not a workaround.
+**Why:** When a role has no name, each screen picks its own grey for it and they drift
+apart. Growing the semantic layer is the intended path, not a workaround.
 
 A status is `success`, `warning`, `error` or `info`, and each has the same roles: `surface`,
 `surface-strong`, `border`, `dot`, `accent`, `solid` and `foreground` (`bg-error-surface`,
 `text-warning-foreground`). Never pick a green, amber or red step for a status.
 
 **Check:** New semantic variables are defined once in `globals.css` under both the
-`:root, .light-section` and `.dark-section` blocks, never inline. The status and table
+`:root, .light-section` and `.dark-section` blocks, never inline. The surface, status and table
 tokens are the exception: only the console uses them, so they live in `@theme`.
 
 ## 4. Use the console type scale

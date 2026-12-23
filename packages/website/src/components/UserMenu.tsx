@@ -8,7 +8,7 @@ import { MENU_FADE } from './menu-fade.js';
 import { UserAvatar } from './UserAvatar.js';
 
 const ITEM =
-  'flex w-full items-center rounded-md px-3 text-left text-zinc-600 transition-colors data-focus:bg-zinc-100 data-focus:text-zinc-900';
+  'flex w-full items-center rounded-md px-3 text-left text-zinc-600 transition-colors data-focus:bg-control-hover data-focus:text-zinc-900';
 
 /** The top bar is phone only, so its rows are sized for a finger. */
 const ITEM_SIZES = {
@@ -51,7 +51,7 @@ export function UserMenu(props: UserMenuProps) {
         <MenuButton
           id="mobile-user-menu-button"
           aria-label={`User menu for ${displayName}`}
-          className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline data-open:bg-zinc-100"
+          className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-control-hover focus-visible:brand-outline data-open:bg-control-hover"
         >
           <UserAvatar src={src} initial={initial} />
         </MenuButton>
@@ -60,7 +60,7 @@ export function UserMenu(props: UserMenuProps) {
           data-testid={props.testId}
           aria-label={`User menu for ${displayName}`}
           className={[
-            'flex items-center rounded-lg py-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline data-open:bg-zinc-100',
+            'flex items-center rounded-lg py-1.5 text-zinc-500 transition-colors duration-150 hover:bg-control-hover focus-visible:brand-outline data-open:bg-control-hover',
             props.collapsed ? 'w-full justify-center' : 'w-full gap-2.5 px-2',
           ].join(' ')}
         >
@@ -87,7 +87,7 @@ export function UserMenu(props: UserMenuProps) {
       <MenuItems
         anchor={isTopBar ? 'bottom start' : 'top start'}
         transition
-        className={`z-50 ${isTopBar ? 'mt-1' : 'mb-1'} w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none ${MENU_FADE}`}
+        className={`z-50 ${isTopBar ? 'mt-1' : 'mb-1'} w-52 rounded-lg border border-line bg-surface p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {props.variant === 'topBar' && (
           <>
@@ -95,14 +95,14 @@ export function UserMenu(props: UserMenuProps) {
               <p className="truncate text-sm font-medium text-zinc-900">{displayName}</p>
               {props.orgName && <p className="truncate text-xs text-zinc-500">{props.orgName}</p>}
             </div>
-            <div className="my-1 border-t border-zinc-100" />
+            <div className="my-1 border-t border-line-subtle" />
           </>
         )}
         <MenuItem as={BaseLink} href="/settings" className={itemClassName}>
           <GearIcon size={size.icon} className="flex-shrink-0 text-zinc-400" />
           Settings
         </MenuItem>
-        <div className="my-1 border-t border-zinc-100" />
+        <div className="my-1 border-t border-line-subtle" />
         {/* The MenuItem is the button: wrapping one, it replaces the child's id with its own. */}
         <MenuItem
           as="button"

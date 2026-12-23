@@ -78,6 +78,18 @@ function SemanticSwatch({
 
 // ─── Section components ──────────────────────────────────────────────────────
 
+const SURFACE_TOKENS = [
+  'surface',
+  'surface-subtle',
+  'surface-muted',
+  'surface-strong',
+  'surface-hover',
+  'control-hover',
+  'line',
+  'line-subtle',
+  'line-strong',
+];
+
 const STATUS_ROLES = [
   'surface',
   'surface-strong',
@@ -141,6 +153,14 @@ function ColorTokens() {
               hex={hex}
               label={`zinc-${label}`}
             />
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Surface colors">
+        <div className="grid grid-cols-3 gap-4 sm:grid-cols-5">
+          {SURFACE_TOKENS.map((name) => (
+            <ColorSwatch key={name} variable={`--color-${name}`} label={name} />
           ))}
         </div>
       </Section>

@@ -29,7 +29,7 @@ export function SegmentedControl<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-zinc-100 p-0.5"
+      className="flex shrink-0 items-center gap-0.5 rounded-lg bg-surface-muted p-0.5"
     >
       {options.map((option) => {
         const selected = option.value === value;
@@ -42,7 +42,7 @@ export function SegmentedControl<T extends string>({
             className={clsx(
               'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-meta font-medium whitespace-nowrap transition-colors duration-150 focus-visible:brand-outline',
               selected
-                ? 'bg-white text-zinc-900 shadow-(--control-shadow-raised)'
+                ? 'bg-surface text-zinc-900 shadow-(--control-shadow-raised)'
                 : 'text-zinc-500 hover:text-zinc-900',
             )}
           >

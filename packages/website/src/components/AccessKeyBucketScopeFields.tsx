@@ -77,7 +77,7 @@ export function AccessKeyBucketScopeFields({
 
       {/* Bucket checklist (only when "specific" is selected) */}
       {bucketScope === 'specific' && (
-        <div className="rounded-lg border border-zinc-200 bg-white px-4 py-3">
+        <div className="rounded-lg border border-line bg-surface px-4 py-3">
           {loading && (
             <div className="flex items-center justify-center py-4" role="status">
               <span className="text-brand-700 animate-spin">

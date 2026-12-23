@@ -32,10 +32,7 @@ export function InfoAside({ title, items, className }: InfoAsideProps) {
         {items.map((item, index) => (
           <div
             key={item.title}
-            className={clsx(
-              'flex flex-col gap-0.5 py-3',
-              index > 0 && 'border-t border-zinc-200/60',
-            )}
+            className={clsx('flex flex-col gap-0.5 py-3', index > 0 && 'border-t border-line/60')}
           >
             <span className="text-xs font-medium text-zinc-900">{item.title}</span>
             <p className="text-xs leading-relaxed text-pretty text-zinc-500">{item.description}</p>
