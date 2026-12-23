@@ -282,7 +282,8 @@ every caller. The Stripe webhook verifies the signature, enqueues the event on t
 `StripeEventQueue` FIFO queue and returns 200; the `StripeEventWorker` Lambda processes the event,
 including the sync. A failed sync fails the delivery, so SQS retries the
 event (the sync is probe-first and idempotent) and moves it to `StripeEventDlq` once its retries are
-spent. `StripeEventDlq` keeps an event for 14 days. The `grace-period-enforcer` cron also re-attempts locks. The `subscription-drift-checker`
+spent. `StripeEventDlq` keeps an event for 14 days; to replay one, see the
+[Stripe Event DLQ Runbook](StripeEventDlqRunbook.md). The `grace-period-enforcer` cron also re-attempts locks. The `subscription-drift-checker`
 cron (every 12h) is **observe-only** — it surfaces residual drift via logs/metrics for alerting,
 but does not itself reconcile.
 

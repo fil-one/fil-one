@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, screen } from '@testing-library/react';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import { S3_REGION, S3Region } from '@filone/shared';
 import { ToastProvider } from '../components/Toast';
@@ -113,6 +113,23 @@ describe('useAccessKeyForm — canSubmit', () => {
     act(() => result.current.reset());
     expect(result.current.canSubmit).toBe(false);
     expect(result.current.keyName).toBe('');
+  });
+});
+
+describe('useAccessKeyForm — a refusal no field shows', () => {
+  it('says in a toast why finer options without their parent permission are refused', async () => {
+    const { result } = renderForm();
+    act(() => {
+      result.current.setKeyName('any-key');
+      // Delete is not among the default permissions, so this has no parent
+      result.current.setGranularPermissions(['DeleteObjectVersion']);
+    });
+
+    act(() => result.current.handleSubmit());
+
+    expect(await screen.findByTestId('toast')).toHaveTextContent(
+      'Granular permissions must belong to the selected basic permissions',
+    );
   });
 });
 

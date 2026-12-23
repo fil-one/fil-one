@@ -43,6 +43,8 @@ export function BucketsPage() {
     showControls,
     regions,
     unavailableRegions,
+    isAwaitingResults,
+    refinedError,
     isPending,
     isError,
     error,
@@ -139,8 +141,10 @@ export function BucketsPage() {
           sort={sort}
           onSortChange={setSort}
           regions={regions}
-          matchCount={buckets.length}
+          matchCount={refinedError ? undefined : buckets.length}
           totalCount={baseBuckets.length}
+          isAwaitingResults={isAwaitingResults}
+          error={refinedError}
         />
       )}
 

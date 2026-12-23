@@ -46,7 +46,7 @@ export function Input({
       invalid={invalid}
       onChange={(event) => onChange(event.target.value)}
       className={clsx(
-        'flex w-full rounded-md border bg-white text-(--color-text-base) shadow-(--control-shadow-recessed)',
+        'block w-full rounded-md border bg-white text-(--color-text-base) shadow-(--control-shadow-recessed)',
         SIZES[inputSize],
         'placeholder:text-(--input-placeholder-color)',
         'transition-colors',

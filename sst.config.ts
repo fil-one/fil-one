@@ -1107,13 +1107,21 @@ export default $config({
     // in-app card form refuse every manual row whether or not this is true.
     const contractCardSetupEnabled = 'false';
 
-    // Keyed by stage. Production is a literal false and an empty allowlist,
-    // so a stage variable cannot turn apply, card conversion, or approval on.
-    // Other stages are false too until a sandbox rehearsal changes this file.
-    // Production approval and release stay empty until Dom's dashboard actor
-    // id is written into the production approver entry. Do not invent that id.
+    // Keyed by stage. Every flag and list is a literal in this file, so a
+    // stage variable cannot turn apply or card conversion on, or change who
+    // may request, approve, or comp. Apply and card stay off. A production
+    // request has to be Dominick's dashboard actor id, the normalized
+    // @fil.org email the dashboard sends. Approval and release are Dominick
+    // and James. Comp stays empty. Other stages stay closed until a sandbox
+    // rehearsal changes this file.
     const contractConversionStage = isProduction
-      ? { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' }
+      ? {
+          apply: 'false',
+          card: 'false',
+          allowlist: 'dominick@fil.org',
+          approvers: 'dominick@fil.org,james@fil.org',
+          comp: '',
+        }
       : { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' };
     const contractConversionApplyEnabled = contractConversionStage.apply;
     const contractCardConversionEnabled = contractConversionStage.card;
@@ -1221,9 +1229,10 @@ export default $config({
       dlq: { queue: stripeEventDlq.arn, retry: 3 },
     });
 
-    // Invoke-only. No URL and not in the route manifest. The dashboard role is
-    // not granted invoke here; that stays a separate approval. Apply is off
-    // until CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
+    // Invoke-only. No URL and not in the route manifest. The production
+    // dashboard role grants invoke in its identity policy; this function has
+    // no lambda.Permission. Apply stays off until
+    // CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
     // linked: the actions below are the whole grant. UserInfoTable is not
     // linked either. Tenant sync reads the profile through USER_INFO_TABLE_NAME,
     // and the conversion's own fence is a ConditionCheck. StripeSecretKey is
@@ -2338,8 +2347,10 @@ export default $config({
     // the s3-auditbroker roles, so a personal stage never writes a trust and
     // a missing provider fails the deploy instead of substituting one.
     // Production trusts only the production deployment. There is no
-    // lambda.Permission: the role and the function are in the same account,
-    // and the identity policy above is what allows the invoke.
+    // lambda.Permission: the role and the functions are in the same account,
+    // and the identity policies below are what allow the invoke. Both stages
+    // keep the trial-limit policy. Production also invokes ContractConversion.
+    // Apply and card stay off.
     let customerUsageDashboardRoleArn: $util.Output<string> | undefined;
     if (isStaging || isProduction) {
       const claimPrefix = `oidc.vercel.com/${CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM}`;
@@ -2371,6 +2382,18 @@ export default $config({
             name: 'invoke-trial-limit-change',
             policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
           },
+          // Staging keeps only the trial-limit policy. Production adds invoke
+          // of ContractConversion and leaves that policy unchanged.
+          ...(stageName === 'production'
+            ? [
+                {
+                  name: 'invoke-contract-conversion',
+                  policy: $jsonStringify(
+                    customerUsageDashboardInlinePolicy(contractConversion.arn),
+                  ),
+                },
+              ]
+            : []),
         ],
       });
       customerUsageDashboardRoleArn = customerUsageDashboardRole.arn;

@@ -14,7 +14,18 @@ export type ProgressBarProps = {
   className?: string;
   size?: 'sm' | 'md';
   label?: string;
+  /**
+   * Fill colour. Brand by default; amber and red for a meter against a limit
+   * that is close or nearly reached, matching the warning and critical icons.
+   */
+  tone?: 'brand' | 'amber' | 'red';
 };
+
+const toneClasses = {
+  brand: 'bg-brand-700',
+  amber: 'bg-amber-500',
+  red: 'bg-red-600',
+} as const;
 
 const sizeClasses = {
   sm: 'h-1.5',
@@ -27,6 +38,7 @@ export function ProgressBar({
   className,
   size = 'md',
   label,
+  tone = 'brand',
 }: ProgressBarProps) {
   // Clamp value to [0, 100]
   const clamped = Math.min(100, Math.max(0, value));
@@ -46,7 +58,8 @@ export function ProgressBar({
     >
       <div
         className={clsx(
-          'h-full rounded-full bg-brand-700',
+          'h-full rounded-full transition-colors duration-200',
+          toneClasses[tone],
           indeterminate ? 'w-full animate-pulse' : 'transition-all duration-200',
         )}
         style={indeterminate ? undefined : { width: `${clamped}%` }}

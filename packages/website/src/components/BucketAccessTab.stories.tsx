@@ -41,7 +41,6 @@ const meta: Meta<typeof BucketAccessTab> = {
   component: BucketAccessTab,
   args: {
     bucketName: 'my-bucket',
-    s3Endpoint: 'https://s3.filone.org',
     region: S3Region.UsEast1,
     onCreateOpen: () => {},
   },
@@ -53,6 +52,21 @@ type Story = StoryObj<typeof BucketAccessTab>;
 export const WithKeys: Story = {
   args: {
     accessKeys: mockKeys,
+    accessKeysLoading: false,
+  },
+};
+
+const manyKeys: AccessKey[] = Array.from({ length: 60 }, (_, index) => ({
+  ...mockKeys[index % mockKeys.length]!,
+  id: `many-${index}`,
+  keyName: `Key ${index + 1}`,
+  accessKeyId: `ACCESS_KEY_${String(index).padStart(5, '0')}EXAMPL`,
+}));
+
+/** More keys than one page holds: the pager appears under the table. */
+export const ManyKeys: Story = {
+  args: {
+    accessKeys: manyKeys,
     accessKeysLoading: false,
   },
 };
@@ -77,7 +91,8 @@ export const LoadFailed: Story = {
     accessKeys: [],
     accessKeysLoading: false,
     accessKeysError: true,
-    accessKeysErrorMessage: 'Failed to load access keys for this bucket',
+    accessKeysErrorMessage: 'The service is unavailable. Try again in a moment.',
+    onRetry: () => {},
   },
 };
 
@@ -90,7 +105,7 @@ export const AsMember: Story = {
   parameters: { role: OrgRole.Member },
 };
 
-/** ReadOnly mints nothing and revokes nothing; the endpoints card still helps. */
+/** ReadOnly mints nothing and revokes nothing. */
 export const AsReadOnly: Story = {
   args: {
     accessKeys: mockKeys,

@@ -43,9 +43,10 @@ interface ObjectListingOptions {
   enabled: boolean;
 }
 
-function getPageQueryOptions(
+/** One page of a folder's listing, as the bucket page caches it. Also used to seed a new bucket's empty listing. */
+export function getPageQueryOptions(
   { bucketName, region, versioning, prefix, search }: Omit<ObjectListingOptions, 'enabled'>,
-  cursor: ListingCursor | undefined,
+  cursor?: ListingCursor,
 ) {
   return queryOptions({
     queryKey: queryKeys.objectsPage({ bucketName, region, prefix, search, cursor: cursor ?? null }),

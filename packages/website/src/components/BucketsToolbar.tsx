@@ -9,8 +9,8 @@ type BucketsToolbarProps = {
   onChange: (filters: BucketFilters) => void;
   /** Regions present in the loaded buckets. The filter is hidden below two. */
   regions: string[];
-  /** Rows matching the current filters, for the result count. */
-  matchCount: number;
+  /** Rows matching the current filters, for the result count. Undefined when they did not load. */
+  matchCount?: number;
   totalCount: number;
 };
 
@@ -63,7 +63,7 @@ export function BucketsToolbar({
       {/* Reads as a total until the filters narrow it, then as a fraction, so the
           number always answers "how much am I looking at". */}
       <p className="ml-auto text-xs text-zinc-500 tabular-nums" aria-live="polite">
-        {filtering
+        {filtering && matchCount !== undefined
           ? `${matchCount} of ${totalCount}`
           : `${totalCount} ${totalCount === 1 ? 'bucket' : 'buckets'}`}
       </p>

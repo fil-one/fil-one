@@ -1,50 +1,37 @@
 import { useCallback } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { CloudArrowUpIcon } from '@phosphor-icons/react/dist/ssr';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { Heading } from '../components/Heading/Heading';
-import { Button } from '../components/Button';
 import { Tabs, TabList, Tab, TabPanels, TabPanel } from '../components/Tabs';
 import { Breadcrumb } from '../components/Breadcrumb';
 import { Alert } from '../components/Alert';
-import { Skeleton } from '../components/Skeleton';
 import { AddBucketKeyModal } from '../components/AddBucketKeyModal';
-import { BucketPropertyCards } from '../components/BucketPropertiesCard';
 import { countObjects } from '../components/ObjectBrowser';
 import { ObjectsPanel } from './BucketObjectsPanel';
+import { BucketPageHeader } from './BucketPageHeader';
 import type { OpenObject } from './BucketObjectDrawer';
 import { useBucketTabs } from '../lib/use-bucket-tabs.js';
-import { EmptyBucketAction } from '../components/EmptyBucketAction';
 import { BucketAccessTab } from '../components/BucketAccessTab';
 import { BucketPolicyTab } from '../components/BucketPolicyTab';
 import type { S3Region } from '@filone/shared';
-import { getS3Endpoint, formatBytes } from '@filone/shared';
-import { FILONE_STAGE } from '../env';
 
-import type {
-  BucketDetails,
-  GetBucketResponse,
-  ListAccessKeysResponse,
-  BucketAnalyticsResponse,
-} from '@filone/shared';
+import type { BucketAnalyticsResponse } from '@filone/shared';
 import { supportsIamMethods } from '../lib/access-model.js';
-import { apiRequest } from '../lib/api.js';
 import { useObjectActions } from '../lib/use-object-actions.js';
 import { useHasPermission, usePermissions } from '../lib/use-permissions.js';
 import { usePermittedDialog } from '../lib/use-permitted-dialog.js';
 import { useKeyActionScope } from '../lib/use-key-scope.js';
-import { LIST_GC_TIME, LIST_STALE_TIME, queryKeys } from '../lib/query-client.js';
+import { queryKeys } from '../lib/query-client.js';
+import {
+  getBucketAccessKeysQueryOptions,
+  getBucketAnalyticsQueryOptions,
+  getBucketQueryOptions,
+} from '../lib/bucket-page-queries.js';
 import type { ObjectListingPage } from '../lib/object-listing.js';
 import { removeVersionFromPage } from '../lib/object-listing.js';
 import { useFolderDeleteJobs } from '../lib/use-folder-delete-jobs.js';
 import { useFolderSearch } from '../lib/use-folder-search.js';
 import { useObjectListing } from '../lib/use-object-listing.js';
-
-function formatStorage(bytesUsed: number | undefined): string {
-  if (bytesUsed === undefined) return '—';
-  return formatBytes(bytesUsed);
-}
 
 /**
  * Object count for the tab label.
@@ -62,55 +49,6 @@ function displayObjectCount(
   coversBucket: boolean,
 ): number | undefined {
   return coversBucket ? countObjects(page.versions) : analytics?.objectCount;
-}
-
-function BucketOverview({
-  bucket,
-  region,
-  bytesUsed,
-}: {
-  bucket: BucketDetails | null;
-  region: S3Region;
-  bytesUsed: number | undefined;
-}) {
-  if (!bucket) return null;
-
-  return (
-    <>
-      <p className="mb-6 text-sm">
-        <span className="text-zinc-700">{region}</span>
-        <span className="mx-2 text-zinc-400">&bull;</span>
-        <span className="text-xs text-zinc-500">{formatStorage(bytesUsed)} used</span>
-      </p>
-      {/* Responsive rather than a fixed three columns: at 375px three columns
-          crushed the cards, and with four of them the fourth was orphaned at a
-          third of the width on a row of its own. */}
-      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <BucketPropertyCards bucket={bucket} />
-      </div>
-    </>
-  );
-}
-
-/**
- * The overview's own placeholder, shown while the bucket metadata is in flight.
- *
- * It mirrors the real block it stands in for: one line of meta, then the same
- * responsive grid of three property cards at the same height. Without it the
- * heading sat directly on top of the tabs and everything below jumped down a
- * card's height the moment metadata landed.
- */
-function BucketOverviewSkeleton() {
-  return (
-    <div role="status" aria-label="Loading bucket details">
-      <Skeleton className="mb-6 h-4 w-72 max-w-full" />
-      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {['versioning', 'object-lock', 'retention'].map((property) => (
-          <Skeleton key={property} className="h-[68px] rounded-xl" />
-        ))}
-      </div>
-    </div>
-  );
 }
 
 /**
@@ -131,21 +69,9 @@ function useBucketQueries({
   search: string;
   mayListKeys: boolean;
 }) {
-  // Cached the way the list pages are (FIL-1078): stepping into a bucket, back
-  // out and in again repaints from cache instead of blanking to a placeholder
-  // each time. Every write to a bucket invalidates these keys, so nothing here
-  // outlives the user's own edit.
-  const bucketQuery = useQuery({
-    queryKey: queryKeys.bucket(bucketName, region),
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ region });
-      return apiRequest<GetBucketResponse>(
-        `/buckets/${encodeURIComponent(bucketName)}?${params.toString()}`,
-      );
-    },
-  });
+  // The fetches and their caching live in bucket-page-queries, which Create bucket shares
+  // to open a new bucket with this page's data already in place.
+  const bucketQuery = useQuery(getBucketQueryOptions(bucketName, region));
   const bucket = bucketQuery.data?.bucket ?? null;
 
   const objects = useObjectListing({
@@ -157,32 +83,12 @@ function useBucketQueries({
     enabled: bucketQuery.data !== undefined,
   });
 
-  const analyticsQuery = useQuery({
-    queryKey: queryKeys.bucketAnalytics(bucketName, region),
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ region });
-      return apiRequest<BucketAnalyticsResponse>(
-        `/buckets/${encodeURIComponent(bucketName)}/analytics?${params.toString()}`,
-      );
-    },
-  });
+  const analyticsQuery = useQuery(getBucketAnalyticsQueryOptions(bucketName, region));
 
-  // Access keys are region-scoped, so the region is part of the filter: a key
-  // from another region, even one scoped to all buckets, cannot operate on this
-  // bucket. The server narrows the list to the caller's own keys unless they
-  // hold `keys.manage_all`; without `keys.manage_own` it refuses the request, so
-  // it is not made.
+  // Without a permission to list keys the server refuses the request, so it is not made.
   const accessKeysQuery = useQuery({
-    queryKey: queryKeys.bucketAccessKeys(bucketName, region),
+    ...getBucketAccessKeysQueryOptions(bucketName, region),
     enabled: mayListKeys,
-    staleTime: LIST_STALE_TIME,
-    gcTime: LIST_GC_TIME,
-    queryFn: () => {
-      const params = new URLSearchParams({ bucket: bucketName, region });
-      return apiRequest<ListAccessKeysResponse>(`/access-keys?${params.toString()}`);
-    },
   });
 
   return {
@@ -195,8 +101,8 @@ function useBucketQueries({
     // serving a disabled query's cached rows, so a mid-session downgrade would
     // leave the key metadata in the tab and its count until the page reloaded.
     accessKeys: mayListKeys ? (accessKeysQuery.data?.keys ?? []) : [],
-    // A disabled query stays pending forever, which would spin the tab's
-    // spinner for a role that is never going to get an answer.
+    // A disabled query stays pending forever, which would leave the tab's
+    // skeleton up for a role that is never going to get an answer.
     accessKeysLoading: mayListKeys && accessKeysQuery.isPending,
   };
 }
@@ -223,62 +129,6 @@ function BucketErrorState({
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
-
-/**
- * The action bar beside the bucket heading. Both actions are hidden while the
- * bucket is empty: the empty state carries the sole upload CTA then, so two
- * identical primary actions never compete, and there is nothing to empty. Each
- * also goes with its permission: emptying the bucket is a bulk
- * `objects.delete`, uploading is `objects.write`, and a role holding neither
- * gets no action bar at all. The cloud glyph leads the label, echoing that
- * empty state's icon.
- */
-export function BucketHeaderActions({
-  bucketName,
-  region,
-  hasObjects,
-  mayDelete,
-  mayUpload,
-  totalObjectCount,
-  onEmptied,
-  onUpload,
-}: {
-  bucketName: string;
-  region: S3Region;
-  hasObjects: boolean;
-  mayDelete: boolean;
-  mayUpload: boolean;
-  totalObjectCount: number | undefined;
-  onEmptied: () => void;
-  onUpload: () => void;
-}) {
-  if (!hasObjects || !(mayDelete || mayUpload)) return null;
-  return (
-    <div className="flex items-center gap-2">
-      {mayDelete && (
-        <EmptyBucketAction
-          bucketName={bucketName}
-          region={region}
-          totalObjectCount={totalObjectCount}
-          onFinished={onEmptied}
-        />
-      )}
-      {mayUpload && (
-        <Button
-          id="upload-object-button"
-          variant="primary"
-          size="sm"
-          icon={CloudArrowUpIcon}
-          iconSize={18}
-          iconPosition="left"
-          onClick={onUpload}
-        >
-          Upload object
-        </Button>
-      )}
-    </div>
-  );
-}
 
 const EMPTY_PAGE: ObjectListingPage = { versions: [], folders: [] };
 
@@ -395,7 +245,6 @@ export function BucketDetailPage({
   region,
   openObject,
 }: BucketDetailPageProps) {
-  const s3Endpoint = getS3Endpoint(region, FILONE_STAGE);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentPrefix = prefix ?? '';
@@ -485,33 +334,25 @@ export function BucketDetailPage({
     <div className="px-5 pt-6 sm:px-8 lg:px-10 lg:pt-10">
       <Breadcrumb items={[{ label: 'Buckets', href: '/buckets' }, { label: bucketName }]} />
 
-      <div className="mt-4 mb-2 flex items-center justify-between">
-        <Heading id="bucket-detail-heading" tag="h1" size="xl">
-          {bucketName}
-        </Heading>
-        <BucketHeaderActions
-          bucketName={bucketName}
-          region={region}
-          hasObjects={listing.hasObjects}
-          mayDelete={mayDelete}
-          mayUpload={mayUpload}
-          totalObjectCount={analyticsData?.objectCount}
-          onEmptied={refreshAfterBulkDelete}
-          onUpload={() =>
-            void navigate({
-              to: '/buckets/$bucketName/upload',
-              params: { bucketName },
-              search: { region },
-            })
-          }
-        />
-      </div>
-
-      {bucketQuery.isPending ? (
-        <BucketOverviewSkeleton />
-      ) : (
-        <BucketOverview bucket={bucket} region={region} bytesUsed={analyticsData?.bytesUsed} />
-      )}
+      <BucketPageHeader
+        bucketName={bucketName}
+        bucket={bucket}
+        region={region}
+        bytesUsed={analyticsData?.bytesUsed}
+        objectCount={objectCount}
+        totalObjectCount={analyticsData?.objectCount}
+        hasObjects={listing.hasObjects}
+        mayDelete={mayDelete}
+        mayUpload={mayUpload}
+        onEmptied={refreshAfterBulkDelete}
+        onUpload={() =>
+          void navigate({
+            to: '/buckets/$bucketName/upload',
+            params: { bucketName },
+            search: { region },
+          })
+        }
+      />
 
       <Tabs selectedIndex={tabs.selectedIndex} onChange={tabs.selectTabAt}>
         <TabList>
@@ -573,12 +414,12 @@ export function BucketDetailPage({
             <TabPanel>
               <BucketAccessTab
                 bucketName={bucketName}
-                s3Endpoint={s3Endpoint}
                 region={region}
                 accessKeys={accessKeys}
                 accessKeysLoading={accessKeysLoading}
                 accessKeysError={accessKeysQuery.isError}
                 accessKeysErrorMessage={accessKeysQuery.error?.message}
+                onRetry={() => void accessKeysQuery.refetch()}
                 onCreateOpen={() => setAddKeyOpen(true)}
               />
             </TabPanel>

@@ -1,12 +1,16 @@
+import { Badge } from './Badge.js';
 import { Checkbox } from './Checkbox.js';
 import { Tooltip } from './Tooltip.js';
 
 export type CheckboxRowProps = {
   testId: string;
   label: string;
-  description: string;
+  /** Left out when the label already says it all. */
+  description?: string;
   checked: boolean;
   disabled?: boolean;
+  /** A short note beside the label, such as why the row cannot change. Seen without hovering. */
+  badge?: string;
   /** Shown over the row; the reason it is disabled, when it is. */
   tooltip?: string;
   onChange?: () => void;
@@ -19,6 +23,7 @@ export function CheckboxRow({
   description,
   checked,
   disabled = false,
+  badge,
   tooltip,
   onChange,
 }: CheckboxRowProps) {
@@ -29,7 +34,7 @@ export function CheckboxRow({
     <div
       data-testid={testId}
       className={
-        'flex items-center gap-3 rounded-lg px-3 py-2 transition-colors duration-150 ' +
+        'flex items-start gap-3 rounded-lg px-3 py-2 transition-colors duration-150 ' +
         (disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-zinc-50')
       }
       onClick={disabled ? undefined : onChange}
@@ -41,10 +46,25 @@ export function CheckboxRow({
         onChange={onChange}
         onClick={(e) => e.stopPropagation()}
       />
-      {/* Dimmed with the box, so a disabled row does not read as only half off. */}
-      <div className={'flex flex-col gap-0.5' + (disabled ? ' opacity-50' : '')}>
-        <span className="text-xs font-medium text-zinc-900">{label}</span>
-        <span className="text-meta text-zinc-500">{description}</span>
+      <div className="flex flex-col gap-0.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {/* Dimmed with the box, so a disabled row does not read as only half off. The badge
+              stays at full strength: it is the reason, and has to be read. */}
+          <span className={'text-xs font-medium text-zinc-900' + (disabled ? ' opacity-50' : '')}>
+            {label}
+          </span>
+          {badge && (
+            // Taller than the label's line; pulled in so the label stays level with the checkbox
+            <Badge color="grey" size="xs" className="-my-0.5">
+              {badge}
+            </Badge>
+          )}
+        </div>
+        {description && (
+          <span className={'text-meta text-zinc-500' + (disabled ? ' opacity-50' : '')}>
+            {description}
+          </span>
+        )}
       </div>
     </div>
   );
