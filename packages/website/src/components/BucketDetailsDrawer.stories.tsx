@@ -18,6 +18,7 @@ const meta: Meta<typeof BucketDetailsDrawer> = {
     region: S3Region.EuWest1,
     bytesUsed: 588_390,
     objectCount: 1204,
+    createdAt: '2026-03-27T12:00:00Z',
     onClose: () => {},
   },
   parameters: { fullBleed: true },
@@ -53,6 +54,11 @@ export const ComplianceRetention: Story = {
 /** The counts are still loading, or failed to load. */
 export const UsageNotAvailable: Story = {
   args: { bytesUsed: undefined, objectCount: undefined },
+};
+
+/** The bucket list is still loading, or its region did not answer. */
+export const CreationDateUnknown: Story = {
+  args: { createdAt: undefined },
 };
 
 /** The longest name S3 allows, 63 characters with no spaces to break at. */
