@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 
 import { Tooltip } from './Tooltip';
 
@@ -40,8 +40,24 @@ describe('Tooltip', () => {
       </Tooltip>,
     );
 
-    fireEvent.focus(screen.getByRole('button', { name: 'Delete' }));
+    act(() => screen.getByRole('button', { name: 'Delete' }).focus());
     expect(screen.getByRole('tooltip')).toBeInTheDocument();
+  });
+
+  it('stays hidden when focus returns without a focus ring, as after a mouse close', () => {
+    render(
+      <Tooltip content="Bucket details">
+        <button type="button">Info</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole('button', { name: 'Info' });
+    // jsdom does not track whether focus came from the mouse, so say so here.
+    const matches = vi.spyOn(button, 'matches').mockReturnValue(false);
+
+    act(() => button.focus());
+
+    expect(matches).toHaveBeenCalledWith(':focus-visible');
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 
   it('hides on blur', () => {
@@ -52,8 +68,9 @@ describe('Tooltip', () => {
     );
     const button = screen.getByRole('button', { name: 'Delete' });
 
-    fireEvent.focus(button);
-    fireEvent.blur(button);
+    act(() => button.focus());
+    expect(screen.getByRole('tooltip')).toBeInTheDocument();
+    act(() => button.blur());
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 
@@ -65,7 +82,7 @@ describe('Tooltip', () => {
     );
     const button = screen.getByRole('button', { name: 'Marker' });
 
-    fireEvent.focus(button);
+    act(() => button.focus());
     expect(screen.getByRole('tooltip')).toBeInTheDocument();
 
     fireEvent.keyDown(document, { key: 'Escape' });
@@ -94,7 +111,7 @@ describe('Tooltip', () => {
     const trigger = screen.getByRole('note', { name: 'Private bucket' });
 
     expect(trigger).toHaveAttribute('tabindex', '0');
-    fireEvent.focus(trigger);
+    act(() => trigger.focus());
     expect(screen.getByRole('tooltip')).toHaveTextContent('Private bucket');
   });
 

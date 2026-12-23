@@ -188,9 +188,8 @@ export function FollowsBucketPolicy() {
 }
 
 /**
- * A key's Rotate and Delete as menu items, for the row's menu and the drawer's,
- * so the two offer the same actions in the same order and words. A handler the
- * caller left out means the action is not on offer.
+ * A key's Rotate and Delete as items for its row's menu. A handler the caller
+ * left out means the action is not on offer.
  */
 export function keyMenuActions({
   onRotate,

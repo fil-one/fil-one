@@ -226,20 +226,30 @@ describe('AccessKeysTable: the details drawer', () => {
     ).toHaveTextContent("Each bucket's policy decides what it can reach.");
   });
 
-  it('runs Delete from the header menu for the open key and closes the drawer', async () => {
+  it('runs Delete from the drawer footer for the open key and closes the drawer', async () => {
     const onDelete = vi.fn(async () => {});
     renderWithProviders(<AccessKeysTable keys={[scopedKey]} onDelete={onDelete} />);
 
     fireEvent.click(screen.getByTestId('access-key-row'));
-    fireEvent.click(screen.getByRole('button', { name: 'Key actions' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete key' }));
 
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith(scopedKey.id));
     expect(screen.queryByTestId('access-key-details-drawer')).not.toBeInTheDocument();
   });
 
+  it('runs Rotate key from the drawer footer for the open key and closes the drawer', async () => {
+    const onRotate = vi.fn();
+    renderWithProviders(<AccessKeysTable keys={[scopedKey]} onRotate={onRotate} />);
+
+    fireEvent.click(screen.getByTestId('access-key-row'));
+    fireEvent.click(screen.getByRole('button', { name: 'Rotate key' }));
+
+    await waitFor(() => expect(onRotate).toHaveBeenCalledWith(scopedKey.id));
+    expect(screen.queryByTestId('access-key-details-drawer')).not.toBeInTheDocument();
+  });
+
   // The action's confirm dialog returns focus to whatever held it when it
-  // opened, so it has to be the row's name, not the drawer's vanishing menu.
+  // opened, so it has to be the row's name, not the drawer's vanishing button.
   it('puts focus back on the key name before running an action from the drawer', async () => {
     const focusedWhenDeleting: Element[] = [];
     const onDelete = vi.fn(async () => {
@@ -248,8 +258,7 @@ describe('AccessKeysTable: the details drawer', () => {
     renderWithProviders(<AccessKeysTable keys={[scopedKey]} onDelete={onDelete} />);
 
     fireEvent.click(screen.getByTestId('access-key-row'));
-    fireEvent.click(screen.getByRole('button', { name: 'Key actions' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete key' }));
 
     await waitFor(() => expect(onDelete).toHaveBeenCalled());
     expect(focusedWhenDeleting).toStrictEqual([screen.getByRole('button', { name: 'any-key' })]);
@@ -480,6 +489,17 @@ describe('AccessKeysTable — who rotated a key', () => {
 
     expect(screen.getByText('Created by')).toBeInTheDocument();
     expect(screen.getByText('Rotated by Grace Hopper')).toBeInTheDocument();
+  });
+
+  it('keeps the column on a page of unattributed keys when a key on another page names its owner', () => {
+    // Only the key off this page carries an owner
+    const shownKey = makeKey({ id: 'any-key' });
+    const otherKey = makeKey({ id: 'other-key', createdBy: USER_1 });
+    renderWithProviders(
+      <AccessKeysTable keys={[shownKey]} allKeys={[shownKey, otherKey]} creatorFor={names} />,
+    );
+
+    expect(screen.getByText('Created by')).toBeInTheDocument();
   });
 });
 
