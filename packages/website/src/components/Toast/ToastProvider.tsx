@@ -36,9 +36,9 @@ const EXIT_DURATION = 200;
 
 /** The status leads as a small dot in its colour, so the message carries the toast. */
 const variantDotClassName: Record<ToastVariant, string> = {
-  success: 'bg-success-dot',
-  error: 'bg-error-dot',
-  info: 'bg-info-dot',
+  success: 'bg-success-accent',
+  error: 'bg-error-accent',
+  info: 'bg-info-accent',
 };
 
 function ToastEntry({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) => void }) {
