@@ -10,10 +10,10 @@ import { RagPipelineFrame, RagPipelinePage, RagPipelineSkeleton } from './RagPip
 /**
  * Bucket Intelligence entry point.
  *
- * Allowlisted users (`ragAccess`: Foundation email or the DynamoDB allowlist,
- * computed server-side in `/me`) get the feature. Everyone else is sent to the
- * dashboard, since the sidebar does not link them here; `replace` so the back
- * button skips this page. Reads the same cached `/me` query as `useRagAccess`,
+ * The sidebar does not link here; the page opens by its address. Allowlisted
+ * users (`ragAccess`: Foundation email or the DynamoDB allowlist, computed
+ * server-side in `/me`) get the feature. Everyone else is sent to the
+ * dashboard; `replace` so the back button skips this page. Reads the same cached `/me` query as `useRagAccess`,
  * but also waits on its loading state so an allowlisted user is never sent away
  * before `/me` resolves.
  *
