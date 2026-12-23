@@ -261,7 +261,7 @@ function CreateKeyAction({ onCreate }: { onCreate: () => void }) {
     <RequirePermission permission="keys.create">
       <Button
         id="api-keys-create-button"
-        variant="ghost"
+        variant="primary"
         size="sm"
         icon={PlusIcon}
         onClick={onCreate}

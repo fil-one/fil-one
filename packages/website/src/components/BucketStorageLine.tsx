@@ -25,7 +25,8 @@ const analyticsQueue = new PQueue({ concurrency: ANALYTICS_CONCURRENCY });
  * under its name. Metadata about the bucket rather than a column you compare
  * across rows, which is the honest framing: these numbers arrive per row and
  * aren't sortable. The caller owns the line, so it can prepend the region on
- * mobile where that column is hidden.
+ * mobile where that column is hidden; a caller that puts nothing before it
+ * passes `separated={false}`.
  *
  * Fetched per row rather than folded into `/buckets`: analytics is a separate
  * per-bucket metrics query, so loading it inline would hold the whole table
@@ -43,9 +44,12 @@ const analyticsQueue = new PQueue({ concurrency: ANALYTICS_CONCURRENCY });
 export function BucketStorageLine({
   bucketName,
   region,
+  separated = true,
 }: {
   bucketName: string;
   region: S3Region;
+  /** Whether to lead with a dot below `sm`, dividing this from the region before it. */
+  separated?: boolean;
 }) {
   const { data, isPending, isError } = useQuery({
     queryKey: queryKeys.bucketAnalytics(bucketName, region),
@@ -66,7 +70,7 @@ export function BucketStorageLine({
   if (isPending) {
     return (
       <>
-        <MobileSeparator />
+        {separated && <MobileSeparator />}
         <span
           className="inline-block h-3 w-24 animate-pulse rounded-md bg-zinc-100"
           aria-label={`Loading storage for ${bucketName}`}
@@ -83,7 +87,7 @@ export function BucketStorageLine({
 
   return (
     <>
-      <MobileSeparator />
+      {separated && <MobileSeparator />}
       <span className="tabular-nums">
         {formatBytes(data.bytesUsed)} · {data.objectCount.toLocaleString()}{' '}
         {data.objectCount === 1 ? 'object' : 'objects'}
