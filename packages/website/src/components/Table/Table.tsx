@@ -1,6 +1,7 @@
 import { ArrowDownIcon, ArrowUpIcon } from '@phosphor-icons/react/dist/ssr';
 import { clsx } from 'clsx';
 
+import { cn } from '../../lib/utils.js';
 import { Checkbox } from '../Checkbox';
 
 type TableProps = React.ComponentProps<'table'> & {
@@ -47,7 +48,7 @@ type TableRowProps = React.ComponentProps<'tr'> & {
    * `--color-row-selected`. Owning this here keeps every table's selected state
    * identical instead of each one repeating the same background utility.
    *
-   * The tint is applied after the base hover, so callers passing their own
+   * The tint replaces the base hover and any background in `className`, so callers passing their own
    * background in `className` should only do so for the unselected case.
    */
   selected?: boolean;
@@ -68,7 +69,9 @@ function TableRow({ selected, onActivate, className, onClick, ...props }: TableR
     <tr
       data-slot="table-row"
       data-selected={selected ? '' : undefined}
-      className={clsx(
+      // `cn`, so a caller's background replaces the base one. With both present
+      // the winner is whichever utility Tailwind happens to emit last.
+      className={cn(
         'border-b border-table-row-border transition-colors last:border-0 hover:bg-table-row-hover',
         onActivate && 'cursor-pointer',
         className,
