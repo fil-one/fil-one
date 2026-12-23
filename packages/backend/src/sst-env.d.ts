@@ -72,14 +72,6 @@ declare module "sst" {
       value: string;
       type: "sst.Secret";
     };
-    SendGridWebhookPublicKey: {
-      value: string;
-      type: "sst.Secret";
-    };
-    MarketingConsentQueue: {
-      url: string;
-      type: "sst.aws.Queue";
-    };
     UserInfoTable: {
       name: string;
       type: "sst.aws.Dynamo";

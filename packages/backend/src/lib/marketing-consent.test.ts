@@ -125,8 +125,7 @@ describe('isOptedInToMarketing', () => {
   });
 
   it('returns false for a suppressed address even when Attio holds a newer opt-in', async () => {
-    // An unsubscribe link suppresses the address before its webhook event
-    // reaches Attio.
+    // An unsubscribe link in an email suppresses the address without changing Attio.
     mockGetPersonMarketingConsent.mockResolvedValue({
       marketingOptInAt: LATER,
       marketingOptOutAt: EARLIER,
