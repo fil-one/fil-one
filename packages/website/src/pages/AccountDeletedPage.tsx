@@ -12,7 +12,7 @@ import { Link } from '../components/Link';
 export function AccountDeletedPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-zinc-50 p-6">
-      <Card className="max-w-md">
+      <Card padding="none" className="max-w-md p-8">
         <div className="flex flex-col items-center gap-3 text-center">
           <IconBox icon={CheckCircleIcon} color="blue" size="lg" />
           <Heading tag="h1" size="sm">

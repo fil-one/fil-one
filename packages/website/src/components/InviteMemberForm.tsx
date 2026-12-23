@@ -128,7 +128,7 @@ export function InviteMemberForm({
               not four controls — the legend names it for anybody who reaches
               the group by keyboard. */}
           <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2.5 text-xs font-medium text-zinc-900">Role</legend>
+            <legend className="mb-2 text-xs font-medium text-zinc-900">Role</legend>
             {roles.map((role) => (
               <RadioOption
                 key={role}

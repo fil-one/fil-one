@@ -154,7 +154,7 @@ Established defaults, so these do not get re-decided per page:
 - Cards in a grid, groups within a card: `gap-4`
 - Sections within a page: `gap-6`
 - Card padding: `p-4`, or `p-5` for a page-level card. The one exception is the single card
-  on a sign-in, invitation or error screen, which has `p-8`
+  on a sign-in, invitation, account or error screen, which has `p-8`
 - Modal padding: as set in `modal.css`, not overridden at the call site
 
 **Why:** A 2px grid is the right call for this product (`gap-1.5` already appears 36 times

@@ -162,7 +162,7 @@ export function ObjectSettingsFields({
               >
                 {/* Retention mode */}
                 <fieldset className="flex flex-col">
-                  <legend className="mb-1.5 text-xs font-medium text-zinc-900">
+                  <legend className="mb-2 text-xs font-medium text-zinc-900">
                     Default Retention Policy
                   </legend>
                   <div
