@@ -46,14 +46,15 @@ function renderBlockText(block: EmailBlock): string {
     case 'button':
       return `${block.label}: ${block.url}`;
     case 'table':
-      return block.rows.map((cells) => cells.join('  ')).join('\n');
+      return [block.header, ...block.rows].map((cells) => cells.join('  ')).join('\n');
   }
 }
 
 function renderInlineText(part: InlineContent): string {
   if (typeof part === 'string') return part;
-  // A mailto link's words are the address already
-  return part.url.startsWith('mailto:') ? part.text : `${part.text} (${part.url})`;
+  // An address linked to itself would otherwise appear twice
+  if (part.url === `mailto:${part.text}`) return part.text;
+  return `${part.text} (${part.url.replace(/^mailto:/, '')})`;
 }
 
 function renderBlockHtml(block: EmailBlock): string {
