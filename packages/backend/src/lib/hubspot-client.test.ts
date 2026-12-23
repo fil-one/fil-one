@@ -14,8 +14,11 @@ const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
 vi.stubGlobal('fetch', mockFetch);
 
 import {
+  HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
   HUBSPOT_WEBHOOK_RETRY,
   getContactSubscriptionStatus,
+  getMarketingSubscriptionStatus,
+  listContactEmails,
   upsertContactSubscriptionStatus,
 } from './hubspot-client.ts';
 import { HubSpotLifecycleStatus } from './hubspot-lifecycle-status.ts';
@@ -24,9 +27,110 @@ import { HubSpotLifecycleStatus } from './hubspot-lifecycle-status.ts';
 // Helpers
 // ---------------------------------------------------------------------------
 
+const STATUSES_BASE = 'https://api.hubapi.com/communication-preferences/2026-03/statuses/';
+
 function fail(status: number, body = 'boom') {
   return new Response(body, { status });
 }
+
+// ---------------------------------------------------------------------------
+// getMarketingSubscriptionStatus
+// ---------------------------------------------------------------------------
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('getMarketingSubscriptionStatus', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('returns the marketing subscription status and when it changed', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({
+        results: [
+          { subscriptionId: 9999, status: 'SUBSCRIBED', timestamp: '2026-01-01T00:00:00Z' },
+          {
+            subscriptionId: HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
+            status: 'UNSUBSCRIBED',
+            timestamp: '2026-02-01T00:00:00Z',
+          },
+        ],
+      }),
+    );
+
+    await expect(getMarketingSubscriptionStatus('user+tag@example.com')).resolves.toStrictEqual({
+      status: 'UNSUBSCRIBED',
+      timestamp: '2026-02-01T00:00:00Z',
+    });
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(
+      `${STATUSES_BASE}user%2Btag%40example.com?channel=EMAIL`,
+    );
+  });
+
+  it('returns undefined when only other subscription types have a status', async () => {
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ results: [{ subscriptionId: 9999, status: 'SUBSCRIBED' }] }),
+    );
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).resolves.toBeUndefined();
+  });
+
+  it('returns undefined when HubSpot has no such contact', async () => {
+    mockFetch.mockResolvedValueOnce(fail(404));
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).resolves.toBeUndefined();
+  });
+
+  it("throws HubSpot's status and message when HubSpot refuses the read", async () => {
+    mockFetch.mockResolvedValueOnce(fail(403, 'scope missing'));
+
+    await expect(getMarketingSubscriptionStatus('any@example.com')).rejects.toMatchObject({
+      name: 'HubSpotApiError',
+      status: 403,
+      responseBody: 'scope missing',
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// listContactEmails
+// ---------------------------------------------------------------------------
+
+describe('listContactEmails', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('yields each page of addresses, following the paging cursor, and skips contacts without one', async () => {
+    mockFetch
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [
+            { properties: { email: 'first@example.com' } },
+            { properties: { email: null } },
+          ],
+          paging: { next: { after: 'any-cursor' } },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ results: [{ properties: { email: 'last@example.com' } }] }),
+      );
+
+    const pages: string[][] = [];
+    for await (const page of listContactEmails()) pages.push(page);
+
+    expect(pages).toStrictEqual([['first@example.com'], ['last@example.com']]);
+    expect(mockFetch.mock.calls.map(([url]) => url)).toStrictEqual([
+      'https://api.hubapi.com/crm/v3/objects/contacts?limit=100&properties=email',
+      'https://api.hubapi.com/crm/v3/objects/contacts?limit=100&properties=email&after=any-cursor',
+    ]);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // upsertContactSubscriptionStatus
