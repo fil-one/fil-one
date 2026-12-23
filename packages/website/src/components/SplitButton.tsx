@@ -9,6 +9,7 @@ import type { ButtonSize } from './Button.js';
 
 type SplitButtonSize = Exclude<ButtonSize, 'xs'>;
 import { Icon } from './Icon.js';
+import { MENU_FADE } from './menu-fade.js';
 
 export type SplitButtonItem = {
   label: string;
@@ -80,7 +81,7 @@ export function SplitButton({
         >
           <Icon component={CaretDownIcon} size={iconSize} />
         </MenuButton>
-        <MenuItems anchor="top end" className="split-button__menu">
+        <MenuItems anchor="top end" transition className={`split-button__menu ${MENU_FADE}`}>
           {items.map((item) => (
             <MenuItem key={item.label}>
               <button type="button" onClick={item.onClick} className="split-button__item">

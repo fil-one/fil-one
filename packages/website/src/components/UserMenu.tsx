@@ -3,6 +3,7 @@ import { CaretUpDownIcon, GearIcon, SignOutIcon } from '@phosphor-icons/react/di
 
 import { logout } from '../lib/api.js';
 import { BaseLink } from './BaseLink.js';
+import { MENU_FADE } from './menu-fade.js';
 import { UserAvatar } from './UserAvatar.js';
 
 const itemClassName =
@@ -61,7 +62,8 @@ export function UserMenu({ src, initial, displayName, collapsed, testId }: UserM
           they are. */}
       <MenuItems
         anchor="top start"
-        className="z-50 mb-1 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none"
+        transition
+        className={`z-50 mb-1 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         <MenuItem as={BaseLink} href="/settings" className={itemClassName}>
           <GearIcon size={13} className="flex-shrink-0 text-zinc-400" />

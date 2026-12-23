@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Transition } from '@headlessui/react';
 import {
   GearIcon,
   ListIcon,
@@ -17,6 +18,7 @@ import { OrgSwitcherMenu } from './OrgSwitcherMenu';
 import { IconButton } from './IconButton';
 import { ReportBugButton } from './ReportBugButton';
 import { StatusIndicator } from './StatusIndicator';
+import { MENU_FADE } from './menu-fade.js';
 import { getUsage, getBilling, getMe, logout } from '../lib/api';
 import { monogramFromName } from '../lib/monogram.js';
 import { queryKeys, USAGE_STALE_TIME } from '../lib/query-client.js';
@@ -62,38 +64,38 @@ function MobileUserMenu() {
       >
         <UserAvatar src={me?.picture} initial={initial} />
       </button>
-      {open && (
-        <div
-          ref={menuRef}
-          role="menu"
-          className="absolute left-0 top-12 z-50 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md"
-        >
-          <div className="px-3 py-2">
-            <p className="truncate text-sm font-medium text-zinc-900">{displayName}</p>
-            {me?.orgName && <p className="truncate text-xs text-zinc-500">{me.orgName}</p>}
-          </div>
-          <div className="my-1 border-t border-zinc-100" />
-          <BaseLink
-            href="/settings"
-            role="menuitem"
-            onClick={() => setOpen(false)}
-            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-          >
-            <GearIcon size={18} className="flex-shrink-0 text-zinc-400" />
-            Settings
-          </BaseLink>
-          <button
-            type="button"
-            role="menuitem"
-            id="mobile-user-menu-logout-button"
-            onClick={logout}
-            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-          >
-            <SignOutIcon size={18} className="flex-shrink-0 text-zinc-400" />
-            Log out
-          </button>
+      <Transition
+        as="div"
+        show={open}
+        ref={menuRef}
+        role="menu"
+        className={`absolute left-0 top-12 z-50 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md ${MENU_FADE}`}
+      >
+        <div className="px-3 py-2">
+          <p className="truncate text-sm font-medium text-zinc-900">{displayName}</p>
+          {me?.orgName && <p className="truncate text-xs text-zinc-500">{me.orgName}</p>}
         </div>
-      )}
+        <div className="my-1 border-t border-zinc-100" />
+        <BaseLink
+          href="/settings"
+          role="menuitem"
+          onClick={() => setOpen(false)}
+          className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
+        >
+          <GearIcon size={18} className="flex-shrink-0 text-zinc-400" />
+          Settings
+        </BaseLink>
+        <button
+          type="button"
+          role="menuitem"
+          id="mobile-user-menu-logout-button"
+          onClick={logout}
+          className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
+        >
+          <SignOutIcon size={18} className="flex-shrink-0 text-zinc-400" />
+          Log out
+        </button>
+      </Transition>
     </div>
   );
 }

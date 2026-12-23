@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { FolderOpenIcon, TrashIcon } from '@phosphor-icons/react/dist/ssr';
 import { BucketActionMenu } from './BucketActionMenu';
 
@@ -9,29 +9,35 @@ describe('BucketActionMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
   });
 
-  it('opens and closes when the trigger is toggled', () => {
+  it('opens and closes when the trigger is toggled', async () => {
     render(<BucketActionMenu onDisable={() => {}} />);
     const trigger = screen.getByRole('button', { name: 'Bucket actions' });
     fireEvent.click(trigger);
     expect(screen.getByRole('menuitem', { name: 'Stop indexing' })).toBeInTheDocument();
     fireEvent.click(trigger);
-    expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument(),
+    );
   });
 
-  it('dismisses on an outside click', () => {
+  it('dismisses on an outside click', async () => {
     render(<BucketActionMenu onDisable={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
     expect(screen.getByRole('menuitem', { name: 'Stop indexing' })).toBeInTheDocument();
     fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument(),
+    );
   });
 
-  it('closes on Escape and returns focus to the trigger', () => {
+  it('closes on Escape and returns focus to the trigger', async () => {
     render(<BucketActionMenu onDisable={() => {}} />);
     const trigger = screen.getByRole('button', { name: 'Bucket actions' });
     fireEvent.click(trigger);
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument(),
+    );
     expect(trigger).toHaveFocus();
   });
 
@@ -42,13 +48,15 @@ describe('BucketActionMenu', () => {
     expect(screen.getByRole('menuitem', { name: 'Stop indexing' })).toBeInTheDocument();
   });
 
-  it('calls onDisable and closes when Disable is clicked', () => {
+  it('calls onDisable and closes when Disable is clicked', async () => {
     const onDisable = vi.fn();
     render(<BucketActionMenu onDisable={onDisable} />);
     fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Stop indexing' }));
     expect(onDisable).toHaveBeenCalledOnce();
-    expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('menuitem', { name: 'Stop indexing' })).not.toBeInTheDocument(),
+    );
   });
 
   describe('actions list', () => {
@@ -73,13 +81,15 @@ describe('BucketActionMenu', () => {
       expect(remove).toHaveTextContent('Not available yet');
     });
 
-    it('calls the selected action and closes', () => {
+    it('calls the selected action and closes', async () => {
       render(<BucketActionMenu actions={actions} />);
       fireEvent.click(screen.getByTestId('bucket-action-menu-trigger'));
       fireEvent.click(screen.getByRole('menuitem', { name: /Browse objects/ }));
 
       expect(actions[0]!.onSelect).toHaveBeenCalledOnce();
-      expect(screen.queryByRole('menuitem', { name: /Browse objects/ })).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.queryByRole('menuitem', { name: /Browse objects/ })).not.toBeInTheDocument(),
+      );
     });
 
     it('derives a test id from the label', () => {

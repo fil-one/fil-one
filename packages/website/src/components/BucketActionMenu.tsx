@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { Transition } from '@headlessui/react';
 import { DotsThreeIcon, ProhibitIcon } from '@phosphor-icons/react/dist/ssr';
 
 import type { IconProps } from './Icon';
+import { MENU_FADE } from './menu-fade.js';
 
 export type BucketAction = {
   label: string;
@@ -98,37 +100,37 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
       >
         <DotsThreeIcon weight="bold" width={18} height={18} aria-hidden="true" />
       </button>
-      {open && (
-        <div
-          ref={menuRef}
-          data-testid="bucket-action-menu-list"
-          role="menu"
-          style={{ top: pos.top, right: pos.right }}
-          className="fixed z-50 w-auto min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md"
-        >
-          {items.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.label}
-                data-testid={item.testId ?? `bucket-action-menu-${slug(item.label)}`}
-                type="button"
-                role="menuitem"
-                disabled={item.disabled}
-                onClick={() => {
-                  setOpen(false);
-                  item.onSelect();
-                }}
-                className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 focus-visible:bg-zinc-50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
-              >
-                <Icon size={13} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
-                {item.label}
-                {item.hint && <span className="ml-auto pl-3 text-zinc-400">{item.hint}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <Transition
+        as="div"
+        show={open}
+        ref={menuRef}
+        data-testid="bucket-action-menu-list"
+        role="menu"
+        style={{ top: pos.top, right: pos.right }}
+        className={`fixed z-50 w-auto min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md ${MENU_FADE}`}
+      >
+        {items.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.label}
+              data-testid={item.testId ?? `bucket-action-menu-${slug(item.label)}`}
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-xs whitespace-nowrap text-zinc-700 transition-colors duration-150 hover:bg-zinc-50 focus-visible:bg-zinc-50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-transparent disabled:text-zinc-400"
+            >
+              <Icon size={13} className="flex-shrink-0 text-zinc-400" aria-hidden="true" />
+              {item.label}
+              {item.hint && <span className="ml-auto pl-3 text-zinc-400">{item.hint}</span>}
+            </button>
+          );
+        })}
+      </Transition>
     </div>
   );
 }
