@@ -10,9 +10,9 @@ import { getMarketingSubscriptionStatus, listContactEmails } from '../lib/hubspo
 import { recordMarketingConsent } from '../lib/marketing-consent.ts';
 import type { MarketingContactResult } from '../lib/sendgrid-marketing.ts';
 import {
-  getSuppressedInMarketingGroup,
   isMarketingListSet,
   isSendGridMarketingEnabled,
+  isSuppressedForMarketing,
   SendGridRequestError,
   subscribeToMarketing,
   unsubscribeFromMarketing,
@@ -34,8 +34,8 @@ import {
  * waitlist opt-in made after a HubSpot unsubscribe, wins and the HubSpot one
  * is skipped. Contacts who never chose are left alone.
  *
- * A SUBSCRIBED contact already suppressed in the marketing group is skipped
- * too, whatever Attio says: the suppression is an opt-out, and Attio can lack
+ * A SUBSCRIBED contact SendGrid already suppresses, in the marketing group or
+ * for all email, is skipped too, whatever Attio says: the suppression is an opt-out, and Attio can lack
  * it when its write failed or its webhook event never arrived.
  *
  * A dry run by default: it reads and reports, and writes nothing. Run it in a
@@ -86,7 +86,7 @@ export interface MigrationReport {
   optedOut: number;
   /** HubSpot held a choice, but Attio holds a newer one. */
   newerChoiceKept: number;
-  /** HubSpot held an opt-in, but SendGrid's marketing group suppresses the address. */
+  /** HubSpot held an opt-in, but SendGrid suppresses the address, in the marketing group or globally. */
   suppressionKept: number;
   /** Addresses whose read or write failed, to retry or fix by hand. */
   failed: string[];
@@ -183,8 +183,7 @@ async function applyMove(
 
 async function isSuppressed(email: string, retry: RetryOptions): Promise<boolean> {
   if (!isSendGridMarketingEnabled()) return false;
-  const suppressed = await retryRequest(() => getSuppressedInMarketingGroup([email]), retry);
-  return suppressed.length > 0;
+  return retryRequest(() => isSuppressedForMarketing(email), retry);
 }
 
 /**

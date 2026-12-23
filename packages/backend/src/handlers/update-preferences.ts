@@ -15,10 +15,10 @@ import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 /**
  * Turn the signed-in user's marketing email on or off. Each step is ordered so
  * that a failure part-way leaves nobody receiving marketing email with the
- * toggle off (get-preferences.ts reads the group suppression and Attio).
+ * toggle off (get-preferences.ts reads the suppressions and Attio).
  *
  * - On: Attio records the opt-in first, since it is what the toggle reads;
- *   then SendGrid clears the group suppression. A failure of either fails the
+ *   then SendGrid clears the group and global suppressions. A failure of either fails the
  *   request. When only the second fails, an address that was not suppressed
  *   reads on without being on the list. The list add that follows is
  *   best-effort: until the list exists it adds nobody. Attio keeps the opt-in

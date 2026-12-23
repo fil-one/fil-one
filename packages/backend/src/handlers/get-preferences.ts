@@ -11,7 +11,7 @@ import { errorHandlerMiddleware } from '../middleware/error-handler.ts';
 
 /**
  * Whether the signed-in user has marketing email turned on: not unsubscribed
- * from SendGrid's marketing group, and opted in more recently than opted out
+ * in SendGrid, from the marketing group or from all email, and opted in more recently than opted out
  * in Attio (lib/marketing-consent.ts). Always false on a stage with neither.
  */
 async function baseHandler(event: AuthenticatedEvent): Promise<APIGatewayProxyResultV2> {

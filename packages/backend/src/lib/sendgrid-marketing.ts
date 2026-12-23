@@ -14,13 +14,16 @@ import { splitName } from './attio-client.ts';
  *   it is added to the list again. Transactional mail from mailer.ts is not in
  *   the group, so a marketing opt-out never stops it.
  *
- * So someone receives marketing email when they are on the list and not
- * suppressed in the group, and turning it back on has to clear the
- * suppression as well as add them to the list.
+ * "Unsubscribe From All Emails" on SendGrid's preference page is recorded
+ * elsewhere, in the global suppressions, and stops marketing email too.
+ *
+ * So someone receives marketing email when they are on the list and suppressed
+ * neither in the group nor globally, and turning it back on has to clear both
+ * suppressions as well as add them to the list.
  *
  * The console does not read the list to show someone's choice: the list ID
  * can be a placeholder (below) and the contact search needs Marketing
- * Campaigns. It reads the group suppression and Attio's consent times instead
+ * Campaigns. It reads the two suppressions and Attio's consent times instead
  * (lib/marketing-consent.ts).
  *
  * Only staging and production have the key, the list and the group
@@ -129,8 +132,10 @@ export async function addMarketingContact(person: {
 
 /**
  * Turn marketing email on: clear the address's suppression in the marketing
- * group, then add it to the list. Throws a {@link SendGridRequestError} when
- * the suppression cannot be cleared. The list add is best-effort: its result
+ * group and its global one, then add it to the list. Clearing the global one
+ * lets every kind of email through again; while it stands, marketing email
+ * cannot be on. Throws a {@link SendGridRequestError} when either suppression
+ * cannot be cleared. The list add is best-effort: its result
  * is returned and logged rather than thrown, because Attio holds the opt-in
  * (lib/marketing-consent.ts) and anyone it missed can be added from there,
  * which is also how the people who opt in before the list exists get on it.
@@ -145,13 +150,30 @@ export async function subscribeToMarketing(person: {
   }
   const { Resource } = await import('sst');
 
-  // Answers 204 whether or not the address was suppressed.
-  await request(
-    'remove group suppression',
-    'DELETE',
-    `/v3/asm/groups/${Resource.SendGridMarketingGroupId.value}/suppressions/${encodeURIComponent(person.email)}`,
-  );
+  await Promise.all([
+    // Answers 204 whether or not the address was suppressed.
+    request(
+      'remove group suppression',
+      'DELETE',
+      `/v3/asm/groups/${Resource.SendGridMarketingGroupId.value}/suppressions/${encodeURIComponent(person.email)}`,
+    ),
+    removeGlobalSuppression(person.email),
+  ]);
   return addMarketingContact(person);
+}
+
+async function removeGlobalSuppression(email: string): Promise<void> {
+  try {
+    await request(
+      'remove global suppression',
+      'DELETE',
+      `/v3/asm/suppressions/global/${encodeURIComponent(email)}`,
+    );
+  } catch (err) {
+    // Not suppressed globally, so there is nothing to clear
+    if (err instanceof SendGridRequestError && err.status === 404) return;
+    throw err;
+  }
 }
 
 /**
@@ -172,16 +194,28 @@ export async function unsubscribeFromMarketing(emails: string[]): Promise<void> 
   );
 }
 
-/** The addresses among `emails` that are suppressed in the marketing group. */
-export async function getSuppressedInMarketingGroup(emails: string[]): Promise<string[]> {
+/**
+ * Whether SendGrid blocks marketing email to this address: suppressed in the
+ * marketing group, or globally. Throws a {@link SendGridRequestError} when
+ * either cannot be read.
+ */
+export async function isSuppressedForMarketing(email: string): Promise<boolean> {
   const { Resource } = await import('sst');
-  const body = await request<string[]>(
-    'search group suppressions',
-    'POST',
-    `/v3/asm/groups/${Resource.SendGridMarketingGroupId.value}/suppressions/search`,
-    { body: { recipient_emails: emails } },
-  );
-  return body ?? [];
+  const [inGroup, globally] = await Promise.all([
+    request<string[]>(
+      'search group suppressions',
+      'POST',
+      `/v3/asm/groups/${Resource.SendGridMarketingGroupId.value}/suppressions/search`,
+      { body: { recipient_emails: [email] } },
+    ),
+    // Answers an empty object for an address that is not suppressed.
+    request<{ recipient_email?: string }>(
+      'read global suppression',
+      'GET',
+      `/v3/asm/suppressions/global/${encodeURIComponent(email)}`,
+    ),
+  ]);
+  return (inGroup ?? []).length > 0 || globally?.recipient_email !== undefined;
 }
 
 /** One SendGrid call. Returns the parsed JSON body, or undefined for an empty one. */

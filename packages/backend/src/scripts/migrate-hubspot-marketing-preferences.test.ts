@@ -20,10 +20,10 @@ vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
 const mockSubscribeToMarketing = vi.fn();
 const mockUnsubscribeFromMarketing = vi.fn();
 const mockIsMarketingListSet = vi.fn();
-const mockGetSuppressedInMarketingGroup = vi.fn();
+const mockIsSuppressedForMarketing = vi.fn();
 vi.mock('../lib/sendgrid-marketing.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/sendgrid-marketing.ts')>()),
-  getSuppressedInMarketingGroup: (...args: unknown[]) => mockGetSuppressedInMarketingGroup(...args),
+  isSuppressedForMarketing: (...args: unknown[]) => mockIsSuppressedForMarketing(...args),
   isMarketingListSet: () => mockIsMarketingListSet(),
   subscribeToMarketing: (...args: unknown[]) => mockSubscribeToMarketing(...args),
   unsubscribeFromMarketing: (...args: unknown[]) => mockUnsubscribeFromMarketing(...args),
@@ -50,7 +50,7 @@ beforeEach(() => {
   hubspotStatuses.clear();
   mockGetPersonMarketingConsent.mockResolvedValue(NO_ATTIO_CHOICE);
   mockIsMarketingListSet.mockResolvedValue(true);
-  mockGetSuppressedInMarketingGroup.mockResolvedValue([]);
+  mockIsSuppressedForMarketing.mockResolvedValue(false);
   mockSubscribeToMarketing.mockResolvedValue({ added: true });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
@@ -166,17 +166,17 @@ describe('migrateMarketingPreferences', () => {
   });
 });
 
-describe('migrateMarketingPreferences for an address suppressed in the marketing group', () => {
+describe('migrateMarketingPreferences for an address SendGrid suppresses', () => {
   it.each([{ apply: true }, { apply: false }])(
     'keeps the suppression over a HubSpot opt-in and counts it when apply=$apply',
     async ({ apply }) => {
       hubspotStatuses.set('any@example.com', { status: 'SUBSCRIBED', timestamp: undefined });
-      mockGetSuppressedInMarketingGroup.mockResolvedValue(['any@example.com']);
+      mockIsSuppressedForMarketing.mockResolvedValue(true);
 
       const report = await migrateMarketingPreferences({ apply, now: NOW });
 
       expect(report).toMatchObject({ optedIn: 0, suppressionKept: 1, failed: [] });
-      expect(mockGetSuppressedInMarketingGroup).toHaveBeenCalledWith(['any@example.com']);
+      expect(mockIsSuppressedForMarketing).toHaveBeenCalledWith('any@example.com');
       expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
       expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
     },
@@ -205,7 +205,7 @@ describe('migrateMarketingPreferences when a call fails', () => {
   });
 
   it.each([
-    { call: 'the suppression search', mock: mockGetSuppressedInMarketingGroup, answer: [] },
+    { call: 'the suppression read', mock: mockIsSuppressedForMarketing, answer: false },
     {
       call: 'clearing the suppression',
       mock: mockSubscribeToMarketing,
