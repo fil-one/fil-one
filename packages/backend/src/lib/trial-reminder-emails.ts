@@ -1,13 +1,14 @@
-import { formatBytes } from '@filone/shared';
+import { DOCS_URL, formatBytes, PROD_CONSOLE_HOST, TRIAL_DURATION_DAYS } from '@filone/shared';
 import type { UsageLimits } from '@filone/shared';
-import validator from 'validator';
 import {
-  EMAIL_COLORS,
-  renderButton,
-  renderEmailLayout,
-  renderLink,
-  renderParagraph,
-} from './email-layout.ts';
+  buildButtonBlock,
+  buildInlineLink,
+  buildParagraph,
+  type EmailBlock,
+  renderBlocksHtml,
+  renderBlocksText,
+} from './email-blocks.ts';
+import { renderEmailLayout } from './email-layout.ts';
 import type { MailMessage } from './mailer.ts';
 import type { TrialReminder } from './trial-reminder-schedule.ts';
 
@@ -21,25 +22,17 @@ import type { TrialReminder } from './trial-reminder-schedule.ts';
  * became a support ticket.
  */
 
-const DOCS_URL = 'https://docs.filone.com';
 const PRICING_URL = 'https://filone.com/pricing';
 const BOOKING_URL = 'https://calendar.app.google/ZJxWj1LWhTDHiyeTA';
 const SUPPORT_EMAIL = 'support@filone.com';
-const FALLBACK_CONSOLE_URL = 'https://app.filone.com';
-
-/** A run of text, some of it linked. */
-type Inline = string | { text: string; url: string };
-
-type Block =
-  | { kind: 'paragraph'; content: Inline[] }
-  | { kind: 'button'; label: string; url: string }
-  | { kind: 'table'; header: string[]; rows: string[][] };
+const FALLBACK_CONSOLE_URL = `https://${PROD_CONSOLE_HOST}`;
+const STORAGE_PRICE = '$5.99/TB/month';
 
 interface TrialEmail {
   subject: string;
   preheader: string;
   heading: string;
-  blocks: Block[];
+  blocks: EmailBlock[];
 }
 
 export interface TrialEmailContext {
@@ -60,16 +53,15 @@ export function buildTrialReminderEmail(
   context: TrialEmailContext,
 ): MailMessage {
   const email = TEMPLATES[reminder](buildLinks(context.consoleUrl), buildFacts(context));
+  const blocks = [...email.blocks, buildParagraph('The Fil One team')];
   return {
     to,
     subject: email.subject,
-    text: [...email.blocks.map(renderBlockText), 'The Fil One team'].join('\n\n'),
+    text: renderBlocksText(blocks),
     html: renderEmailLayout({
       heading: email.heading,
       preheader: email.preheader,
-      contentHtml: [...email.blocks.map(renderBlockHtml), renderParagraph('The Fil One team')].join(
-        '\n',
-      ),
+      contentHtml: renderBlocksHtml(blocks),
       footer: context.startedTrial
         ? "You're receiving this because you started a Fil One trial."
         : "You're receiving this because you're an Owner of a Fil One organization.",
@@ -125,23 +117,15 @@ function formatDay(date: Date): string {
   });
 }
 
-const buildParagraph = (...content: Inline[]): Block => ({ kind: 'paragraph', content });
-const buildButtonBlock = (label: string, url: string): Block => ({
-  kind: 'button',
-  label,
-  url,
-});
-const buildInlineLink = (text: string, url: string): Inline => ({ text, url });
-
 const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> = {
   welcome: (l, { storageCap, egressCap }) => ({
-    subject: 'Welcome to Fil One: your 30-day trial has started',
+    subject: `Welcome to Fil One: your ${TRIAL_DURATION_DAYS}-day trial has started`,
     preheader: `${storageCap} of storage, ${egressCap} of downloads, and no credit card needed.`,
     heading: 'Welcome to Fil One',
     blocks: [
       buildParagraph('Hi there,'),
       buildParagraph(
-        `Your 30-day free trial has started. You get ${storageCap} of storage and ${egressCap} of downloads, and you don't need a credit card.`,
+        `Your ${TRIAL_DURATION_DAYS}-day free trial has started. You get ${storageCap} of storage and ${egressCap} of downloads, and you don't need a credit card.`,
       ),
       buildParagraph(
         'You can upload files straight from your dashboard, or connect the tools you already use. Fil One is S3-compatible, so your existing SDKs and command-line tools work with it.',
@@ -200,7 +184,7 @@ const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> =
         `Download your data. Your trial includes ${egressCap} of downloads, and on a paid plan egress is $0. Compare that with what your current provider charges for the same transfer.`,
       ),
       buildParagraph(
-        'Run the numbers. Storage is $5.99/TB/month, flat. ',
+        `Run the numbers. Storage is ${STORAGE_PRICE}, flat. `,
         buildInlineLink('Our pricing page', PRICING_URL),
         ' has a side-by-side comparison.',
       ),
@@ -243,7 +227,7 @@ const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> =
         ],
       },
       buildParagraph(
-        'Upgrading takes about two minutes and nothing moves. Your buckets, keys, and data stay exactly as they are, at $5.99/TB/month with no egress fees.',
+        `Upgrading takes about two minutes and nothing moves. Your buckets, keys, and data stay exactly as they are, at ${STORAGE_PRICE} with no egress fees.`,
       ),
       buildButtonBlock('Upgrade your plan', l.billing),
       buildParagraph(
@@ -265,7 +249,7 @@ const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> =
       ),
       buildParagraph('You have two options during this grace period:'),
       buildParagraph(
-        'Keep everything as-is. Activate a plan and full access resumes immediately: same buckets, same keys, $5.99/TB/month.',
+        `Keep everything as-is. Activate a plan and full access resumes immediately: same buckets, same keys, ${STORAGE_PRICE}.`,
       ),
       buildParagraph(
         `Take your data with you. While your account is read-only, you can download your data before your grace period ends on ${graceEndDay}. No exit fees, ever.`,
@@ -324,46 +308,3 @@ const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> =
     ],
   }),
 };
-
-function renderBlockText(block: Block): string {
-  switch (block.kind) {
-    case 'paragraph':
-      return block.content
-        .map((part) =>
-          typeof part === 'string'
-            ? part
-            : part.url.startsWith('mailto:')
-              ? part.text
-              : `${part.text} (${part.url})`,
-        )
-        .join('');
-    case 'button':
-      return `${block.label}: ${block.url}`;
-    case 'table':
-      return block.rows.map((row) => `${row[0]}  ${row[1]}: ${row[2]}`).join('\n');
-  }
-}
-
-function renderBlockHtml(block: Block): string {
-  const esc = validator.escape;
-  switch (block.kind) {
-    case 'paragraph':
-      return renderParagraph(
-        block.content
-          .map((part) => (typeof part === 'string' ? esc(part) : renderLink(part.text, part.url)))
-          .join(''),
-      );
-    case 'button':
-      return renderButton(block.label, block.url);
-    case 'table': {
-      const cell = (text: string, header: boolean) =>
-        `<td style="padding:8px 6px;border-top:1px solid ${EMAIL_COLORS.zinc200};font-size:13px;line-height:18px;vertical-align:top;color:${header ? EMAIL_COLORS.zinc900 : EMAIL_COLORS.zinc600};${header ? 'font-weight:500;' : ''}">${esc(text)}</td>`;
-      const row = (cells: string[], header: boolean) =>
-        `<tr>${cells.map((c) => cell(c, header)).join('')}</tr>`;
-      return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:16px;border-collapse:collapse;">
-${row(block.header, true)}
-${block.rows.map((r) => row(r, false)).join('\n')}
-</table>`;
-    }
-  }
-}

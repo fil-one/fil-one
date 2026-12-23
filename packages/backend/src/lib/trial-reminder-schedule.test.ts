@@ -196,6 +196,25 @@ describe('getDueTrialReminder', () => {
     });
   });
 
+  it('still sends grace_ending when the webhook drops the milliseconds of the trial end', () => {
+    // Its grace end was set from the trial end before that, so it is 7 days and 789 ms after it
+    const dates: TrialDates = {
+      ...inGrace,
+      trialEndsAt: '2026-12-31T10:00:00.000Z',
+      gracePeriodEndsAt: '2027-01-07T10:00:00.789Z',
+    };
+
+    expect(getDueName(dates, none, GRACE_ENDS - 47 * HOUR)).toBe('grace_ending');
+  });
+
+  it('gives how long the reminder stays worth sending', () => {
+    expect(getDueTrialReminder(trialing, none, START + HOUR)).toStrictEqual({
+      reminder: 'welcome',
+      sentKey: 'welcome',
+      freshUntil: new Date(START + 2 * DAY),
+    });
+  });
+
   it('sends nothing for an unreadable end date', () => {
     expect(getDueName({ ...trialing, trialEndsAt: 'soon' }, none, START)).toBeUndefined();
   });

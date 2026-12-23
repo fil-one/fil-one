@@ -1,6 +1,6 @@
 import { getTrialCapLimits, OrgRole, SubscriptionStatus } from '@filone/shared';
 import type { UsageLimits } from '@filone/shared';
-import { sendMail } from '../lib/mailer.ts';
+import { enqueueMail, type QueuedMail } from '../lib/email-queue.ts';
 import { listMembers } from '../lib/org-membership.ts';
 import { isOrgDeletedOrDeleting } from '../lib/org-profile.ts';
 import {
@@ -13,6 +13,7 @@ import {
   type DueTrialReminder,
   getDueTrialReminder,
   getGraceEndsAt,
+  TRIAL_REMINDERS,
   type TrialDates,
   type TrialReminder,
 } from '../lib/trial-reminder-schedule.ts';
@@ -22,22 +23,22 @@ const JOB = 'trial-reminder-sender';
 const LOG = `[${JOB}]`;
 
 /**
- * Sends the trial emails: welcome, setup help, and the reminders the Trial page
+ * Queues the trial emails: welcome, setup help, and the reminders the Trial page
  * on docs.filone.com promises. Replaces HubSpot's "Welcome-Sequence (PROD)".
  *
  * Runs hourly. Each run scans the billing rows that started a trial, works out
- * which email each is owed (lib/trial-reminder-schedule.ts), and sends it. The
- * trial-phase emails go to the member who started the trial, or to the org's
- * current Owners once that person has left. The notices about losing access go to
- * the Owners, who are the ones who can act on them. An org with no Owner falls
- * back to whoever started the trial.
+ * which email each is owed (lib/trial-reminder-schedule.ts), and queues a copy
+ * for each recipient; the email worker sends and retries them
+ * (lib/email-queue.ts). The trial-phase emails go to the member who started the
+ * trial, or to the org's current Owners once that person has left. The notices
+ * about losing access go to the Owners, who are the ones who can act on them. An
+ * org with no Owner falls back to whoever started the trial.
  *
- * Every send is recorded on the row, in `trialRemindersSent`, before it goes
- * out: the conditional write is what keeps two runs, or a retried one, from
- * sending the same email twice. When no copy is confirmed sent, the claim is given
- * back so the next run tries again. That includes a request that timed out, which
- * SendGrid may have accepted, so a retry can deliver a second copy: better than a
- * customer missing the notice.
+ * Every reminder is recorded on the row, in `trialRemindersSent`, before it is
+ * queued: the conditional write is what keeps two runs, or a retried one, from
+ * queuing the same email twice. The messages are built before that, so all that
+ * is left between the claim and the queue is the SQS call itself. When SQS takes
+ * no copy, the claim is given back so the next run tries again.
  *
  * An org that upgraded is `active` and drops out of the schedule; an org being
  * deleted is skipped here and by the scan.
@@ -55,13 +56,12 @@ interface Candidate extends ScannedSubscription, TrialDates {
 }
 
 export type ReminderOutcome =
-  | 'sent'
+  | 'queued'
   | 'not_due'
   | 'org_deleting'
   | 'no_email'
   | 'claim_refused'
-  | 'stage_sends_no_mail'
-  | 'send_failed';
+  | 'queue_failed';
 
 export interface ReminderRunSummary {
   candidates: number;
@@ -110,13 +110,6 @@ export async function handler(): Promise<void> {
   console.log(`${LOG} Complete`, summary);
 }
 
-/** The notices about losing access: an Owner is who can upgrade or reactivate. */
-const OWNER_NOTICES: ReadonlySet<TrialReminder> = new Set([
-  'trial_ended',
-  'grace_ending',
-  'disabled',
-]);
-
 async function processCandidate(candidate: Candidate, now: number): Promise<ReminderOutcome> {
   const due = getDueTrialReminder(candidate, candidate.sent, now);
   if (!due) return 'not_due';
@@ -134,55 +127,64 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     return 'no_email';
   }
 
+  // Built before the claim: an error here leaves the reminder for the next run
+  const mails = recipients.map((recipient) => buildMail(candidate, due, recipient));
+
   if (!(await claim(candidate, due))) return 'claim_refused';
 
-  const results = [];
-  for (const recipient of recipients) {
-    const result = await sendMail(
-      buildTrialReminderEmail(reminder, recipient.email, {
-        consoleUrl: process.env.WEBSITE_URL,
-        trialEndsAt: new Date(candidate.trialEndsAt),
-        graceEndsAt: new Date(getGraceEndsAt(candidate)),
-        trialCaps: candidate.trialCaps,
-        startedTrial: recipient.userId === candidate.userId,
-      }),
-      {
-        source: JOB,
-        logFields: { orgId: candidate.orgId, userId: recipient.userId, reminder },
-      },
-    );
-    if (result.sent) {
-      console.log(`${LOG} Sent`, { orgId: candidate.orgId, userId: recipient.userId, reminder });
+  let queued = 0;
+  for (const mail of mails) {
+    try {
+      await enqueueMail(mail);
+      queued += 1;
+    } catch (error) {
+      console.error(`${LOG} Could not queue the email`, { ...mail.context.logFields, error });
     }
-    results.push(result);
   }
-
-  // One delivered copy settles the reminder: retrying would send the others a second one.
-  if (results.some((result) => result.sent)) return 'sent';
-  // Nothing to retry on a stage that sends no mail; the claim stands so the
-  // run does not log the same reminder every hour.
-  if (results.every((result) => !result.sent && result.reason === 'stage_sends_no_mail')) {
-    return 'stage_sends_no_mail';
-  }
+  // One queued copy settles the reminder: queuing again would send that person a second one.
+  if (queued > 0) return 'queued';
 
   await release(candidate, due);
-  return 'send_failed';
+  return 'queue_failed';
+}
+
+interface Recipient {
+  userId: string;
+  email: string;
+}
+
+function buildMail(
+  candidate: Candidate,
+  { reminder, freshUntil }: DueTrialReminder,
+  recipient: Recipient,
+): QueuedMail {
+  return {
+    message: buildTrialReminderEmail(reminder, recipient.email, {
+      consoleUrl: process.env.WEBSITE_URL,
+      trialEndsAt: new Date(candidate.trialEndsAt),
+      graceEndsAt: new Date(getGraceEndsAt(candidate)),
+      trialCaps: candidate.trialCaps,
+      startedTrial: recipient.userId === candidate.userId,
+    }),
+    context: {
+      source: JOB,
+      logFields: { orgId: candidate.orgId, userId: recipient.userId, reminder },
+    },
+    notAfter: freshUntil,
+  };
 }
 
 /** Who this reminder goes to, with an address each, as the job's comment sets out. */
-async function getRecipients(
-  candidate: Candidate,
-  reminder: TrialReminder,
-): Promise<{ userId: string; email: string }[]> {
+async function getRecipients(candidate: Candidate, reminder: TrialReminder): Promise<Recipient[]> {
   const members = await listMembers(candidate.orgId);
   const ownerIds = members
     .filter((member) => member.role === OrgRole.Owner)
     .map((member) => member.userId);
   const isStarterMember = members.some((member) => member.userId === candidate.userId);
-  const goesToOwners = OWNER_NOTICES.has(reminder) || !isStarterMember;
+  const goesToOwners = TRIAL_REMINDERS[reminder].audience === 'owners' || !isStarterMember;
   const userIds = goesToOwners && ownerIds.length > 0 ? ownerIds : [candidate.userId];
 
-  const recipients: { userId: string; email: string }[] = [];
+  const recipients: Recipient[] = [];
   for (const userId of userIds) {
     const email = (await readUserProfile(userId))?.email;
     if (email) recipients.push({ userId, email });
@@ -193,7 +195,7 @@ async function getRecipients(
 /**
  * Records the reminder on the row, unless it is already there or the billing
  * state it was chosen from has changed since the scan. False in either case,
- * and this run must not send it: another run claimed it first, or the org has
+ * and this run must not queue it: another run claimed it first, or the org has
  * upgraded, reactivated or had its trial extended while earlier orgs were
  * processed. The next run decides again from the row as it now stands.
  */
@@ -222,7 +224,7 @@ async function claim(candidate: Candidate, { sentKey }: DueTrialReminder): Promi
   return result.written;
 }
 
-/** Gives a claim back after a failed send, so the next run retries it. */
+/** Gives a claim back when nothing was queued, so the next run retries it. */
 async function release(candidate: Candidate, { sentKey }: DueTrialReminder): Promise<void> {
   await updateSubscription(candidate, {
     UpdateExpression: 'DELETE trialRemindersSent :reminder',

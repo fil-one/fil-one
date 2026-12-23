@@ -1,5 +1,4 @@
-import { SubscriptionStatus } from '@filone/shared';
-import { TRIAL_DURATION_DAYS, TRIAL_GRACE_DAYS } from '@filone/shared/src/constants.ts';
+import { SubscriptionStatus, TRIAL_DURATION_DAYS, TRIAL_GRACE_DAYS } from '@filone/shared';
 
 /**
  * Which trial email an org is owed right now, if any.
@@ -9,20 +8,8 @@ import { TRIAL_DURATION_DAYS, TRIAL_GRACE_DAYS } from '@filone/shared/src/consta
  * Trial page (and its LLM mirrors) with it.
  *
  * Pure: the job hands in the row's dates and the clock, and gets back the
- * reminder and the key to record it under.
+ * reminder, the key to record it under, and when it stops being worth sending.
  */
-
-export const TRIAL_REMINDERS = [
-  'welcome',
-  'setup_help',
-  'halfway',
-  'five_days_left',
-  'trial_ended',
-  'grace_ending',
-  'disabled',
-] as const;
-
-export type TrialReminder = (typeof TRIAL_REMINDERS)[number];
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -41,14 +28,28 @@ const REMINDER_FRESH_FOR_MS = 2 * DAY_MS;
  */
 const COUNTDOWN_FRESH_FOR_MS = 12 * HOUR_MS;
 
-const COUNTDOWN_REMINDERS: ReadonlySet<TrialReminder> = new Set(['five_days_left', 'grace_ending']);
+interface TrialReminderRules {
+  /**
+   * Who gets it: the member who started the trial, or the org's Owners. The
+   * notices about losing access go to Owners, who can upgrade or reactivate.
+   */
+  audience: 'trial_starter' | 'owners';
+  freshForMs: number;
+}
 
-/**
- * Slack on the trial-grace test below. A trial's grace is dated from when Stripe
- * ended the subscription, which lands on or just after `trialEndsAt`; a paid
- * org's grace is 30 days and starts at least a billing period later.
- */
-const TRIAL_GRACE_SLACK_MS = 2 * DAY_MS;
+/** Every trial email, with what sets it apart from the others besides its copy. */
+export const TRIAL_REMINDERS = {
+  welcome: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
+  setup_help: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
+  halfway: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
+  five_days_left: { audience: 'trial_starter', freshForMs: COUNTDOWN_FRESH_FOR_MS },
+  trial_ended: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS },
+  grace_ending: { audience: 'owners', freshForMs: COUNTDOWN_FRESH_FOR_MS },
+  disabled: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS },
+  // `satisfies` checks each entry while keeping the names, which TrialReminder is made of
+} satisfies Record<string, TrialReminderRules>;
+
+export type TrialReminder = keyof typeof TRIAL_REMINDERS;
 
 export interface TrialDates {
   subscriptionStatus: string;
@@ -61,9 +62,13 @@ export interface DueTrialReminder {
   reminder: TrialReminder;
   /** What the row records once this is sent; `sent` holds these. */
   sentKey: string;
+  /** When it is too late to send. */
+  freshUntil: Date;
 }
 
-interface Due extends DueTrialReminder {
+interface ScheduledReminder {
+  reminder: TrialReminder;
+  sentKey: string;
   dueAt: number;
 }
 
@@ -84,14 +89,15 @@ export function getDueTrialReminder(
     .filter(({ dueAt }) => dueAt <= now)
     .sort((a, b) => a.dueAt - b.dueAt)
     .at(-1);
-  if (!latest || sent.has(latest.sentKey) || now >= latest.dueAt + getFreshForMs(latest.reminder)) {
-    return undefined;
-  }
-  return { reminder: latest.reminder, sentKey: latest.sentKey };
-}
+  if (!latest || sent.has(latest.sentKey)) return undefined;
 
-function getFreshForMs(reminder: TrialReminder): number {
-  return COUNTDOWN_REMINDERS.has(reminder) ? COUNTDOWN_FRESH_FOR_MS : REMINDER_FRESH_FOR_MS;
+  const freshUntil = latest.dueAt + TRIAL_REMINDERS[latest.reminder].freshForMs;
+  if (now >= freshUntil) return undefined;
+  return {
+    reminder: latest.reminder,
+    sentKey: latest.sentKey,
+    freshUntil: new Date(freshUntil),
+  };
 }
 
 /**
@@ -104,7 +110,7 @@ function buildDeadlineKey(reminder: TrialReminder, deadline: number): string {
 }
 
 /** The reminders this row is eligible for. */
-function buildSchedule(dates: TrialDates): Due[] {
+function buildSchedule(dates: TrialDates): ScheduledReminder[] {
   const trialEnds = Date.parse(dates.trialEndsAt);
   if (Number.isNaN(trialEnds)) return [];
 
@@ -118,25 +124,10 @@ function buildSchedule(dates: TrialDates): Due[] {
     case SubscriptionStatus.Trialing:
       // Before the trial ends, the trial-phase emails. After it, a row Stripe
       // has not moved yet is in its grace period in all but name.
-      return (
-        [
-          { reminder: 'welcome', sentKey: 'welcome', dueAt: trialStart },
-          { reminder: 'setup_help', sentKey: 'setup_help', dueAt: trialStart + 4 * DAY_MS },
-          // Halfway through the trial as it now stands, so an extended trial is not told it is
-          // halfway too early
-          {
-            reminder: 'halfway',
-            sentKey: 'halfway',
-            dueAt: trialStart + (trialEnds - trialStart) / 2,
-          },
-          {
-            reminder: 'five_days_left',
-            sentKey: buildDeadlineKey('five_days_left', trialEnds),
-            dueAt: trialEnds - 5 * DAY_MS,
-          },
-          ...getGraceReminders(trialEnds, graceEnds),
-        ] satisfies Due[]
-      ).filter(({ reminder, dueAt }) => isGraceReminder(reminder) || dueAt < trialEnds);
+      return [
+        ...getTrialPhaseReminders(trialStart, trialEnds),
+        ...getGraceReminders(trialEnds, graceEnds),
+      ];
     case SubscriptionStatus.GracePeriod:
       return isTrialGrace(trialEnds, graceEnds) ? getGraceReminders(trialEnds, graceEnds) : [];
     case SubscriptionStatus.Canceled:
@@ -156,8 +147,25 @@ function buildSchedule(dates: TrialDates): Due[] {
   }
 }
 
-function getGraceReminders(trialEnds: number, graceEnds: number): Due[] {
-  const graceEnding: Due = {
+/** The emails for a running trial, less any that a short trial ends before. */
+function getTrialPhaseReminders(trialStart: number, trialEnds: number): ScheduledReminder[] {
+  const reminders: ScheduledReminder[] = [
+    { reminder: 'welcome', sentKey: 'welcome', dueAt: trialStart },
+    { reminder: 'setup_help', sentKey: 'setup_help', dueAt: trialStart + 4 * DAY_MS },
+    // Halfway through the trial as it now stands, so an extended trial is not told it is
+    // halfway too early
+    { reminder: 'halfway', sentKey: 'halfway', dueAt: trialStart + (trialEnds - trialStart) / 2 },
+    {
+      reminder: 'five_days_left',
+      sentKey: buildDeadlineKey('five_days_left', trialEnds),
+      dueAt: trialEnds - 5 * DAY_MS,
+    },
+  ];
+  return reminders.filter(({ dueAt }) => dueAt < trialEnds);
+}
+
+function getGraceReminders(trialEnds: number, graceEnds: number): ScheduledReminder[] {
+  const graceEnding: ScheduledReminder = {
     reminder: 'grace_ending',
     sentKey: buildDeadlineKey('grace_ending', graceEnds),
     dueAt: graceEnds - 48 * HOUR_MS,
@@ -175,10 +183,6 @@ function getGraceReminders(trialEnds: number, graceEnds: number): Due[] {
   ];
 }
 
-function isGraceReminder(reminder: TrialReminder): boolean {
-  return reminder === 'trial_ended' || reminder === 'grace_ending';
-}
-
 /** When the row's grace ends: the stored date, or the trial's own 7 days. */
 export function getGraceEndsAt(
   dates: TrialDates,
@@ -194,7 +198,13 @@ export function getGraceEndsAt(
  * Stripe moves to active itself only sets fields (`updateBillingRecord` in
  * stripe-event-worker.ts), so that paying org keeps it on its row and must not
  * be told its trial ended when its paid plan is canceled.
+ *
+ * A trial's grace ends 7 days after the trial at the latest (`getGraceWindow` in
+ * stripe-event-worker.ts); a paid plan's starts later and lasts 30. Compared in
+ * whole seconds, because the webhook drops the milliseconds of `trialEndsAt` and
+ * the grace end may have been set before it did.
  */
 function isTrialGrace(trialEnds: number, graceEnds: number): boolean {
-  return graceEnds <= trialEnds + TRIAL_GRACE_DAYS * DAY_MS + TRIAL_GRACE_SLACK_MS;
+  const latestTrialGraceEnd = trialEnds + TRIAL_GRACE_DAYS * DAY_MS;
+  return Math.floor(graceEnds / 1000) <= Math.floor(latestTrialGraceEnd / 1000);
 }

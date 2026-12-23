@@ -1977,16 +1977,14 @@ export default $config({
     });
 
     // ── Trial emails ────────────────────────────────────────────────
-    // Welcome, setup help and the trial reminders the docs' Trial page promises,
-    // sent through SendGrid. `SendGridApiKey` exists on
-    // staging and production alone; every other stage sends nothing.
-    // `WEBSITE_URL` is the console origin the emails link to. `OrgTable` names
-    // the current members, who decide the recipients.
+    // Welcome, setup help and the trial reminders the docs' Trial page promises.
+    // The job queues them and the EmailWorker sends them. `WEBSITE_URL` is the
+    // console origin the emails link to. `OrgTable` names the current members,
+    // who decide the recipients.
     const trialReminderSender = createFn('TrialReminderSender', {
       handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
-      link: [billingTable, userInfoTable, orgTable, ...(sendGridApiKey ? [sendGridApiKey] : [])],
-      // Jobs get no shared environment, and without the stage sendMail sends nothing.
-      environment: { FILONE_STAGE: $app.stage, WEBSITE_URL: siteUrl },
+      link: [billingTable, userInfoTable, orgTable, emailQueue],
+      environment: { WEBSITE_URL: siteUrl },
       timeout: '300 seconds',
       memory: '256 MB',
     });

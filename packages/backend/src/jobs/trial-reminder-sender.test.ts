@@ -8,7 +8,7 @@ import {
 } from '@aws-sdk/client-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { OrgRole, SubscriptionStatus, TB_BYTES } from '@filone/shared';
-import type { sendMail } from '../lib/mailer.ts';
+import type { enqueueMail } from '../lib/email-queue.ts';
 
 vi.mock('sst', () => ({
   Resource: {
@@ -17,9 +17,9 @@ vi.mock('sst', () => ({
   },
 }));
 
-const mockSendMail = vi.fn<typeof sendMail>();
-vi.mock('../lib/mailer.ts', () => ({
-  sendMail: (...args: Parameters<typeof sendMail>) => mockSendMail(...args),
+const mockEnqueueMail = vi.fn<typeof enqueueMail>();
+vi.mock('../lib/email-queue.ts', () => ({
+  enqueueMail: (...args: Parameters<typeof enqueueMail>) => mockEnqueueMail(...args),
 }));
 
 const mockIsOrgDeletedOrDeleting = vi.fn();
@@ -47,7 +47,7 @@ const HALFWAY = START + 15 * DAY + 60 * 60 * 1000;
 // An hour into the grace period, when the trial-ended notice is due
 const TRIAL_ENDED = START + 30 * DAY + 60 * 60 * 1000;
 
-function row(overrides: Record<string, unknown> = {}) {
+function buildSubscriptionRow(overrides: Record<string, unknown> = {}) {
   return marshall(
     {
       pk: 'ORG#org-1',
@@ -63,41 +63,71 @@ function row(overrides: Record<string, unknown> = {}) {
   );
 }
 
-function updates() {
+function getUpdates() {
   return ddbMock.commandCalls(UpdateItemCommand).map((call) => call.args[0].input);
 }
 
 beforeEach(() => {
   ddbMock.reset();
-  mockSendMail.mockReset().mockResolvedValue({ sent: true });
+  mockEnqueueMail.mockReset().mockResolvedValue(undefined);
   mockIsOrgDeletedOrDeleting.mockReset().mockResolvedValue(false);
-  mockReadUserProfile.mockReset().mockResolvedValue({ email: 'owner@example.com' });
+  mockReadUserProfile
+    .mockReset()
+    .mockImplementation((userId: string) => Promise.resolve({ email: `${userId}@example.com` }));
   mockListMembers.mockReset().mockResolvedValue([]);
   ddbMock.on(UpdateItemCommand).resolves({});
 });
 
 describe('sendTrialReminders', () => {
-  it('claims the due reminder on the row, then sends it to the trial owner', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+  it('claims the due reminder on the row', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+
+    await sendTrialReminders(HALFWAY);
+
+    expect(getUpdates()).toMatchObject([
+      {
+        UpdateExpression: expect.stringContaining('ADD trialRemindersSent :reminder'),
+        ConditionExpression: expect.stringContaining('NOT contains(trialRemindersSent, :name)'),
+        ExpressionAttributeValues: { ':reminder': { SS: ['halfway'] } },
+      },
+    ]);
+  });
+
+  it('queues the email only once the claim has been written', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    const steps: string[] = [];
+    ddbMock.on(UpdateItemCommand).callsFake(async () => {
+      steps.push('claim started');
+      // Long enough for a send that did not wait for the claim to come first
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      steps.push('claim written');
+      return {};
+    });
+    mockEnqueueMail.mockImplementation(async () => {
+      steps.push('email queued');
+    });
+
+    await sendTrialReminders(HALFWAY);
+
+    expect(steps).toStrictEqual(['claim started', 'claim written', 'email queued']);
+  });
+
+  it('queues the email with who it is for and when it goes out of date', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
 
     const summary = await sendTrialReminders(HALFWAY);
 
-    expect({ summary, claims: updates(), mails: mockSendMail.mock.calls }).toMatchObject({
-      summary: { outcomes: { sent: 1 } },
-      claims: [
+    expect(summary.outcomes).toStrictEqual({ queued: 1 });
+    expect(mockEnqueueMail.mock.calls).toMatchObject([
+      [
         {
-          UpdateExpression: expect.stringContaining('ADD trialRemindersSent :reminder'),
-          ConditionExpression: expect.stringContaining('NOT contains(trialRemindersSent, :name)'),
-          ExpressionAttributeValues: { ':reminder': { SS: ['halfway'] } },
+          message: { to: 'user-1@example.com', subject: expect.stringMatching(/^Halfway/) },
+          context: { logFields: { orgId: 'org-1', userId: 'user-1', reminder: 'halfway' } },
+          // Halfway is day 15, and it stays worth sending for two days
+          notAfter: new Date(START + 17 * DAY),
         },
       ],
-      mails: [
-        [
-          { to: 'owner@example.com', subject: expect.stringMatching(/^Halfway/) },
-          expect.anything(),
-        ],
-      ],
-    });
+    ]);
   });
 
   it('only scans rows that started a trial and are not deleted', async () => {
@@ -108,19 +138,19 @@ describe('sendTrialReminders', () => {
     expect(filter).toContain('attribute_not_exists(deletedAt)');
   });
 
-  it('sends nothing for a reminder already recorded', async () => {
+  it('queues nothing for a reminder already recorded', async () => {
     ddbMock
       .on(ScanCommand)
-      .resolves({ Items: [row({ trialRemindersSent: new Set(['halfway']) })] });
+      .resolves({ Items: [buildSubscriptionRow({ trialRemindersSent: new Set(['halfway']) })] });
 
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.outcomes).toEqual({ not_due: 1 });
-    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
   });
 
-  it('sends nothing when the row refuses the claim', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+  it('queues nothing when the row refuses the claim', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
     ddbMock.on(UpdateItemCommand).rejects(
       new ConditionalCheckFailedException({
         message: 'claimed',
@@ -131,7 +161,7 @@ describe('sendTrialReminders', () => {
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.outcomes).toEqual({ claim_refused: 1 });
-    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -162,11 +192,11 @@ describe('sendTrialReminders', () => {
   ])(
     'claims only while the billing state is the one it scanned, for %s',
     async (_case, now, overrides, expected) => {
-      ddbMock.on(ScanCommand).resolves({ Items: [row(overrides)] });
+      ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow(overrides)] });
 
       await sendTrialReminders(now);
 
-      const [claim] = updates();
+      const [claim] = getUpdates();
       expect(claim).toMatchObject({
         ConditionExpression: expect.stringContaining(
           `subscriptionStatus = :status AND trialEndsAt = :trialEndsAt AND ${expected.condition}`,
@@ -179,73 +209,60 @@ describe('sendTrialReminders', () => {
     },
   );
 
-  it('gives the claim back when SendGrid refuses, so the next run retries', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
-    mockSendMail.mockResolvedValue({
-      sent: false,
-      reason: 'rejected',
-      status: 500,
-      body: '',
-    });
+  it('gives the claim back when the email cannot be queued, so the next run retries', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    mockEnqueueMail.mockRejectedValue(new Error('any SQS failure'));
 
     const summary = await sendTrialReminders(HALFWAY);
 
-    expect(summary.outcomes).toEqual({ send_failed: 1 });
-    const [, release] = updates();
-    expect(release?.UpdateExpression).toBe('DELETE trialRemindersSent :reminder');
-    expect(release?.ExpressionAttributeValues?.[':reminder']).toEqual({
-      SS: ['halfway'],
-    });
-  });
-
-  it('keeps the claim on a stage that sends no mail', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
-    mockSendMail.mockResolvedValue({
-      sent: false,
-      reason: 'stage_sends_no_mail',
-    });
-
-    const summary = await sendTrialReminders(HALFWAY);
-
-    expect(summary.outcomes).toEqual({ stage_sends_no_mail: 1 });
-    expect(updates()).toHaveLength(1);
+    expect(summary.outcomes).toStrictEqual({ queue_failed: 1 });
+    expect(getUpdates()).toMatchObject([
+      { UpdateExpression: expect.stringContaining('ADD trialRemindersSent') },
+      {
+        UpdateExpression: 'DELETE trialRemindersSent :reminder',
+        ExpressionAttributeValues: { ':reminder': { SS: ['halfway'] } },
+      },
+    ]);
   });
 
   it('skips an org that is being deleted', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
     mockIsOrgDeletedOrDeleting.mockResolvedValue(true);
 
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.outcomes).toEqual({ org_deleting: 1 });
-    expect(updates()).toHaveLength(0);
-    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(getUpdates()).toHaveLength(0);
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
   });
 
-  it('skips an owner with no address on their profile, without claiming', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+  it('skips a member with no address on their profile, without claiming', async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
     mockReadUserProfile.mockResolvedValue({});
 
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.outcomes).toEqual({ no_email: 1 });
-    expect(updates()).toHaveLength(0);
+    expect(getUpdates()).toHaveLength(0);
   });
 
-  it('sends nothing to an org that upgraded', async () => {
+  it('queues nothing to an org that upgraded', async () => {
     ddbMock.on(ScanCommand).resolves({
-      Items: [row({ subscriptionStatus: SubscriptionStatus.Active })],
+      Items: [buildSubscriptionRow({ subscriptionStatus: SubscriptionStatus.Active })],
     });
 
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.outcomes).toEqual({ not_due: 1 });
-    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
   });
 
   it('counts a failure and carries on with the next org', async () => {
     ddbMock.on(ScanCommand).resolves({
-      Items: [row(), row({ pk: 'ORG#org-2', orgId: 'org-2', userId: 'user-2' })],
+      Items: [
+        buildSubscriptionRow(),
+        buildSubscriptionRow({ pk: 'ORG#org-2', orgId: 'org-2', userId: 'user-2' }),
+      ],
     });
     mockReadUserProfile
       .mockRejectedValueOnce(new Error('boom'))
@@ -254,23 +271,20 @@ describe('sendTrialReminders', () => {
     const summary = await sendTrialReminders(HALFWAY);
 
     expect(summary.failed).toBe(1);
-    expect(summary.outcomes).toEqual({ sent: 1 });
+    expect(summary.outcomes).toEqual({ queued: 1 });
   });
 
   describe('a notice about losing access', () => {
-    function graceRow() {
-      return row({ subscriptionStatus: SubscriptionStatus.GracePeriod });
+    function buildGraceRow() {
+      return buildSubscriptionRow({ subscriptionStatus: SubscriptionStatus.GracePeriod });
     }
 
-    function sentTo() {
-      return mockSendMail.mock.calls.map(([message]) => message.to);
+    function getRecipientAddresses() {
+      return mockEnqueueMail.mock.calls.map(([{ message }]) => message.to);
     }
 
     beforeEach(() => {
-      ddbMock.on(ScanCommand).resolves({ Items: [graceRow()] });
-      mockReadUserProfile.mockImplementation((userId: string) =>
-        Promise.resolve({ email: `${userId}@example.com` }),
-      );
+      ddbMock.on(ScanCommand).resolves({ Items: [buildGraceRow()] });
     });
 
     it('goes to every current Owner', async () => {
@@ -282,39 +296,41 @@ describe('sendTrialReminders', () => {
 
       await sendTrialReminders(TRIAL_ENDED);
 
-      expect(sentTo()).toStrictEqual(['any-owner@example.com', 'other-owner@example.com']);
+      expect(getRecipientAddresses()).toStrictEqual([
+        'any-owner@example.com',
+        'other-owner@example.com',
+      ]);
     });
 
     it('goes to the member who started the trial when the org has no Owner', async () => {
       await sendTrialReminders(TRIAL_ENDED);
 
-      expect(sentTo()).toStrictEqual(['user-1@example.com']);
+      expect(getRecipientAddresses()).toStrictEqual(['user-1@example.com']);
     });
 
-    it('keeps the claim when one Owner gets it and another does not', async () => {
+    it('keeps the claim when the copy for one Owner is queued and the copy for another is not', async () => {
       mockListMembers.mockResolvedValue([
         { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
         { orgId: 'org-1', userId: 'other-owner', role: OrgRole.Owner },
       ]);
-      mockSendMail
-        .mockResolvedValueOnce({ sent: true })
-        .mockResolvedValueOnce({ sent: false, reason: 'request_failed' });
+      mockEnqueueMail
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('any SQS failure'));
 
       const summary = await sendTrialReminders(TRIAL_ENDED);
 
       // Only the claim: no update gives it back
-      expect({ outcomes: summary.outcomes, updates: updates().length }).toStrictEqual({
-        outcomes: { sent: 1 },
+      expect({ outcomes: summary.outcomes, updates: getUpdates().length }).toStrictEqual({
+        outcomes: { queued: 1 },
         updates: 1,
       });
     });
   });
 
   it('sends a trial-phase email to the Owners once the member who started the trial has left', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row({ userId: 'trial-starter' })] });
-    mockReadUserProfile.mockImplementation((userId: string) =>
-      Promise.resolve({ email: `${userId}@example.com` }),
-    );
+    ddbMock
+      .on(ScanCommand)
+      .resolves({ Items: [buildSubscriptionRow({ userId: 'trial-starter' })] });
     mockListMembers.mockResolvedValue([
       { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
       { orgId: 'org-1', userId: 'any-admin', role: OrgRole.Admin },
@@ -322,7 +338,7 @@ describe('sendTrialReminders', () => {
 
     await sendTrialReminders(HALFWAY);
 
-    expect(mockSendMail.mock.calls.map(([message]) => message)).toMatchObject([
+    expect(mockEnqueueMail.mock.calls.map(([{ message }]) => message)).toMatchObject([
       {
         to: 'any-owner@example.com',
         html: expect.stringContaining('an Owner of a Fil One organization'),
@@ -331,33 +347,37 @@ describe('sendTrialReminders', () => {
   });
 
   it('records a reminder about a deadline under that deadline', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row()] });
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
 
     await sendTrialReminders(TRIAL_ENDED);
 
     const sentKey = `trial_ended#${(START + 30 * DAY) / 1000}`;
-    expect(updates()).toMatchObject([
+    expect(getUpdates()).toMatchObject([
       { ExpressionAttributeValues: { ':reminder': { SS: [sentKey] }, ':name': { S: sentKey } } },
     ]);
   });
 
   it("names the account's own caps when the row overrides them", async () => {
     ddbMock.on(ScanCommand).resolves({
-      Items: [row({ trialStorageLimitBytes: 3 * TB_BYTES, trialEgressLimitBytes: 5 * TB_BYTES })],
+      Items: [
+        buildSubscriptionRow({
+          trialStorageLimitBytes: 3 * TB_BYTES,
+          trialEgressLimitBytes: 5 * TB_BYTES,
+        }),
+      ],
     });
 
     await sendTrialReminders(START);
 
-    expect(mockSendMail.mock.calls.map(([message]) => message.text)).toStrictEqual([
+    expect(mockEnqueueMail.mock.calls.map(([{ message }]) => message.text)).toStrictEqual([
       expect.stringContaining('3 TB of storage and 5 TB of downloads'),
     ]);
   });
 
   it('sends a trial-phase email only to the member who started the trial', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [row({ userId: 'trial-starter' })] });
-    mockReadUserProfile.mockImplementation((userId: string) =>
-      Promise.resolve({ email: `${userId}@example.com` }),
-    );
+    ddbMock
+      .on(ScanCommand)
+      .resolves({ Items: [buildSubscriptionRow({ userId: 'trial-starter' })] });
     mockListMembers.mockResolvedValue([
       { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
       { orgId: 'org-1', userId: 'trial-starter', role: OrgRole.Admin },
@@ -365,7 +385,7 @@ describe('sendTrialReminders', () => {
 
     await sendTrialReminders(HALFWAY);
 
-    expect(mockSendMail.mock.calls.map(([message]) => message.to)).toStrictEqual([
+    expect(mockEnqueueMail.mock.calls.map(([{ message }]) => message.to)).toStrictEqual([
       'trial-starter@example.com',
     ]);
   });

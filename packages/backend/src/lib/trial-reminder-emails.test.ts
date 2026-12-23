@@ -1,7 +1,10 @@
 import { getTrialCapLimits } from '@filone/shared';
 import { describe, expect, it } from 'vitest';
 import { buildTrialReminderEmail } from './trial-reminder-emails.ts';
-import { TRIAL_REMINDERS } from './trial-reminder-schedule.ts';
+import { TRIAL_REMINDERS, type TrialReminder } from './trial-reminder-schedule.ts';
+
+// Object.keys returns string[]; these are the table's own keys
+const REMINDER_NAMES = Object.keys(TRIAL_REMINDERS) as TrialReminder[];
 
 const context = {
   consoleUrl: 'https://app.filone.com',
@@ -12,7 +15,7 @@ const context = {
 };
 
 describe('buildTrialReminderEmail', () => {
-  it.each(TRIAL_REMINDERS)('%s has a subject, text and HTML from Fil One', (reminder) => {
+  it.each(REMINDER_NAMES)('%s has a subject, text and HTML from Fil One', (reminder) => {
     const mail = buildTrialReminderEmail(reminder, 'owner@example.com', context);
 
     expect(mail).toMatchObject({
@@ -24,7 +27,7 @@ describe('buildTrialReminderEmail', () => {
     });
   });
 
-  it.each(TRIAL_REMINDERS)('%s carries none of the old links or wording', (reminder) => {
+  it.each(REMINDER_NAMES)('%s carries none of the old links or wording', (reminder) => {
     const mail = buildTrialReminderEmail(reminder, 'owner@example.com', context);
     const all = `${mail.subject}\n${mail.text}\n${mail.html}`;
     expect(all).not.toMatch(/fil\.one|hubspot|\$4\.99|permanently deleted|reply to this email/i);
