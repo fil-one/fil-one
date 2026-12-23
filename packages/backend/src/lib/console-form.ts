@@ -150,7 +150,7 @@ async function notifyTeam(params: {
   replyTo: string;
 }): Promise<void> {
   // A line break in the name would split the subject, or open a line of its own in the body.
-  const name = params.name.replace(/\p{Cc}+/gu, ' ').trim();
+  const name = collapseLines(params.name);
   const testPrefix = process.env.FILONE_STAGE === Stage.Production ? '' : '[Staging test] ';
   await sendMail(
     {
@@ -170,8 +170,20 @@ async function notifyTeam(params: {
 
 /** A note line for an answer, or none when the person left it empty. */
 export function formatAnswer(label: string, value: string | string[] | undefined): string[] {
-  const text = Array.isArray(value) ? value.join(', ') : value;
+  const text = collapseLines(Array.isArray(value) ? value.join(', ') : (value ?? ''));
   return text ? [`${label}: ${text}`] : [];
+}
+
+/** Like `formatAnswer`, but keeps the message's own lines, each after the first quoted. */
+export function formatMessage(label: string, value: string | undefined): string[] {
+  return value ? [`${label}: ${value.replace(LINE_BREAK, '\n> ')}`] : [];
+}
+
+const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
+
+/** Text on a single line, with no control characters. */
+function collapseLines(text: string): string {
+  return text.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim();
 }
 
 function buildReceivedResponse(): APIGatewayProxyStructuredResultV2 {

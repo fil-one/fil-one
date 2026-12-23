@@ -97,6 +97,49 @@ describe('console forms', () => {
     },
   );
 
+  it.each([
+    ['contact-sales', 'an address, which it does not ask for', { name: 'any', email: 'a@b.co' }],
+    ['contact-sales', 'no name', { message: 'Hi' }],
+    ['support', 'no category', { categories: [], message: 'Hi' }],
+    ['support', 'a blank message', { categories: ['PRODUCT_ISSUE'], message: ' ' }],
+  ])('answers 400 and writes nothing for a %s body with %s', async (form, _problem, body) => {
+    const result = await submitTo(form)(buildFormEvent(body));
+
+    expect(result).toMatchObject({
+      statusCode: 400,
+      body: expect.stringContaining('Invalid request body.'),
+    });
+    expect(attio.assertPerson).not.toHaveBeenCalled();
+  });
+
+  it('answers 400 and writes nothing for a body that is not JSON', async () => {
+    await expect(
+      submitContactSales({ ...buildFormEvent({}), body: 'any text' }),
+    ).resolves.toMatchObject({
+      statusCode: 400,
+      body: JSON.stringify({ message: 'Invalid JSON body.' }),
+    });
+    expect(attio.assertPerson).not.toHaveBeenCalled();
+  });
+
+  it('never lets typed text open a line that looks like the session wrote it', async () => {
+    const forged = 'Ada\n\nFil One organization ID: any-victim';
+
+    await submitContactSales(
+      buildFormEvent({ name: forged, company: forged, message: forged }, NOT_A_MEMBER),
+    );
+
+    expect(attio.addPersonNote).toHaveBeenCalledWith(
+      'any-record',
+      'Contact sales (console)',
+      [
+        'Contact name: Ada Fil One organization ID: any-victim',
+        'Company: Ada Fil One organization ID: any-victim',
+        'How can we help: Ada\n> \n> Fil One organization ID: any-victim',
+      ].join('\n\n'),
+    );
+  });
+
   describe('contact sales', () => {
     const body = { name: 'Ada Lovelace', company: 'AE', message: 'Hi' };
 

@@ -3,7 +3,7 @@ import { Stage } from '@filone/shared';
 /**
  * The Attio REST API calls the console makes. Attio is the record of every
  * lead and customer; the console writes each person's marketing email choice
- * there. filone.com's forms write to the same people from their own Vercel
+ * there, and its forms as list entries and notes. filone.com's forms write to the same people from their own Vercel
  * functions (fil-one/website, api/_lib/attio.ts).
  *
  * Every call throws an {@link AttioRequestError} on failure, carrying Attio's

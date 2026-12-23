@@ -5,6 +5,7 @@ import type { ListEntryValue } from './attio-client.ts';
 import type { FormSchema } from './console-form.ts';
 import {
   formatAnswer,
+  formatMessage,
   buildErrorResponse,
   getMemberOrgId,
   getSessionName,
@@ -21,8 +22,9 @@ interface ConsoleFormRecord {
   /** The list's own attributes, by slug. Undefined and empty values are left out. */
   entryValues: Record<string, ListEntryValue | undefined>;
   /**
-   * One line per answer. What the session vouches for goes first and what the
-   * person typed after it, so typed text cannot pass as a line the session wrote.
+   * One entry per answer, what the session vouches for first and what the person
+   * typed after it. Typed text cannot open a line that looks like the session's:
+   * `formatAnswer` keeps an answer on one line and `formatMessage` quotes the rest.
    */
   noteLines: string[];
 }
@@ -59,7 +61,7 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
         // Who sales should address, which may differ from the login's name
         ...formatAnswer('Contact name', form.name),
         ...formatAnswer('Company', form.company),
-        ...formatAnswer('How can we help', form.message),
+        ...formatMessage('How can we help', form.message),
       ],
     }),
   }),
@@ -88,7 +90,7 @@ export const CONSOLE_FORMS: Record<ConsoleFormName, SubmitConsoleForm> = {
           ...formatAnswer('Fil One organization ID', orgId),
           ...formatAnswer('Contact email', form.email),
           ...formatAnswer('Categories', categories),
-          ...formatAnswer('Description', form.message),
+          ...formatMessage('Description', form.message),
         ],
       };
     },
