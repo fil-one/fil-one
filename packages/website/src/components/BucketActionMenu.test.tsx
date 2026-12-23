@@ -59,6 +59,18 @@ describe('BucketActionMenu', () => {
     );
   });
 
+  it('runs the action once when it is chosen again while the menu fades out', () => {
+    const onDisable = vi.fn();
+    render(<BucketActionMenu onDisable={onDisable} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Bucket actions' }));
+    const item = screen.getByRole('menuitem', { name: 'Stop indexing' });
+
+    fireEvent.click(item);
+    fireEvent.click(item);
+
+    expect(onDisable).toHaveBeenCalledOnce();
+  });
+
   describe('actions list', () => {
     const actions = [
       { label: 'Browse objects', icon: FolderOpenIcon, onSelect: vi.fn() },

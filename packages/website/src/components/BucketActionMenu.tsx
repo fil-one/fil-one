@@ -119,6 +119,9 @@ export function BucketActionMenu({ actions, onDisable }: BucketActionMenuProps) 
               role="menuitem"
               disabled={item.disabled}
               onClick={() => {
+                // The item keeps focus while the menu fades out, so a second
+                // Enter would run the action again.
+                if (!open) return;
                 setOpen(false);
                 item.onSelect();
               }}
