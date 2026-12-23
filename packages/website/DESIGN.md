@@ -10,7 +10,7 @@ first impression; the console optimises for density, legibility, and repeat dail
 Token _values_ live in code and are not restated here:
 
 - [`src/styles/globals.css`](src/styles/globals.css) for the brand scale, semantic colours, and shared utilities
-- `src/styles/*.css` for per-component styling (`button`, `modal`, `state-card`, `table`, `tabs`, `text-input`, `toast`)
+- `src/styles/*.css` for per-component styling (`button`, `modal`, `table`, `tabs`, `text-input`, `toast`)
 - [`src/stories/DesignTokens.stories.tsx`](src/stories/DesignTokens.stories.tsx) renders all of it in Storybook
 
 If this document and the CSS disagree, the CSS is wrong or this document is stale. Fix one
