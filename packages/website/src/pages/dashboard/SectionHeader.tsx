@@ -16,7 +16,7 @@ export function SectionHeader({
   id?: string;
 }) {
   return (
-    <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-200 px-4 py-2.5">
+    <div className="flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-line px-4 py-2.5">
       <div className="flex min-w-0 items-baseline gap-2">
         <h2 id={id} className="text-ui font-medium text-zinc-900">
           {title}

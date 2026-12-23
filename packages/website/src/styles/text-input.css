@@ -1,6 +1,6 @@
 :root,
 .light-section {
-  --input-border-color: var(--color-zinc-200);
+  --input-border-color: var(--color-line);
   --input-placeholder-color: var(--color-zinc-400);
 
   --search-input-icon-color: var(--color-zinc-500);

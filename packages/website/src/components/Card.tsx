@@ -17,10 +17,14 @@ const paddingStyles: Record<CardPadding, string> = {
 };
 
 const colorStyles: Record<CardColor, string> = {
-  white: 'bg-white',
-  subtle: 'bg-zinc-50',
+  white: 'bg-surface',
+  subtle: 'bg-surface-subtle',
 };
 
+/**
+ * The surface every panel on a page sits on: border, radius, fill and padding.
+ * For a panel with nothing to show, put an unbordered `EmptyStateCard` inside.
+ */
 export function Card({
   children,
   shadow = true,
@@ -32,7 +36,7 @@ export function Card({
   return (
     <div
       className={clsx(
-        'rounded-xl border border-zinc-200',
+        'rounded-xl border border-line',
         colorStyles[color],
         paddingStyles[padding],
         shadow && 'shadow-xs',

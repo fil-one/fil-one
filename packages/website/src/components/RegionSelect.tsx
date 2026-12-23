@@ -6,6 +6,7 @@ import { formatRegion } from '@filone/shared';
 import { useAvailableRegions } from '../lib/use-available-regions.js';
 import type { InputSize } from './Input';
 import { RegionLine } from './RegionLine';
+import { MENU_FADE } from './menu-fade.js';
 
 type RegionSelectProps = {
   id?: string;
@@ -60,7 +61,7 @@ export function RegionSelect({
       <ListboxButton
         id={id}
         aria-label={`Region, ${formatRegion(value)}`}
-        className={`group relative flex w-full items-center gap-2 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
+        className={`group relative flex w-full items-center gap-2 rounded-md border border-(--input-border-color) bg-surface text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-surface-muted data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
       >
         <RegionLine region={value} isCodeInColumn={false} />
         <span
@@ -72,7 +73,7 @@ export function RegionSelect({
       <ListboxOptions
         anchor={{ to: 'bottom start', gap: 4 }}
         transition
-        className="z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none transition-opacity duration-200 ease-out data-closed:opacity-0 data-leave:ease-in"
+        className={`z-50 w-(--button-width) rounded-lg border border-line bg-surface p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {regions.map((region) => (
           // Named outright: built from its parts, the name would run "Europe (France)eu-west-1"
@@ -82,7 +83,7 @@ export function RegionSelect({
             aria-label={formatRegion(region)}
             data-testid="region-option"
             data-region={region}
-            className="group flex cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-ui text-zinc-900 select-none data-focus:bg-zinc-100"
+            className="group flex cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-ui text-zinc-900 select-none data-focus:bg-control-hover"
           >
             <RegionLine region={region} isCodeInColumn />
             <CheckIcon

@@ -26,34 +26,34 @@ type BadgeProps = {
 
 const colorStyles: Record<BadgeStrength, Record<BadgeColor, string>> = {
   subtle: {
-    green: 'bg-green-50 text-green-800',
-    blue: 'bg-brand-50 text-brand-800',
-    red: 'bg-red-50 text-red-800',
-    grey: 'bg-zinc-100 text-zinc-700',
-    amber: 'bg-amber-50 text-amber-800',
+    green: 'bg-success-surface text-success-foreground',
+    blue: 'bg-info-surface text-info-foreground',
+    red: 'bg-error-surface text-error-foreground',
+    grey: 'bg-surface-muted text-zinc-700',
+    amber: 'bg-warning-surface text-warning-foreground',
   },
   strong: {
-    green: 'bg-green-100 text-green-900',
-    blue: 'bg-brand-100 text-brand-900',
-    red: 'bg-red-100 text-red-900',
-    grey: 'bg-zinc-200 text-zinc-800',
-    amber: 'bg-amber-100 text-amber-900',
+    green: 'bg-success-surface-strong text-success-foreground',
+    blue: 'bg-info-surface-strong text-info-foreground',
+    red: 'bg-error-surface-strong text-error-foreground',
+    grey: 'bg-surface-strong text-zinc-800',
+    amber: 'bg-warning-surface-strong text-warning-foreground',
   },
 };
 
 const solidColorStyles: Record<BadgeColor, string> = {
-  green: 'bg-green-700 text-white',
-  blue: 'bg-brand-600 text-white',
-  red: 'bg-red-700 text-white',
-  amber: 'bg-amber-700 text-white',
+  green: 'bg-success-solid text-white',
+  blue: 'bg-info-solid text-white',
+  red: 'bg-error-solid text-white',
+  amber: 'bg-warning-solid text-white',
   grey: 'bg-zinc-600 text-white',
 };
 
 const dotStyles: Record<BadgeColor, string> = {
-  green: 'bg-green-500',
-  blue: 'bg-brand-500',
-  red: 'bg-red-500',
-  amber: 'bg-amber-500',
+  green: 'bg-success-dot',
+  blue: 'bg-info-dot',
+  red: 'bg-error-dot',
+  amber: 'bg-warning-dot',
   grey: 'bg-zinc-400',
 };
 

@@ -135,7 +135,7 @@ function AuditFilters({ filters, members, onChange, onClear }: FiltersProps) {
         onChange={(to) => onChange({ to })}
       />
 
-      <label className="flex flex-col gap-1.5">
+      <label className="flex flex-col gap-2">
         <span className="text-xs font-medium text-zinc-600">Event</span>
         <Select
           aria-label="Filter by event type"
@@ -152,7 +152,7 @@ function AuditFilters({ filters, members, onChange, onClear }: FiltersProps) {
         </Select>
       </label>
 
-      <label className="flex flex-col gap-1.5">
+      <label className="flex flex-col gap-2">
         <span className="text-xs font-medium text-zinc-600">Member</span>
         <Select
           aria-label="Filter by member"
@@ -202,7 +202,7 @@ interface DateFieldProps {
  */
 function DateField({ label, value, min, max, onChange }: DateFieldProps) {
   return (
-    <label className="flex flex-col gap-1.5">
+    <label className="flex flex-col gap-2">
       <span className="text-xs font-medium text-zinc-600">{label}</span>
       <input
         type="date"
@@ -210,7 +210,7 @@ function DateField({ label, value, min, max, onChange }: DateFieldProps) {
         min={min}
         max={max}
         onChange={(event) => onChange(event.target.value)}
-        className="h-8 w-full rounded-md border border-(--input-border-color) bg-white px-2.5 text-ui text-(--color-text-base) transition-colors focus-visible:brand-outline"
+        className="h-8 w-full rounded-md border border-(--input-border-color) bg-surface px-2.5 text-ui text-(--color-text-base) transition-colors focus-visible:brand-outline"
       />
     </label>
   );

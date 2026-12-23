@@ -7,6 +7,7 @@ import { formatRegion, getAvailableNetworks } from '@filone/shared';
 import { FILONE_STAGE } from '../env.js';
 import type { InputSize } from './Input';
 import { RegionLine } from './RegionLine';
+import { MENU_FADE } from './menu-fade.js';
 
 type NetworkRegionSelectProps = {
   id?: string;
@@ -86,7 +87,7 @@ export function NetworkRegionSelect({
       <ListboxButton
         id={id}
         aria-label={`Regions, ${selected ? networkRegions(selected.regions) : formatRegion(value)}`}
-        className={`group relative flex w-full flex-col justify-center gap-3 rounded-md border border-(--input-border-color) bg-white text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-zinc-100 data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
+        className={`group relative flex w-full flex-col justify-center gap-3 rounded-md border border-(--input-border-color) bg-surface text-left ${SIZES[size].control} text-(--color-text-base) shadow-(--control-shadow-recessed) transition-colors duration-150 focus-visible:brand-outline data-disabled:cursor-not-allowed data-disabled:bg-surface-muted data-disabled:text-zinc-400 data-disabled:shadow-none ${className ?? ''}`}
       >
         <SelectedNetwork regions={selected?.regions ?? [value]} />
         <span
@@ -98,14 +99,14 @@ export function NetworkRegionSelect({
       <ListboxOptions
         anchor={{ to: 'bottom start', gap: 4 }}
         transition
-        className="z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none transition-opacity duration-200 ease-out data-closed:opacity-0 data-leave:ease-in"
+        className={`z-50 w-(--button-width) rounded-lg border border-line bg-surface p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {networks.map((network, index) => (
           <Fragment key={network.id}>
             {/* The rule is decoration: the field's description says the key
                 works in the regions it names, and choosing one announces the
                 whole set, so nothing rests on seeing the divider. */}
-            {index > 0 && <hr aria-hidden="true" className="my-1 border-zinc-200" />}
+            {index > 0 && <hr aria-hidden="true" className="my-1 border-line" />}
             {/* The highlight is on the group, not the row under the pointer:
                 picking any row takes the whole network, so the rows it would
                 take are what lights up.
@@ -115,7 +116,7 @@ export function NetworkRegionSelect({
                 option being left drops `data-focus` before the one being
                 entered takes it. Keyboard focus moves one option at a time and
                 has no such gap, so it reads the group off that option. */}
-            <div className="relative rounded-md hover:bg-zinc-100 has-[[data-focus]]:bg-zinc-100">
+            <div className="relative rounded-md hover:bg-control-hover has-[[data-focus]]:bg-control-hover">
               {network.regions.map((region) => (
                 // Named outright: built from its parts, the name would run
                 // "Europe (France)eu-west-1".

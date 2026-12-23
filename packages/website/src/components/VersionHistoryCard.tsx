@@ -152,7 +152,7 @@ function VersionRow({
           type="button"
           onClick={navigateToVersion}
           // Inset, because the row runs to the card's clipped edges
-          className={`${rowClass} cursor-pointer transition-colors duration-150 hover:bg-zinc-50 focus-visible:ring-2 focus-visible:ring-brand-600 focus-visible:outline-none focus-visible:ring-inset`}
+          className={`${rowClass} cursor-pointer transition-colors duration-150 hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-brand-600 focus-visible:outline-none focus-visible:ring-inset`}
         >
           {content}
         </button>
@@ -193,7 +193,7 @@ export function VersionHistoryCard({
         Version history{' '}
         <span className="font-normal text-zinc-400 tabular-nums">{versions.length}</span>
       </Heading>
-      <ul className="divide-y divide-zinc-100 border-t border-zinc-100">
+      <ul className="divide-y divide-line-subtle border-t border-line-subtle">
         {versions.map((v) => (
           <VersionRow
             key={v.versionId}

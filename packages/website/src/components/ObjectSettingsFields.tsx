@@ -75,7 +75,7 @@ export function ObjectSettingsFields({
       {/* Named for screen readers only: on the page the Advanced settings toggle above already titles it */}
       <legend className="sr-only">Object settings</legend>
 
-      <div className="overflow-hidden rounded-lg border border-zinc-200">
+      <div className="overflow-hidden rounded-lg border border-line">
         {/* Versioning */}
         {/* Each row is a Headless UI Field, so its switch is described by the row's Description
             elements; Headless UI discards an aria-describedby passed to the switch itself */}
@@ -91,7 +91,7 @@ export function ObjectSettingsFields({
         </Field>
 
         {/* Object Lock */}
-        <div className="border-t border-zinc-200/60">
+        <div className="border-t border-line/60">
           {/* An unavailable row stays readable: only its switch shows as disabled, and the
               badge, a Description too, says what unlocks it */}
           <Field className="flex items-center justify-between gap-8 px-3.5 py-3">
@@ -124,7 +124,7 @@ export function ObjectSettingsFields({
         </div>
 
         {/* Retention */}
-        <div className="border-t border-zinc-200/60">
+        <div className="border-t border-line/60">
           <div className="flex flex-col px-3.5 py-3">
             <Field className="flex items-center justify-between gap-8">
               <div className="flex flex-col gap-0.5">
@@ -162,11 +162,11 @@ export function ObjectSettingsFields({
               >
                 {/* Retention mode */}
                 <fieldset className="flex flex-col">
-                  <legend className="mb-1.5 text-xs font-medium text-zinc-900">
+                  <legend className="mb-2 text-xs font-medium text-zinc-900">
                     Default Retention Policy
                   </legend>
                   <div
-                    className="flex flex-col gap-1.5"
+                    className="flex flex-col gap-2"
                     role="radiogroup"
                     aria-label="Retention mode"
                   >
@@ -186,7 +186,7 @@ export function ObjectSettingsFields({
                 </fieldset>
 
                 {/* Lock period */}
-                <Field className="flex flex-col gap-1.5">
+                <Field className="flex flex-col gap-2">
                   <label
                     htmlFor="lock-period-duration"
                     className="text-xs font-medium text-zinc-900"

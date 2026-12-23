@@ -161,7 +161,7 @@ function ExpirySelector({
               'h-(--control-height-sm) rounded-md border px-3 text-ui transition-colors duration-150 focus-visible:brand-outline',
               isSelected
                 ? 'border-brand-600 bg-brand-50 font-medium text-brand-700'
-                : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50',
+                : 'border-line text-zinc-700 hover:bg-surface-hover',
               disabled && 'cursor-not-allowed opacity-60',
             )}
           >
@@ -189,20 +189,20 @@ function GeneratedLink({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <div className="flex-1 overflow-hidden rounded-md bg-zinc-100 px-2.5 py-1.5">
+        <div className="flex-1 overflow-hidden rounded-md bg-surface-muted px-2.5 py-1.5">
           <span className="block truncate font-mono text-xs text-zinc-900" title={url}>
             {url}
           </span>
         </div>
         <CopyButton value={url} size="md" />
       </div>
-      <p className="text-xs text-amber-700">
+      <p className="text-xs text-warning-foreground">
         Copy this link now. It won&rsquo;t be shown again after you close this dialog.
       </p>
       <div className="flex items-center gap-2 text-ui text-zinc-500">
         <span>Expires</span>
         <span className="text-zinc-900">{expiryDateFormat.format(new Date(expiresAt))}</span>
-        <span className="rounded-md bg-zinc-100 px-1.5 py-0.5 text-meta font-medium text-zinc-600">
+        <span className="rounded-md bg-surface-muted px-1.5 py-0.5 text-meta font-medium text-zinc-600">
           {shortExpiry}
         </span>
       </div>

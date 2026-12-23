@@ -55,10 +55,10 @@ export function SaveCredentialsModal({ open, onDone, credentials }: SaveCredenti
           {/* Both values wrap rather than truncate: this is the only time the
               secret is shown, and a cut-off value cannot be checked by eye. */}
           {/* Access Key ID */}
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <p className="text-sm font-medium text-(--color-text-base)">Access Key ID</p>
             <div className="flex items-center gap-2">
-              <div className="flex min-h-(--control-height-md) min-w-0 flex-1 items-center rounded-md border border-(--input-border-color) bg-zinc-50 px-3 py-2">
+              <div className="flex min-h-(--control-height-md) min-w-0 flex-1 items-center rounded-md border border-(--input-border-color) bg-surface-subtle px-3 py-2">
                 <span className="font-mono text-xs break-all text-(--color-text-base)">
                   {credentials.accessKeyId}
                 </span>
@@ -68,10 +68,10 @@ export function SaveCredentialsModal({ open, onDone, credentials }: SaveCredenti
           </div>
 
           {/* Secret Access Key */}
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <p className="text-sm font-medium text-(--color-text-base)">Secret Access Key</p>
             <div className="flex items-center gap-2">
-              <div className="flex min-h-(--control-height-md) min-w-0 flex-1 items-center rounded-md border border-(--input-border-color) bg-zinc-50 px-3 py-2">
+              <div className="flex min-h-(--control-height-md) min-w-0 flex-1 items-center rounded-md border border-(--input-border-color) bg-surface-subtle px-3 py-2">
                 <span
                   className={clsx(
                     'min-w-0 font-mono text-xs text-(--color-text-base)',

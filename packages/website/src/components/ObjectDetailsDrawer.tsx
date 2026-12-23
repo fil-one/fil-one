@@ -317,7 +317,7 @@ function ObjectDrawerHeader({
               search={pageSearch}
               data-testid="object-details-drawer-expand"
               aria-label="Open full page"
-              className="block rounded-md p-1.5 text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline"
+              className="block rounded-md p-1.5 text-zinc-500 transition-colors duration-150 hover:bg-control-hover hover:text-zinc-700 focus-visible:brand-outline"
             >
               <ArrowsOutSimpleIcon size={18} aria-hidden="true" />
             </Link>
@@ -379,7 +379,7 @@ function ObjectDrawerActions({
               data-testid="object-details-drawer-delete"
               aria-label={deleteLabel}
               tooltip={deleteLabel}
-              className="hover:bg-red-50 hover:text-red-600"
+              className="hover:bg-error-surface hover:text-error-accent"
               onClick={onDelete}
             />
           )}

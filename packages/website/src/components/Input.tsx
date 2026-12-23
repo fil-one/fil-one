@@ -20,6 +20,11 @@ type InputProps = {
   onChange: (value: string) => void;
   invalid?: boolean;
   inputSize?: InputSize;
+  /**
+   * Shows a value that is managed somewhere else: grey like a disabled field, but
+   * in the normal text colour, and still focusable so it can be read and copied.
+   */
+  locked?: boolean;
   /** For a form that has to put focus back on the field it refused. */
   ref?: Ref<HTMLElement>;
 } & Omit<HeadlessInputProps, 'onChange' | 'id' | 'aria-label' | 'aria-labelledby'> &
@@ -29,6 +34,7 @@ export function Input({
   onChange,
   invalid,
   inputSize = 'md',
+  locked = false,
   className,
   ref,
   ...rest
@@ -42,18 +48,22 @@ export function Input({
     // described by is registered through `FormField` rather than passed down.
     <HeadlessInput
       {...rest}
+      readOnly={locked || rest.readOnly}
       ref={ref}
       invalid={invalid}
       onChange={(event) => onChange(event.target.value)}
       className={clsx(
-        'block w-full rounded-md border bg-white text-(--color-text-base) shadow-(--control-shadow-recessed)',
+        'block w-full rounded-md border text-(--color-text-base)',
+        locked
+          ? 'cursor-default bg-surface-muted'
+          : 'bg-surface shadow-(--control-shadow-recessed)',
         SIZES[inputSize],
         'placeholder:text-(--input-placeholder-color)',
         'transition-colors',
         invalid
           ? 'border-red-400 focus-visible:outline-2 focus-visible:outline-red-500 focus-visible:outline-offset-0'
           : 'border-(--input-border-color) focus-visible:brand-outline',
-        'disabled:cursor-not-allowed disabled:bg-zinc-100 disabled:text-zinc-400 disabled:shadow-none',
+        'disabled:cursor-not-allowed disabled:bg-surface-muted disabled:text-zinc-400 disabled:shadow-none',
         className,
       )}
     />

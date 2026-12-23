@@ -262,7 +262,7 @@ function EditOrganizationSkeleton({ showDangerZone }: { showDangerZone: boolean 
   return (
     <div role="status" aria-label="Loading organization" className="flex max-w-2xl flex-col gap-6">
       {sections.map(({ section, height }) => (
-        <div key={section} className="flex flex-col gap-2">
+        <div key={section} className="flex flex-col gap-3">
           <Skeleton className="h-5 w-24" />
           <Skeleton className={`rounded-xl ${height}`} />
         </div>
@@ -296,7 +296,7 @@ export function EditOrganizationPage() {
       }
       fallback={
         <PageLayout title="Edit organization">
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 text-sm text-zinc-600">
+          <div className="rounded-xl border border-line bg-surface p-5 text-sm text-zinc-600">
             Organization details are managed by your organization&rsquo;s owners and admins.
           </div>
         </PageLayout>

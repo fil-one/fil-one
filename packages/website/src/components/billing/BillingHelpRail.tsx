@@ -79,7 +79,7 @@ function RailItem({
 }) {
   return (
     <div
-      className={`flex flex-col gap-0.5 py-3 ${divided ? 'border-t border-zinc-200/60' : ''}`.trim()}
+      className={`flex flex-col gap-0.5 py-3 ${divided ? 'border-t border-line/60' : ''}`.trim()}
     >
       <span className="text-sm font-medium text-zinc-900">{title}</span>
       <p className="text-xs leading-relaxed text-zinc-500">{children}</p>

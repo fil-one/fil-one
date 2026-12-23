@@ -122,7 +122,7 @@ export function UsagePanel({
 
   return (
     <Card padding="none" role="region" aria-labelledby="usage-heading">
-      <div className="flex min-h-12 items-start justify-between gap-3 border-b border-zinc-200 px-4 py-2.5 sm:items-center">
+      <div className="flex min-h-12 items-start justify-between gap-3 border-b border-line px-4 py-2.5 sm:items-center">
         {/* Left: what this is (title, plan, the month's cost) in the small grey
             meta size. Right: where to go, styled as the other cards' links. */}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
@@ -141,7 +141,7 @@ export function UsagePanel({
           )}
           {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
           {regionsReporting === false && (
-            <span className="text-meta text-amber-700">
+            <span className="text-meta text-warning-foreground">
               A region is not reporting, so figures may be low
             </span>
           )}
@@ -160,7 +160,7 @@ export function UsagePanel({
       <div
         role="group"
         aria-label="Metric"
-        className="grid grid-cols-1 divide-y divide-zinc-200 border-b border-zinc-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0"
+        className="grid grid-cols-1 divide-y divide-line border-b border-line sm:grid-cols-2 sm:divide-x sm:divide-y-0"
       >
         <MetricCell
           label="Storage"
@@ -279,8 +279,8 @@ function MetricCell({
         // cell names the row's divider colour, or its border fades in from black
         // when it is selected.
         selected
-          ? '-mb-px border-b border-zinc-100 bg-white'
-          : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100',
+          ? '-mb-px border-b border-line-subtle bg-surface'
+          : 'border-line bg-surface-subtle hover:bg-control-hover',
       )}
     >
       <span className="flex items-baseline justify-between gap-2">
@@ -297,7 +297,7 @@ function MetricCell({
       <span className="flex h-7 items-baseline gap-1.5">
         {figure.state === 'loading' && (
           <>
-            <Skeleton className="h-5 w-20 self-center bg-zinc-200" />
+            <Skeleton className="h-5 w-20 self-center bg-surface-strong" />
             <span className="sr-only">Loading</span>
           </>
         )}

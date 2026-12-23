@@ -46,7 +46,7 @@ export function ConnectionDetailsTab() {
   const snippets = getConnectionSnippets(region, endpoint);
 
   return (
-    <div className="mt-6 flex flex-col gap-10">
+    <div className="mt-6 flex flex-col gap-6">
       <ConnectionFacts region={region} onRegionChange={setRegion} endpoint={endpoint} />
 
       <section>
@@ -74,7 +74,7 @@ export function ConnectionDetailsTab() {
                 inside the card the step's own padding is the spacing. */}
             <TabPanels className="mt-0">
               {CLIENTS.map((client) => (
-                <TabPanel key={client.id} className="divide-y divide-zinc-100">
+                <TabPanel key={client.id} className="divide-y divide-line-subtle">
                   <ClientSteps snippet={snippets[client.id]} isCli={client.id === 'cli'} />
                 </TabPanel>
               ))}
@@ -95,7 +95,7 @@ export function ConnectionDetailsTab() {
         <p className="mb-3 text-sm text-(--color-paragraph-text)">
           Give a coding agent what it needs to work with Fil One, without handing it your keys.
         </p>
-        <Card padding="none" className="divide-y divide-zinc-100 overflow-hidden">
+        <Card padding="none" className="divide-y divide-line-subtle overflow-hidden">
           <AgentSteps
             setup={snippets.cli.setup}
             instructions={getAgentInstructions(region, endpoint)}
@@ -148,7 +148,7 @@ function ConnectionFacts({
         Connection
       </Heading>
       <Card padding="none" className="overflow-hidden">
-        <dl className="divide-y divide-zinc-100">
+        <dl className="divide-y divide-line-subtle">
           <div className="flex min-h-12 flex-col items-start gap-1 px-4 py-2.5 sm:flex-row sm:items-center sm:gap-3 sm:py-2">
             <dt className="shrink-0 text-ui text-(--color-paragraph-text-subtle) sm:w-24">
               <label htmlFor="connection-region">Region</label>
@@ -280,7 +280,7 @@ export function Step({
   return (
     <div className="px-4 py-3.5">
       <div className="mb-2 flex items-center gap-2.5">
-        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-xs font-medium text-zinc-600">
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-surface-muted text-xs font-medium text-zinc-600">
           {n}
         </span>
         <span className="text-sm font-medium text-(--color-paragraph-text-strong)">{title}</span>

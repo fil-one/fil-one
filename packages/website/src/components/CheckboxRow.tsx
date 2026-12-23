@@ -35,7 +35,7 @@ export function CheckboxRow({
       data-testid={testId}
       className={
         'flex items-start gap-3 rounded-lg px-3 py-2 transition-colors duration-150 ' +
-        (disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-zinc-50')
+        (disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-surface-hover')
       }
       onClick={disabled ? undefined : onChange}
     >

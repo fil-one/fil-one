@@ -83,7 +83,7 @@ function EmptyListing({
 }) {
   const searchMissed = search !== '' && !isLaterPage;
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-zinc-200 bg-white px-6 py-16 text-center">
+    <div className="flex flex-col items-center justify-center rounded-lg border border-line bg-surface px-6 py-16 text-center">
       {searchMissed ? (
         <>
           <p className="max-w-full text-sm break-words text-zinc-500">{`No names in this ${place} start with “${search}”`}</p>

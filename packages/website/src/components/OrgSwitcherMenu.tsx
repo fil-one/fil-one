@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { BaseLink } from './BaseLink.js';
 import { CreateOrganizationDialog } from './CreateOrganizationDialog.js';
+import { MENU_FADE } from './menu-fade.js';
 import { OrgAvatar } from './OrgAvatar.js';
 import { OrgSwitcher } from './OrgSwitcher.js';
 import { getMe } from '../lib/api.js';
@@ -24,7 +25,7 @@ type OrgSwitcherMenuProps = {
 
 /** One row's worth of chrome, shared by every item and link in the panel. */
 const itemClassName =
-  'flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs text-zinc-600 transition-colors data-focus:bg-zinc-100 data-focus:text-zinc-900';
+  'flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-xs text-zinc-600 transition-colors data-focus:bg-control-hover data-focus:text-zinc-900';
 
 /**
  * The org identity control, pinned at the top of the sidebar, separate from
@@ -72,7 +73,7 @@ export function OrgSwitcherMenu({ collapsed, testId, onNavigate }: OrgSwitcherMe
               data-testid={testId}
               aria-label={`Organization menu for ${orgName}`}
               className={[
-                'flex items-center rounded-lg hover:bg-zinc-100 focus-visible:brand-outline data-open:bg-zinc-100',
+                'flex items-center rounded-lg hover:bg-control-hover focus-visible:brand-outline data-open:bg-control-hover',
                 collapsed ? 'w-full justify-center py-1.5' : 'w-full gap-2 px-2 py-1.5',
               ].join(' ')}
             >
@@ -93,7 +94,8 @@ export function OrgSwitcherMenu({ collapsed, testId, onNavigate }: OrgSwitcherMe
             </MenuButton>
             <MenuItems
               anchor="bottom start"
-              className="z-50 mt-1 w-60 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none"
+              transition
+              className={`z-50 mt-1 w-60 rounded-lg border border-line bg-surface p-1 shadow-md outline-none ${MENU_FADE}`}
             >
               {mayEdit && (
                 <MenuItem
@@ -110,7 +112,7 @@ export function OrgSwitcherMenu({ collapsed, testId, onNavigate }: OrgSwitcherMe
 
               {/* A role that cannot rename the org has nothing above the
                   divider, and a divider at the top edge is a stray line. */}
-              {mayEdit && <MenuSeparator className="my-1 border-t border-zinc-100" />}
+              {mayEdit && <MenuSeparator className="my-1 border-t border-line-subtle" />}
               <OrgSwitcher
                 memberships={me?.memberships}
                 activeOrgId={me?.orgId}

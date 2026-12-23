@@ -37,14 +37,14 @@ export function AuthLayout({ children }: AuthLayoutProps) {
   return (
     <div className="flex min-h-screen">
       {/* Left panel — form area */}
-      <div className="flex w-full max-w-[480px] flex-col items-center justify-center bg-white px-8 py-12">
+      <div className="flex w-full max-w-[480px] flex-col items-center justify-center bg-surface px-8 py-12">
         {children}
       </div>
 
       {/* Right panel — marketing area */}
-      <div className="hidden flex-1 flex-col items-center justify-center bg-zinc-50 px-12 py-16 lg:flex">
+      <div className="hidden flex-1 flex-col items-center justify-center bg-surface-subtle px-12 py-16 lg:flex">
         {/* Badge */}
-        <div className="mb-8 rounded-full bg-zinc-100 px-4 py-1.5 text-sm text-zinc-700">
+        <div className="mb-8 rounded-full bg-surface-muted px-4 py-1.5 text-sm text-zinc-700">
           🚀 1 TB free for 30 days — no credit card required
         </div>
 

@@ -109,7 +109,7 @@ export function RecentActivityFeed({
       ) : (
         // Same row geometry as the Buckets card beside it (icon slot, name over
         // a meta line, time on the right), so the two lists line up row for row.
-        <ul className="divide-y divide-zinc-100">
+        <ul className="divide-y divide-line-subtle">
           {activities.map((activity) => {
             const { icon: Icon, noun } = RESOURCE_DISPLAY[activity.resourceType];
             return (

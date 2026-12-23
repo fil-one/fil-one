@@ -27,7 +27,7 @@ type AccordionProps = {
  */
 export function Accordion({ items, className }: AccordionProps) {
   return (
-    <div className={clsx('divide-y divide-zinc-200/60 border-y border-zinc-200/60', className)}>
+    <div className={clsx('divide-y divide-line/60 border-y border-line/60', className)}>
       {items.map((item) => (
         <Disclosure key={item.title} as="div" className="py-1">
           {/* The button reaches 8px past the text on each side, so the focus

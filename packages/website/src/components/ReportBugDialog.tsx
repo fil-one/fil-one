@@ -265,12 +265,12 @@ function ScreenshotPreview({
   }, [file]);
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-zinc-200 p-2">
+    <div className="flex items-center gap-3 rounded-lg border border-line p-2">
       {src && (
         <img
           src={src}
           alt="Attached screenshot"
-          className="h-12 w-16 shrink-0 rounded-md border border-zinc-200 object-cover"
+          className="h-12 w-16 shrink-0 rounded-md border border-line object-cover"
         />
       )}
       <div className="min-w-0 flex-1">

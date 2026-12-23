@@ -115,7 +115,7 @@ export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: U
 
   return (
     <Card>
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         {/* The dates sit with the title, not opposite it: they say which period
             the figures below cover, which is part of naming the card. The
             countdown goes to the far edge, where a changing value belongs. */}
@@ -139,7 +139,7 @@ export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: U
 
         {/* Equal columns spanning the card, hairline-divided. The dividers turn
             horizontal when the row stacks, where they do the same job. */}
-        <div className="flex flex-col divide-y divide-zinc-200 sm:flex-row sm:divide-x sm:divide-y-0">
+        <div className="flex flex-col divide-y divide-line sm:flex-row sm:divide-x sm:divide-y-0">
           {stats.map((stat, index) => (
             <div
               key={stat.label}

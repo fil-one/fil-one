@@ -23,8 +23,8 @@ export type ProgressBarProps = {
 
 const toneClasses = {
   brand: 'bg-brand-700',
-  amber: 'bg-amber-500',
-  red: 'bg-red-600',
+  amber: 'bg-warning-dot',
+  red: 'bg-error-dot',
 } as const;
 
 const sizeClasses = {
@@ -51,7 +51,7 @@ export function ProgressBar({
       aria-valuemax={100}
       aria-label={label}
       className={clsx(
-        'w-full overflow-hidden rounded-full bg-zinc-100',
+        'w-full overflow-hidden rounded-full bg-surface-muted',
         sizeClasses[size],
         className,
       )}

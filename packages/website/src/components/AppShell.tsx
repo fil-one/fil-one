@@ -1,100 +1,33 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import {
-  GearIcon,
-  ListIcon,
-  XIcon,
-  SignOutIcon,
-  SidebarSimpleIcon,
-} from '@phosphor-icons/react/dist/ssr';
+import { ListIcon, XIcon, SidebarSimpleIcon } from '@phosphor-icons/react/dist/ssr';
 import { useQuery } from '@tanstack/react-query';
 import { SubscriptionStatus } from '@filone/shared';
-import { BaseLink } from './BaseLink.js';
 import { SidebarNav } from './SidebarNav';
 import { Banner } from './Banner';
-import { UserAvatar } from './UserAvatar';
+import { UserMenu } from './UserMenu.js';
 import { onSwitchingOrgChange } from '../lib/active-org.js';
 import { OrgSwitcherMenu } from './OrgSwitcherMenu';
 import { IconButton } from './IconButton';
 import { ReportBugButton } from './ReportBugButton';
 import { StatusIndicator } from './StatusIndicator';
-import { getUsage, getBilling, getMe, logout } from '../lib/api';
+import { getUsage, getBilling, getMe } from '../lib/api';
 import { monogramFromName } from '../lib/monogram.js';
 import { queryKeys, USAGE_STALE_TIME } from '../lib/query-client.js';
 import { useHasPermission } from '../lib/use-permissions.js';
 import { daysUntil, pluralizeDays } from '../lib/time.js';
 
 function MobileUserMenu() {
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
   const { data: me } = useQuery({ queryKey: queryKeys.me, queryFn: () => getMe() });
-
   const displayName = me?.name || me?.email || 'User';
-  const initial = monogramFromName(displayName);
-
-  useEffect(() => {
-    if (!open) return;
-    function handleMouseDown(e: MouseEvent) {
-      if (
-        menuRef.current &&
-        !menuRef.current.contains(e.target as Node) &&
-        buttonRef.current &&
-        !buttonRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleMouseDown);
-    return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [open]);
 
   return (
-    <div className="relative">
-      <button
-        ref={buttonRef}
-        id="mobile-user-menu-button"
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-label={`User menu for ${displayName}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
-      >
-        <UserAvatar src={me?.picture} initial={initial} />
-      </button>
-      {open && (
-        <div
-          ref={menuRef}
-          role="menu"
-          className="absolute left-0 top-12 z-50 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md"
-        >
-          <div className="px-3 py-2">
-            <p className="truncate text-sm font-medium text-zinc-900">{displayName}</p>
-            {me?.orgName && <p className="truncate text-xs text-zinc-500">{me.orgName}</p>}
-          </div>
-          <div className="my-1 border-t border-zinc-100" />
-          <BaseLink
-            href="/settings"
-            role="menuitem"
-            onClick={() => setOpen(false)}
-            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-          >
-            <GearIcon size={18} className="flex-shrink-0 text-zinc-400" />
-            Settings
-          </BaseLink>
-          <button
-            type="button"
-            role="menuitem"
-            id="mobile-user-menu-logout-button"
-            onClick={logout}
-            className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-          >
-            <SignOutIcon size={18} className="flex-shrink-0 text-zinc-400" />
-            Log out
-          </button>
-        </div>
-      )}
-    </div>
+    <UserMenu
+      variant="topBar"
+      src={me?.picture}
+      initial={monogramFromName(displayName)}
+      displayName={displayName}
+      orgName={me?.orgName}
+    />
   );
 }
 
@@ -240,17 +173,17 @@ export function AppShell({ children }: AppShellProps) {
   return (
     // The console's own default background: zinc-50 everywhere, so anything
     // not explicitly given a different color (the sidebar and the frame
-    // around the content window, both bg-white below) reads as the same
+    // around the content window, both bg-surface below) reads as the same
     // soft grey as the content window itself, whatever gets revealed by a
     // short page, a resize, or a scroll bounce overshooting its bounds.
-    <div className="flex h-screen flex-col overflow-hidden bg-zinc-50">
+    <div className="flex h-screen flex-col overflow-hidden bg-surface-subtle">
       <TenantBanners
         tenantStatus={tenantStatus}
         mayReadBilling={mayReadBilling}
         isGracePeriod={isGracePeriod}
         graceDays={graceDays}
       />
-      <div className="flex flex-1 overflow-hidden bg-white">
+      <div className="flex flex-1 overflow-hidden bg-surface">
         {/* Desktop sidebar — unchanged */}
         <div
           className={`hidden flex-shrink-0 transition-all duration-200 lg:block ${collapsed ? 'w-20' : 'w-60'}`}
@@ -275,7 +208,7 @@ export function AppShell({ children }: AppShellProps) {
           role="dialog"
           aria-modal="true"
           aria-label="Navigation menu"
-          className={`fixed inset-y-0 right-0 z-40 flex w-72 flex-col bg-white shadow-xl transition-transform duration-200 motion-reduce:duration-0 lg:hidden ${
+          className={`fixed inset-y-0 right-0 z-40 flex w-72 flex-col bg-surface shadow-xl transition-transform duration-200 motion-reduce:duration-0 lg:hidden ${
             mobileOpen ? 'translate-x-0 ease-out' : 'translate-x-full ease-in'
           }`}
           // Hide from assistive technology when closed
@@ -284,7 +217,7 @@ export function AppShell({ children }: AppShellProps) {
           {/* Drawer header: the org menu, the same control the desktop sidebar
               pins at its top, then close. Without it the drawer offered no way
               to switch, create, or manage an organization. */}
-          <div className="flex h-14 flex-shrink-0 items-center gap-2 border-b border-zinc-200 px-3">
+          <div className="flex h-14 flex-shrink-0 items-center gap-2 border-b border-line px-3">
             <div className="min-w-0 flex-1">
               <OrgSwitcherMenu
                 collapsed={false}
@@ -298,7 +231,7 @@ export function AppShell({ children }: AppShellProps) {
               type="button"
               onClick={closeDrawer}
               aria-label="Close"
-              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-600 focus-visible:brand-outline"
+              className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-400 transition-colors duration-150 hover:bg-control-hover hover:text-zinc-600 focus-visible:brand-outline"
             >
               <XIcon size={20} />
             </button>
@@ -333,9 +266,9 @@ export function AppShell({ children }: AppShellProps) {
               white) instead of anything this app styles. Containing the
               overscroll here keeps the bounce inside the panel, where its own
               background already matches. */}
-          <div className="flex-1 overflow-auto overscroll-contain bg-zinc-50 lg:rounded-xl lg:border lg:border-zinc-200 lg:shadow-xs">
+          <div className="flex-1 overflow-auto overscroll-contain bg-surface-subtle lg:rounded-xl lg:border lg:border-line lg:shadow-xs">
             {/* Mobile top bar */}
-            <div className="sticky top-0 z-20 flex h-14 flex-shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3 lg:hidden">
+            <div className="sticky top-0 z-20 flex h-14 flex-shrink-0 items-center justify-between border-b border-line bg-surface px-3 lg:hidden">
               <MobileUserMenu />
               <button
                 ref={hamburgerButtonRef}
@@ -345,7 +278,7 @@ export function AppShell({ children }: AppShellProps) {
                 aria-label="Open navigation menu"
                 aria-expanded={mobileOpen}
                 aria-controls={drawerId}
-                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
+                className="-mr-1 flex h-11 w-11 items-center justify-center rounded-lg text-zinc-500 transition-colors duration-150 hover:bg-control-hover focus-visible:brand-outline"
               >
                 <ListIcon size={20} />
               </button>

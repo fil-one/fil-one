@@ -46,7 +46,7 @@ const NAME_CELL = 'w-full max-w-0';
 function MobileFacts({ version }: { version: S3ObjectVersion }) {
   const date = formatDate(version.lastModified);
   const facts = version.isDeleteMarker
-    ? [<span className="font-medium text-red-600">Deleted {date}</span>]
+    ? [<span className="font-medium text-error-accent">Deleted {date}</span>]
     : [<span>{formatBytes(version.sizeBytes)}</span>, <span>{date}</span>];
 
   return (
@@ -216,7 +216,7 @@ function VersionSubRow({
       selected={isSelected}
       // Sub-rows sit on a tint of their own to read as nested. Applied only when
       // unselected so it never competes with the selected background.
-      className={isSelected ? undefined : 'bg-zinc-50/50 hover:bg-zinc-100/50'}
+      className={isSelected ? undefined : 'bg-surface-subtle/50 hover:bg-control-hover/50'}
       onActivate={() => actions.onNavigate(groupKey, version.versionId)}
       {...hoverHandlers(actions, groupKey, version.versionId)}
     >
@@ -323,7 +323,7 @@ function NameCell({
       {hasMultipleVersions && (
         // Below `sm` the expand caret alone says there is history, so the
         // name keeps the room.
-        <span className="ml-1 hidden shrink-0 rounded-full bg-zinc-100 px-2 py-0.5 text-meta font-medium tabular-nums text-zinc-600 sm:inline">
+        <span className="ml-1 hidden shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-meta font-medium tabular-nums text-zinc-600 sm:inline">
           {group.versionCount} versions
         </span>
       )}
