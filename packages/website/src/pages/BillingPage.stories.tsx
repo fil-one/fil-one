@@ -185,5 +185,5 @@ export const Inactive: Story = {
 
 export const Mobile: Story = {
   ...PastDue,
-  parameters: { viewport: { defaultViewport: 'mobile1' } },
+  globals: { viewport: { value: 'mobile1' } },
 };
