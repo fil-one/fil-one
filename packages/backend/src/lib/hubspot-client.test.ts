@@ -130,6 +130,15 @@ describe('listContactEmails', () => {
       'https://api.hubapi.com/crm/v3/objects/contacts?limit=100&properties=email&after=any-cursor',
     ]);
   });
+
+  it('throws on a 404 rather than yielding an empty page', async () => {
+    mockFetch.mockResolvedValue(new Response('any body', { status: 404 }));
+
+    await expect(listContactEmails().next()).rejects.toMatchObject({
+      name: 'HubSpotApiError',
+      status: 404,
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

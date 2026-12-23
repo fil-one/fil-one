@@ -3,9 +3,11 @@ import { Stage } from '@filone/shared';
 import type { HubSpotMarketingStatus } from '../lib/hubspot-client.ts';
 
 const hubspotStatuses = new Map<string, HubSpotMarketingStatus | undefined>();
+let listFailure: Error | undefined;
 vi.mock('../lib/hubspot-client.ts', () => ({
   async *listContactEmails() {
     yield [...hubspotStatuses.keys()];
+    if (listFailure) throw listFailure;
   },
   getMarketingSubscriptionStatus: async (email: string) => hubspotStatuses.get(email),
 }));
@@ -17,7 +19,7 @@ vi.mock('../lib/attio-client.ts', async (importOriginal) => ({
   getPersonMarketingConsent: (email: string) => mockGetPersonMarketingConsent(email),
 }));
 
-const mockSubscribeToMarketing = vi.fn();
+const mockAddMarketingContact = vi.fn();
 const mockUnsubscribeFromMarketing = vi.fn();
 const mockIsMarketingListSet = vi.fn();
 const mockIsSuppressedForMarketing = vi.fn();
@@ -25,7 +27,7 @@ vi.mock('../lib/sendgrid-marketing.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/sendgrid-marketing.ts')>()),
   isSuppressedForMarketing: (...args: unknown[]) => mockIsSuppressedForMarketing(...args),
   isMarketingListSet: () => mockIsMarketingListSet(),
-  subscribeToMarketing: (...args: unknown[]) => mockSubscribeToMarketing(...args),
+  addMarketingContact: (...args: unknown[]) => mockAddMarketingContact(...args),
   unsubscribeFromMarketing: (...args: unknown[]) => mockUnsubscribeFromMarketing(...args),
 }));
 
@@ -38,6 +40,7 @@ import { AttioRequestError } from '../lib/attio-client.ts';
 import { SendGridRequestError } from '../lib/sendgrid-marketing.ts';
 import {
   getMarketingMove,
+  getStageError,
   migrateMarketingPreferences,
 } from './migrate-hubspot-marketing-preferences.ts';
 
@@ -48,10 +51,12 @@ const NO_ATTIO_CHOICE = { marketingOptInAt: undefined, marketingOptOutAt: undefi
 beforeEach(() => {
   vi.clearAllMocks();
   hubspotStatuses.clear();
+  listFailure = undefined;
   mockGetPersonMarketingConsent.mockResolvedValue(NO_ATTIO_CHOICE);
   mockIsMarketingListSet.mockResolvedValue(true);
   mockIsSuppressedForMarketing.mockResolvedValue(false);
-  mockSubscribeToMarketing.mockResolvedValue({ added: true });
+  mockAddMarketingContact.mockResolvedValue({ added: true });
+  mockUnsubscribeFromMarketing.mockResolvedValue(undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
 });
@@ -96,10 +101,62 @@ describe('getMarketingMove', () => {
     ).toStrictEqual({ optedIn: false, at: new Date('2026-12-09T00:00:00.000Z') });
   });
 
-  it('dates a HubSpot choice without a timestamp at the time of the move', () => {
+  it('takes an Attio opt-out newer than a HubSpot opt-in', () => {
+    expect(
+      getMarketingMove(
+        { status: 'SUBSCRIBED', timestamp: '2026-03-01T00:00:00.000Z' },
+        { marketingOptInAt: undefined, marketingOptOutAt: '2026-12-09T00:00:00.000Z' },
+        NOW,
+      ),
+    ).toStrictEqual({ optedIn: false, at: new Date('2026-12-09T00:00:00.000Z') });
+  });
+
+  it('keeps an Attio opt-in over a HubSpot unsubscribe without a timestamp', () => {
+    expect(
+      getMarketingMove(
+        { status: 'UNSUBSCRIBED', timestamp: undefined },
+        { marketingOptInAt: '2026-03-01T00:00:00.000Z', marketingOptOutAt: undefined },
+        NOW,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('takes an Attio opt-out over a HubSpot opt-in without a timestamp', () => {
+    expect(
+      getMarketingMove(
+        { status: 'SUBSCRIBED', timestamp: undefined },
+        { marketingOptInAt: undefined, marketingOptOutAt: '2026-03-01T00:00:00.000Z' },
+        NOW,
+      ),
+    ).toStrictEqual({ optedIn: false, at: new Date('2026-03-01T00:00:00.000Z') });
+  });
+
+  it('dates a HubSpot choice without a timestamp at the time of the move when Attio has none', () => {
     expect(
       getMarketingMove({ status: 'SUBSCRIBED', timestamp: undefined }, NO_ATTIO_CHOICE, NOW),
     ).toStrictEqual({ optedIn: true, at: NOW });
+  });
+});
+
+describe('getStageError', () => {
+  it.each([
+    { when: 'FILONE_STAGE is not set', apply: false, stage: undefined, linkedStage: 'production' },
+    {
+      when: 'FILONE_STAGE is not the linked stage',
+      apply: false,
+      stage: 'production',
+      linkedStage: 'staging',
+    },
+    { when: '--apply is used on staging', apply: true, stage: 'staging', linkedStage: 'staging' },
+  ])('refuses to run when $when', ({ apply, stage, linkedStage }) => {
+    expect(getStageError({ apply, stage, linkedStage })).toEqual(expect.any(String));
+  });
+
+  it.each([
+    { run: '--apply on production', apply: true, stage: 'production' },
+    { run: 'a dry run on staging', apply: false, stage: 'staging' },
+  ])('allows $run', ({ apply, stage }) => {
+    expect(getStageError({ apply, stage, linkedStage: stage })).toBeUndefined();
   });
 });
 
@@ -115,13 +172,15 @@ describe('migrateMarketingPreferences', () => {
 
     expect(report).toStrictEqual({
       contacts: 3,
+      listedAll: true,
       optedIn: 1,
       optedOut: 1,
+      undated: 2,
       newerChoiceKept: 0,
       suppressionKept: 0,
       failed: [],
     });
-    expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
+    expect(mockAddMarketingContact).not.toHaveBeenCalled();
     expect(mockUnsubscribeFromMarketing).not.toHaveBeenCalled();
     expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
   });
@@ -129,7 +188,7 @@ describe('migrateMarketingPreferences', () => {
   it('moves each choice into SendGrid and Attio when applied', async () => {
     await migrateMarketingPreferences({ apply: true, now: NOW });
 
-    expect(mockSubscribeToMarketing).toHaveBeenCalledWith({ email: 'in@example.com' });
+    expect(mockAddMarketingContact).toHaveBeenCalledWith({ email: 'in@example.com' });
     expect(mockUnsubscribeFromMarketing).toHaveBeenCalledWith(['out@example.com']);
     // Contacts are moved concurrently, so the order of these two is not fixed
     expect(mockRecordMarketingConsent).toHaveBeenCalledTimes(2);
@@ -146,16 +205,24 @@ describe('migrateMarketingPreferences', () => {
   });
 
   it('reports a contact whose write failed and carries on with the rest', async () => {
-    mockSubscribeToMarketing.mockRejectedValue(new Error('any SendGrid failure'));
+    mockUnsubscribeFromMarketing.mockRejectedValue(new Error('any SendGrid failure'));
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW });
 
-    expect(report).toMatchObject({ optedOut: 1, failed: ['in@example.com'] });
-    expect(mockUnsubscribeFromMarketing).toHaveBeenCalledWith(['out@example.com']);
+    expect(report).toMatchObject({ optedIn: 1, failed: ['out@example.com'] });
+    expect(mockAddMarketingContact).toHaveBeenCalledWith({ email: 'in@example.com' });
+  });
+
+  it('still reports what it moved when the contact list fails part way', async () => {
+    listFailure = new Error('any HubSpot failure');
+
+    const report = await migrateMarketingPreferences({ apply: true, now: NOW });
+
+    expect(report).toMatchObject({ listedAll: false, contacts: 3, optedIn: 1, optedOut: 1 });
   });
 
   it('reports a contact SendGrid refused to add and records no consent for it', async () => {
-    mockSubscribeToMarketing.mockResolvedValue({ added: false, reason: 'rejected', status: 403 });
+    mockAddMarketingContact.mockResolvedValue({ added: false, reason: 'rejected', status: 403 });
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW });
 
@@ -177,7 +244,7 @@ describe('migrateMarketingPreferences for an address SendGrid suppresses', () =>
 
       expect(report).toMatchObject({ optedIn: 0, suppressionKept: 1, failed: [] });
       expect(mockIsSuppressedForMarketing).toHaveBeenCalledWith('any@example.com');
-      expect(mockSubscribeToMarketing).not.toHaveBeenCalled();
+      expect(mockAddMarketingContact).not.toHaveBeenCalled();
       expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
     },
   );
@@ -204,22 +271,15 @@ describe('migrateMarketingPreferences when a call fails', () => {
     expect(mock).toHaveBeenCalledTimes(2);
   });
 
-  it.each([
-    { call: 'the suppression read', mock: mockIsSuppressedForMarketing, answer: false },
-    {
-      call: 'clearing the suppression',
-      mock: mockSubscribeToMarketing,
-      answer: { added: true },
-    },
-  ])('retries $call after a 503', async ({ mock, answer }) => {
-    mock
+  it('retries the suppression read after a 503', async () => {
+    mockIsSuppressedForMarketing
       .mockRejectedValueOnce(new SendGridRequestError('any', 503, 'any'))
-      .mockResolvedValueOnce(answer);
+      .mockResolvedValueOnce(false);
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW, retry: RETRY });
 
     expect(report).toMatchObject({ optedIn: 1, failed: [] });
-    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mockIsSuppressedForMarketing).toHaveBeenCalledTimes(2);
   });
 
   it('retries an opt-out after a 429', async () => {
@@ -235,33 +295,33 @@ describe('migrateMarketingPreferences when a call fails', () => {
   });
 
   it('retries a list add that comes back rejected with a 429', async () => {
-    mockSubscribeToMarketing
+    mockAddMarketingContact
       .mockResolvedValueOnce({ added: false, reason: 'rejected', status: 429 })
       .mockResolvedValueOnce({ added: true });
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW, retry: RETRY });
 
     expect(report).toMatchObject({ optedIn: 1, failed: [] });
-    expect(mockSubscribeToMarketing).toHaveBeenCalledTimes(2);
+    expect(mockAddMarketingContact).toHaveBeenCalledTimes(2);
   });
 
   it('reports the contact once the retries are spent', async () => {
-    mockSubscribeToMarketing.mockResolvedValue({ added: false, reason: 'rejected', status: 429 });
+    mockAddMarketingContact.mockResolvedValue({ added: false, reason: 'rejected', status: 429 });
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW, retry: RETRY });
 
     expect(report).toMatchObject({ optedIn: 0, failed: ['any@example.com'] });
-    expect(mockSubscribeToMarketing).toHaveBeenCalledTimes(3);
+    expect(mockAddMarketingContact).toHaveBeenCalledTimes(3);
     expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
   });
 
   it('does not retry a refusal that a retry cannot change', async () => {
-    mockSubscribeToMarketing.mockResolvedValue({ added: false, reason: 'rejected', status: 403 });
+    mockAddMarketingContact.mockResolvedValue({ added: false, reason: 'rejected', status: 403 });
 
     const report = await migrateMarketingPreferences({ apply: true, now: NOW, retry: RETRY });
 
     expect(report).toMatchObject({ failed: ['any@example.com'] });
-    expect(mockSubscribeToMarketing).toHaveBeenCalledTimes(1);
+    expect(mockAddMarketingContact).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -271,10 +331,11 @@ describe('migrateMarketingPreferences with no marketing list set', () => {
     hubspotStatuses.set('any@example.com', { status: 'SUBSCRIBED', timestamp: NOW.toISOString() });
   });
 
-  it('refuses to apply', async () => {
+  it('refuses to apply and writes nothing', async () => {
     await expect(migrateMarketingPreferences({ apply: true, now: NOW })).rejects.toThrow(
       'Set SendGridMarketingListId on this stage before running with --apply.',
     );
+    expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
   });
 
   it('still runs a dry run', async () => {

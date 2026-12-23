@@ -71,7 +71,7 @@ export async function getMarketingSubscriptionStatus(
 
 /**
  * Every HubSpot contact's email address, a page at a time. Contacts without an
- * address are skipped.
+ * address are skipped. Throws a `HubSpotApiError` when a page cannot be read.
  *
  * Requires the `crm.objects.contacts.read` scope.
  */
@@ -85,6 +85,8 @@ export async function* listContactEmails(): AsyncGenerator<string[]> {
       { method: 'GET' },
       'contact list',
     );
+    // The list always exists, so a 404 is a failure, not an empty page
+    if (!resp.ok) throw new HubSpotApiError(resp.status, await resp.text(), 'contact list');
     const data = (await resp.json()) as {
       results?: Array<{ properties?: { email?: string | null } }>;
       paging?: { next?: { after?: string } };
