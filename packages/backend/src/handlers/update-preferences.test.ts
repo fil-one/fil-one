@@ -226,8 +226,10 @@ describe('PATCH /api/me/preferences handler', () => {
     expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
   });
 
-  it('returns the opt-out when only the Attio record fails', async () => {
-    mockRecordMarketingConsent.mockRejectedValue(new Error('any Attio failure'));
+  it('returns the opt-out and logs the user when only the Attio record fails', async () => {
+    const failure = new Error('any Attio failure');
+    mockRecordMarketingConsent.mockRejectedValue(failure);
+    const logError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const result = await handler(
       preferencesEvent({ marketingEmailsOptedIn: false }),
@@ -237,6 +239,10 @@ describe('PATCH /api/me/preferences handler', () => {
     expect(result).toMatchObject({
       statusCode: 200,
       body: JSON.stringify({ marketingEmailsOptedIn: false }),
+    });
+    expect(logError).toHaveBeenCalledWith('[update-preferences] Attio opt-out record failed', {
+      userId: MOCK_USER_ID,
+      error: failure,
     });
   });
 
