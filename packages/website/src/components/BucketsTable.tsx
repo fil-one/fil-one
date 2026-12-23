@@ -11,8 +11,10 @@ import {
 import type { Bucket, S3Region } from '@filone/shared';
 import { S3_REGION, getRegionLabel, getS3Endpoint } from '@filone/shared';
 
+import { Alert } from './Alert';
 import { Button } from './Button';
 import { EmptyStateCard } from './EmptyStateCard';
+import { ListingPager } from './ListingPager';
 import { RegionFlag } from './RegionFlag';
 import { Table } from './Table/Table';
 import { Tooltip } from './Tooltip';
@@ -24,6 +26,8 @@ import { FILONE_STAGE } from '../env.js';
 import { useHasPermission } from '../lib/use-permissions.js';
 import { useCopyToClipboard } from '../lib/use-copy-to-clipboard.js';
 import { formatDate } from '../lib/time.js';
+import { useClientPages } from '../lib/use-client-pages.js';
+import { useListingPageScroll } from '../lib/use-listing-page-scroll.js';
 import {
   EMPTY_BUCKET_FILTERS,
   type BucketFilters,
@@ -40,6 +44,9 @@ import {
  */
 const SECONDARY_COLUMN = 'hidden sm:table-cell';
 
+/** Rows per page. An org can hold several hundred buckets, all in one response. */
+export const BUCKETS_PAGE_SIZE = 50;
+
 type BucketsTableProps = {
   /** Already filtered and sorted server-side; this component only renders. */
   buckets: Bucket[];
@@ -50,8 +57,16 @@ type BucketsTableProps = {
   sort: BucketSort;
   onSortChange: (sort: BucketSort) => void;
   regions: string[];
-  matchCount: number;
+  /** Undefined when the matches did not load. */
+  matchCount?: number;
   totalCount: number;
+  /**
+   * Whether `buckets` is still the result of an earlier search, filter or sort. The pager
+   * waits meanwhile, so Next cannot open page 2 of the matches about to be replaced.
+   */
+  isAwaitingResults?: boolean;
+  /** The search, filter or sort did not load. Stands where the table would. */
+  error?: { message: string; onRetry: () => void };
 };
 
 export function BucketsTable({
@@ -65,7 +80,19 @@ export function BucketsTable({
   regions,
   matchCount,
   totalCount,
+  isAwaitingResults = false,
+  error,
 }: BucketsTableProps) {
+  // A new search, filter or sort opens on its first page. The search as typed,
+  // not as sent: the page turns back at once, while the previous matches stay
+  // on screen until the new ones land.
+  const { pageItems, paging } = useClientPages(
+    buckets,
+    BUCKETS_PAGE_SIZE,
+    JSON.stringify([filters, sort]),
+  );
+  const pageScroll = useListingPageScroll({ ...paging, changing: isAwaitingResults });
+
   // Short lists are scannable as they are, so they keep plain, inert headers.
   const sortProps = (key: BucketSortKey) =>
     showControls
@@ -87,7 +114,19 @@ export function BucketsTable({
         />
       )}
 
-      {buckets.length === 0 ? (
+      {error ? (
+        // The toolbar stays above it, so the search or filter can be changed or cleared.
+        <Alert
+          variant="red"
+          title="Buckets did not load"
+          description={error.message}
+          action={
+            <Button variant="tertiary" size="sm" onClick={error.onRetry}>
+              Try again
+            </Button>
+          }
+        />
+      ) : buckets.length === 0 ? (
         <EmptyStateCard
           icon={MagnifyingGlassIcon}
           iconColor="grey"
@@ -103,27 +142,32 @@ export function BucketsTable({
           </Button>
         </EmptyStateCard>
       ) : (
-        <Table>
-          <Table.Header>
-            <Table.Row>
-              <Table.Head {...sortProps('bucketName')}>Name</Table.Head>
-              <Table.Head {...sortProps('region')} className={SECONDARY_COLUMN}>
-                Region
-              </Table.Head>
-              <Table.Head {...sortProps('createdAt')} className={SECONDARY_COLUMN}>
-                Created
-              </Table.Head>
-              <Table.Head>
-                <span className="sr-only">Actions</span>
-              </Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {buckets.map((bucket) => (
-              <BucketRow key={bucket.bucketName} bucket={bucket} onDelete={onDelete} />
-            ))}
-          </Table.Body>
-        </Table>
+        // The scroll margin keeps the table's top clear of the mobile header
+        // when Previous or Next brings it back into view.
+        <div ref={pageScroll.listingRef} className="scroll-mt-16 lg:scroll-mt-4">
+          <Table>
+            <Table.Header>
+              <Table.Row>
+                <Table.Head {...sortProps('bucketName')}>Name</Table.Head>
+                <Table.Head {...sortProps('region')} className={SECONDARY_COLUMN}>
+                  Region
+                </Table.Head>
+                <Table.Head {...sortProps('createdAt')} className={SECONDARY_COLUMN}>
+                  Created
+                </Table.Head>
+                <Table.Head>
+                  <span className="sr-only">Actions</span>
+                </Table.Head>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {pageItems.map((bucket) => (
+                <BucketRow key={bucket.bucketName} bucket={bucket} onDelete={onDelete} />
+              ))}
+            </Table.Body>
+          </Table>
+          {pageScroll.paging && <ListingPager {...pageScroll.paging} label="Bucket pages" />}
+        </div>
       )}
     </>
   );

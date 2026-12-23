@@ -1,6 +1,6 @@
 import type { MarketingConsentTimes } from './attio-client.ts';
 import { assertPerson, getPersonMarketingConsent, isAttioEnabled } from './attio-client.ts';
-import { getSuppressedInMarketingGroup, isSendGridMarketingEnabled } from './sendgrid-marketing.ts';
+import { isSendGridMarketingEnabled, isSuppressedForMarketing } from './sendgrid-marketing.ts';
 
 /**
  * Mirror a marketing email choice onto the person's Attio record, as the time
@@ -8,11 +8,10 @@ import { getSuppressedInMarketingGroup, isSendGridMarketingEnabled } from './sen
  * the two is the current choice and the earlier one stays as history.
  *
  * A choice older than the one Attio already holds for the same attribute is
- * not written, so a delayed or redelivered SendGrid event cannot move a
+ * not written, so a write that arrives late cannot move a
  * timestamp backwards and make an older choice look current. The read and the
  * write are separate requests, so two writes for one person at the same moment
- * can still race; the SendGrid queue (lib/marketing-consent-queue.ts) runs one
- * change per person at a time.
+ * can still race.
  *
  * Attio is the record of consent; SendGrid (lib/sendgrid-marketing.ts) is what
  * decides whether marketing email is sent. Creates the person when Attio has
@@ -40,10 +39,10 @@ export async function recordMarketingConsent(choice: {
 /**
  * Whether the person has marketing email turned on, for the Settings toggle.
  *
- * A suppression in SendGrid's marketing group means off, whatever Attio says:
- * it is what stops the sends, and an unsubscribe link sets it before its
- * webhook event reaches Attio. Otherwise Attio decides: on when the person's
- * latest opt-in is newer than their latest opt-out.
+ * A suppression in SendGrid, in the marketing group or for all email, means
+ * off, whatever Attio says: it is what stops the sends, and Attio does not hold
+ * an unsubscribe made in an email. Otherwise Attio decides: on when the
+ * person's latest opt-in is newer than their latest opt-out.
  *
  * Neither read needs the marketing list or Marketing Campaigns, so the answer
  * is right before the list exists. False on a stage with no Attio or SendGrid
@@ -55,9 +54,9 @@ export async function isOptedInToMarketing(email: string): Promise<boolean> {
 
   const [consent, suppressed] = await Promise.all([
     getPersonMarketingConsent(email),
-    getSuppressedInMarketingGroup([email]),
+    isSuppressedForMarketing(email),
   ]);
-  return suppressed.length === 0 && isLatestChoiceOptIn(consent);
+  return !suppressed && isLatestChoiceOptIn(consent);
 }
 
 function isLatestChoiceOptIn({ marketingOptInAt, marketingOptOutAt }: MarketingConsentTimes) {

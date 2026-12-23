@@ -326,6 +326,183 @@ describe('BucketsPage degraded regions', () => {
   });
 });
 
+describe('BucketsPage: a list longer than one page', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  /** `count` buckets named in order, `any-bucket-001` onwards, so a page reads as positions. */
+  function manyBuckets(count: number) {
+    return Array.from({ length: count }, (_, index) => ({
+      ...BUCKETS.buckets[0],
+      bucketName: `any-bucket-${String(index + 1).padStart(3, '0')}`,
+      // Two regions, so the region filter shows.
+      region: index % 2 === 0 ? S3Region.EuWest1 : S3Region.UsEast1,
+    }));
+  }
+
+  /** Answers every list request, filtered or not, with the same buckets. */
+  async function renderBuckets(count: number) {
+    const buckets = manyBuckets(count);
+    mockApiRequest.mockImplementation((path: string) =>
+      Promise.resolve(path.includes('/analytics') ? EMPTY_ANALYTICS : { buckets }),
+    );
+    renderPage();
+    await screen.findByText('any-bucket-001');
+    return buckets;
+  }
+
+  const rowNames = () =>
+    screen.getAllByTestId('bucket-row').map((row) => row.getAttribute('data-bucket-name'));
+  const range = () => screen.getByTestId('listing-pager-range').textContent;
+
+  it('shows the first 50 buckets and the total', async () => {
+    await renderBuckets(60);
+
+    expect(rowNames()).toHaveLength(50);
+    expect(range()).toBe('Showing 1–50 of 60');
+  });
+
+  it('shows the rest of the buckets on the next page', async () => {
+    const buckets = await renderBuckets(60);
+
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    expect(rowNames()).toStrictEqual(buckets.slice(50).map((b) => b.bucketName));
+  });
+
+  it('finds a bucket past the first page and shows it on page 1', async () => {
+    const buckets = manyBuckets(60);
+    // The server filters: a request with a search answers with the matches only.
+    mockApiRequest.mockImplementation((path: string) => {
+      if (path.includes('/analytics')) return Promise.resolve(EMPTY_ANALYTICS);
+      const query = new URLSearchParams(path.split('?')[1]).get('search') ?? '';
+      return Promise.resolve({ buckets: buckets.filter((b) => b.bucketName.includes(query)) });
+    });
+    renderPage();
+    await screen.findByText('any-bucket-001');
+
+    // Row 55 of the unfiltered list, so on the second page before the search.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket-055' },
+    });
+
+    await waitFor(() => expect(rowNames()).toStrictEqual(['any-bucket-055']));
+  });
+
+  it('returns to the first page when the search changes', async () => {
+    await renderBuckets(120);
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket' },
+    });
+
+    expect(range()).toBe('Showing 1–50 of 120');
+  });
+
+  it("holds Next until a new search's matches arrive", async () => {
+    await renderBuckets(120);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket' },
+    });
+
+    expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
+  });
+
+  it("holds Next while a region filter's request is in flight", async () => {
+    await renderBuckets(120);
+    // A region filter is sent at once, with no debounce, so only the request itself is
+    // waited on. It never answers here.
+    mockApiRequest.mockImplementation(() => new Promise(() => {}));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter buckets by region' }), {
+      target: { value: S3Region.UsEast1 },
+    });
+    await waitFor(() =>
+      expect(mockApiRequest).toHaveBeenCalledWith(`/buckets?region=${S3Region.UsEast1}`),
+    );
+
+    expect(screen.getByTestId('listing-pager-next')).toBeDisabled();
+  });
+
+  /** The unfiltered list loads and every search fails, until `recover` is called. */
+  async function renderWithFailingSearch() {
+    const buckets = manyBuckets(120);
+    let failing = true;
+    mockApiRequest.mockImplementation((path: string) => {
+      if (path.includes('/analytics')) return Promise.resolve(EMPTY_ANALYTICS);
+      const query = new URLSearchParams(path.split('?')[1]).get('search');
+      if (!query) return Promise.resolve({ buckets });
+      if (failing) return Promise.reject(new Error('any search failure'));
+      return Promise.resolve({ buckets: buckets.filter((b) => b.bucketName.includes(query)) });
+    });
+    renderPage();
+    await screen.findByText('any-bucket-001');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket-055' },
+    });
+    await screen.findByText('any search failure');
+    return { recover: () => (failing = false) };
+  }
+
+  it('shows the error in place of the unfiltered rows when a search fails', async () => {
+    await renderWithFailingSearch();
+
+    expect(screen.queryAllByTestId('bucket-row')).toHaveLength(0);
+  });
+
+  it('shows the matches once Try again succeeds after a failed search', async () => {
+    const { recover } = await renderWithFailingSearch();
+    recover();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(rowNames()).toStrictEqual(['any-bucket-055']));
+  });
+
+  it('brings the list and its pager back when a failed search is cleared', async () => {
+    await renderWithFailingSearch();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: '' },
+    });
+
+    await waitFor(() => expect(screen.getByTestId('listing-pager-next')).toBeEnabled());
+  });
+
+  it("offers Next again once a new search's matches arrive", async () => {
+    await renderBuckets(120);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search buckets by name' }), {
+      target: { value: 'any-bucket' },
+    });
+
+    await waitFor(() => expect(screen.getByTestId('listing-pager-next')).toBeEnabled());
+  });
+
+  it('returns to the first page when the region filter changes', async () => {
+    await renderBuckets(120);
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Filter buckets by region' }), {
+      target: { value: S3Region.UsEast1 },
+    });
+
+    expect(range()).toBe('Showing 1–50 of 120');
+  });
+
+  it('returns to the first page when the sort changes', async () => {
+    await renderBuckets(120);
+    fireEvent.click(screen.getByTestId('listing-pager-next'));
+
+    fireEvent.click(screen.getByRole('button', { name: /^Name/ }));
+
+    expect(range()).toBe('Showing 1–50 of 120');
+  });
+});
+
 describe('BucketsPage storage line', () => {
   beforeEach(() => {
     vi.clearAllMocks();

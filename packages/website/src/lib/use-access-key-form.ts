@@ -65,6 +65,8 @@ export function useAccessKeyForm({
   const [customDate, setCustomDate] = useState<string | null>(null);
   const [chosenKeyType, setKeyType] = useState<AccessKey['type']>('principal');
   const [creating, setCreating] = useState(false);
+  // Errors for a missing answer wait for the first submit, so an empty form does not open in red
+  const [submitAttempted, setSubmitAttempted] = useState(false);
 
   const prevRegionRef = useRef(region);
   useEffect(() => {
@@ -98,7 +100,24 @@ export function useAccessKeyForm({
     expiresAt,
   });
   const schema = keyType === 'principal' ? CreatePrincipalAccessKeySchema : CreateAccessKeySchema;
-  const canSubmit = !creating && schema.safeParse(request).success;
+  // Custom expiry with no date would otherwise pass as `null`, which means never expires
+  const missingCustomDate = expiration === 'custom' && !customDate;
+  const isValid = schema.safeParse(request).success && !missingCustomDate;
+  const canSubmit = !creating && isValid;
+  const missingFieldErrors = getMissingFieldMessages({
+    keyName,
+    missingBuckets:
+      keyType === 'service' && bucketScope === 'specific' && selectedBuckets.length === 0,
+    missingCustomDate,
+  });
+  const fieldErrors: MissingFieldMessages = submitAttempted ? missingFieldErrors : {};
+  const refusedFields: Record<AccessKeyFormField, boolean> = {
+    // Asked of the name alone, since the whole schema stops at a bad name and hides the rest
+    keyName: !schema.shape.keyName.safeParse(keyName).success,
+    permissions: keyType === 'service' && permissions.length === 0,
+    buckets: !!missingFieldErrors.buckets,
+    customDate: missingCustomDate,
+  };
 
   function handlePermissionsChange(newPermissions: AccessKeyPermission[]) {
     setPermissions(newPermissions);
@@ -119,6 +138,7 @@ export function useAccessKeyForm({
     setCustomDate(null);
     setKeyType('principal');
     setCreating(false);
+    setSubmitAttempted(false);
   }
 
   const createKeyMutation = useMutation({
@@ -145,6 +165,20 @@ export function useAccessKeyForm({
 
   function handleSubmit(e?: { preventDefault(): void }) {
     e?.preventDefault();
+    if (creating) return;
+    setSubmitAttempted(true);
+    if (!isValid) {
+      // Each refused field says why underneath; focus goes to the first, as on Create bucket
+      const firstRefused = FIELD_ORDER.find((field) => refusedFields[field]);
+      if (firstRefused) {
+        document.getElementById(FIELD_IDS[firstRefused])?.focus();
+        return;
+      }
+      // Anything else the schema refuses has no field to say it under, so a toast does
+      const issue = schema.safeParse(request).error?.issues[0];
+      if (issue) toast.error(issue.message);
+      return;
+    }
     createKeyMutation.mutate(request);
   }
 
@@ -174,8 +208,43 @@ export function useAccessKeyForm({
     schema,
     creating,
     canSubmit,
+    /** What is missing, said under each field once a submit has been tried. */
+    fieldErrors,
     handleSubmit,
     reset,
+  };
+}
+
+/** A field left empty that the form needs, and what to say under it. */
+export interface MissingFieldMessages {
+  keyName?: string;
+  buckets?: string;
+  customDate?: string;
+}
+
+/** A field a submit can be refused over. */
+type AccessKeyFormField = 'keyName' | 'permissions' | 'buckets' | 'customDate';
+
+/** The element each refused field sends focus to. */
+export const FIELD_IDS: Record<AccessKeyFormField, string> = {
+  keyName: 'key-name',
+  permissions: 'key-permissions',
+  buckets: 'key-buckets',
+  customDate: 'key-expiry-date',
+};
+
+/** Top to bottom, as the form shows them, so focus goes to the first one a reader meets. */
+const FIELD_ORDER: AccessKeyFormField[] = ['keyName', 'permissions', 'buckets', 'customDate'];
+
+function getMissingFieldMessages(fields: {
+  keyName: string;
+  missingBuckets: boolean;
+  missingCustomDate: boolean;
+}): MissingFieldMessages {
+  return {
+    keyName: fields.keyName.trim() ? undefined : 'Enter a key name.',
+    buckets: fields.missingBuckets ? 'Select at least one bucket.' : undefined,
+    customDate: fields.missingCustomDate ? 'Pick an expiry date.' : undefined,
   };
 }
 

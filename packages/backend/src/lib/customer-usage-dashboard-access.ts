@@ -1,4 +1,4 @@
-// The IAM the Customer Usage Dashboard needs to change a trial.
+// Identity policy and trust for the Customer Usage Dashboard role.
 //
 // The dashboard, running on Vercel, assumes one role through the account's
 // existing Vercel OIDC provider — the same provider the s3-auditbroker roles
@@ -6,6 +6,10 @@
 // trust is this constant data plus the provider ARN looked up at deploy time.
 // Nothing here reads deploy-time environment variables, so a deploy that
 // forgets a variable cannot replace the trust with a placeholder.
+//
+// customerUsageDashboardInlinePolicy invokes one function. sst.config.ts
+// attaches it to TrialLimitChange on staging and production, and also to
+// ContractConversion on production.
 
 export const CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM = 'filecoin-foundations-projects';
 

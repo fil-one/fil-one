@@ -140,11 +140,7 @@ export default $config({
     // transactional mail still reaches it (lib/sendgrid-marketing.ts).
     const sendGridMarketingGroupId =
       isStaging || isProduction ? new sst.Secret('SendGridMarketingGroupId') : undefined;
-    // The public key SendGrid's signed Event Webhook is verified with
-    // (handlers/sendgrid-webhook.ts).
-    const sendGridWebhookPublicKey =
-      isStaging || isProduction ? new sst.Secret('SendGridWebhookPublicKey') : undefined;
-    // What the marketing email toggle and the SendGrid webhook need: the
+    // What the marketing email toggle needs: the
     // marketing list and group in SendGrid, and the consent record in Attio.
     const marketingPreferenceLinks = [
       ...(sendGridApiKey ? [sendGridApiKey] : []),
@@ -1107,13 +1103,21 @@ export default $config({
     // in-app card form refuse every manual row whether or not this is true.
     const contractCardSetupEnabled = 'false';
 
-    // Keyed by stage. Production is a literal false and an empty allowlist,
-    // so a stage variable cannot turn apply, card conversion, or approval on.
-    // Other stages are false too until a sandbox rehearsal changes this file.
-    // Production approval and release stay empty until Dom's dashboard actor
-    // id is written into the production approver entry. Do not invent that id.
+    // Keyed by stage. Every flag and list is a literal in this file, so a
+    // stage variable cannot turn apply or card conversion on, or change who
+    // may request, approve, or comp. Apply and card stay off. A production
+    // request has to be Dominick's dashboard actor id, the normalized
+    // @fil.org email the dashboard sends. Approval and release are Dominick
+    // and James. Comp stays empty. Other stages stay closed until a sandbox
+    // rehearsal changes this file.
     const contractConversionStage = isProduction
-      ? { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' }
+      ? {
+          apply: 'false',
+          card: 'false',
+          allowlist: 'dominick@fil.org',
+          approvers: 'dominick@fil.org,james@fil.org',
+          comp: '',
+        }
       : { apply: 'false', card: 'false', allowlist: '', approvers: '', comp: '' };
     const contractConversionApplyEnabled = contractConversionStage.apply;
     const contractCardConversionEnabled = contractConversionStage.card;
@@ -1221,9 +1225,10 @@ export default $config({
       dlq: { queue: stripeEventDlq.arn, retry: 3 },
     });
 
-    // Invoke-only. No URL and not in the route manifest. The dashboard role is
-    // not granted invoke here; that stays a separate approval. Apply is off
-    // until CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
+    // Invoke-only. No URL and not in the route manifest. The production
+    // dashboard role grants invoke in its identity policy; this function has
+    // no lambda.Permission. Apply stays off until
+    // CONTRACT_CONVERSION_APPLY_ENABLED is true. BillingTable is not
     // linked: the actions below are the whole grant. UserInfoTable is not
     // linked either. Tenant sync reads the profile through USER_INFO_TABLE_NAME,
     // and the conversion's own fence is a ConditionCheck. StripeSecretKey is
@@ -1291,38 +1296,6 @@ export default $config({
     // Subscribed by ARN so the worker keeps the logging and defaults createFn
     // applies. One event at a time, so a failure redelivers only that event.
     stripeEventQueue.subscribe(stripeEventWorker.arn, { batch: { size: 1 } });
-
-    // ── Marketing consent changes (SendGrid webhook → FIFO queue → worker) ──
-    // The webhook verifies SendGrid's signature, queues each marketing
-    // unsubscribe or resubscribe and returns 200, so a large batch never has
-    // to finish its Attio writes within one request. The worker records each
-    // change in Attio. See packages/backend/src/lib/marketing-consent-queue.ts.
-    const marketingConsentDlq = new sst.aws.Queue('MarketingConsentDlq', {
-      fifo: true,
-      // The SQS maximum, 14 days rather than the default 4. SendGrid has its
-      // 200 and will not redeliver, so a change parked here is the only copy.
-      transform: { queue: { messageRetentionSeconds: 14 * 24 * 60 * 60 } },
-    });
-
-    // FIFO so the message group (the address) admits one in-flight change per
-    // person: two changes cannot race on Attio's read and write.
-    const marketingConsentQueue = new sst.aws.Queue('MarketingConsentQueue', {
-      fifo: true,
-      // Six times the worker's timeout, AWS's guidance for a queue driving a
-      // Lambda, so SQS never redelivers a change still in progress.
-      visibilityTimeout: '3 minutes',
-      dlq: { queue: marketingConsentDlq.arn, retry: 3 },
-    });
-
-    const marketingConsentWorker = createFn('MarketingConsentWorker', {
-      handler: 'packages/backend/src/jobs/marketing-consent-worker.handler',
-      // An Attio read, then an Attio write, each limited to five seconds.
-      link: [...(attioApiKey ? [attioApiKey] : []), marketingConsentQueue],
-      environment: { FILONE_STAGE: $app.stage },
-      timeout: '30 seconds',
-    });
-    // One change at a time, so a failure redelivers only that change.
-    marketingConsentQueue.subscribe(marketingConsentWorker.arn, { batch: { size: 1 } });
 
     // ── Routes ───────────────────────────────────────────────────────
     // The manifest is the route list: every entry becomes a Lambda and an API
@@ -1616,8 +1589,8 @@ export default $config({
       'get-preferences': {
         extraLink: marketingPreferenceLinks,
       },
-      // Up to four calls, each limited to five seconds: turning it on reads and
-      // writes Attio, then clears the SendGrid suppression and adds the contact.
+      // Up to four steps, each limited to five seconds: turning it on reads and
+      // writes Attio, then clears the SendGrid suppressions and adds the contact.
       // Room to spare above 20 seconds, under API Gateway's 30.
       'update-preferences': {
         timeout: '25 seconds',
@@ -1782,16 +1755,6 @@ export default $config({
         },
         permissions: [
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
-        ],
-      },
-      // Verifies the batch and queues its marketing group changes, one SQS call
-      // per ten; the MarketingConsentWorker writes them to Attio.
-      'sendgrid-webhook': {
-        timeout: '30 seconds',
-        extraLink: [
-          marketingConsentQueue,
-          ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
-          ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
         ],
       },
       // Console forms: a session instead of a spam check. Saved to Attio, then
@@ -2347,8 +2310,10 @@ export default $config({
     // the s3-auditbroker roles, so a personal stage never writes a trust and
     // a missing provider fails the deploy instead of substituting one.
     // Production trusts only the production deployment. There is no
-    // lambda.Permission: the role and the function are in the same account,
-    // and the identity policy above is what allows the invoke.
+    // lambda.Permission: the role and the functions are in the same account,
+    // and the identity policies below are what allow the invoke. Both stages
+    // keep the trial-limit policy. Production also invokes ContractConversion.
+    // Apply and card stay off.
     let customerUsageDashboardRoleArn: $util.Output<string> | undefined;
     if (isStaging || isProduction) {
       const claimPrefix = `oidc.vercel.com/${CUSTOMER_USAGE_DASHBOARD_VERCEL_TEAM}`;
@@ -2380,6 +2345,18 @@ export default $config({
             name: 'invoke-trial-limit-change',
             policy: $jsonStringify(customerUsageDashboardInlinePolicy(trialLimitChange.arn)),
           },
+          // Staging keeps only the trial-limit policy. Production adds invoke
+          // of ContractConversion and leaves that policy unchanged.
+          ...(stageName === 'production'
+            ? [
+                {
+                  name: 'invoke-contract-conversion',
+                  policy: $jsonStringify(
+                    customerUsageDashboardInlinePolicy(contractConversion.arn),
+                  ),
+                },
+              ]
+            : []),
         ],
       });
       customerUsageDashboardRoleArn = customerUsageDashboardRole.arn;

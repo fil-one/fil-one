@@ -22,6 +22,11 @@ import { InfoAside } from '../components/InfoAside';
 import { Input } from '../components/Input';
 import { RegionSelect } from '../components/RegionSelect';
 import { useAvailableRegions } from '../lib/use-available-regions.js';
+import { prefetchNewBucketPage } from '../lib/bucket-page-queries.js';
+import { useBusyModal, wait } from '../lib/use-busy-modal.js';
+import { useIsMounted } from '../lib/use-is-mounted.js';
+import { useKeyActionScope } from '../lib/use-key-scope.js';
+import { CreatingBucketModal } from '../components/CreatingBucketModal';
 import { ObjectSettingsFields } from '../components/ObjectSettingsFields';
 import { useToast } from '../components/Toast';
 
@@ -66,6 +71,13 @@ const TAKEN_NAME_MESSAGE = 'This name is already taken. Try another.';
 // stays open long enough to read, like the delete flow's "bucket is not empty" toast.
 const CONFIGURATION_FAILED_TOAST_DURATION_MS = 12_000;
 
+// A create that answers within `showAfterMs` opens the new bucket with no modal at all
+const CREATING_MODAL_TIMING = { showAfterMs: 400, minVisibleMs: 700, slowAfterMs: 4000 };
+
+// The new bucket page's data is loaded behind the modal for at most this long; past it the
+// page opens anyway and loads what is missing itself.
+const PREFETCH_LIMIT_MS = 1500;
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -76,6 +88,9 @@ export function CreateBucketPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const availableRegions = useAvailableRegions();
+  const { mayList: mayListKeys } = useKeyActionScope();
+  const creatingModal = useBusyModal(CREATING_MODAL_TIMING);
+  const isMounted = useIsMounted();
 
   // Bucket fields
   const [bucketName, setBucketName] = useState('');
@@ -153,6 +168,8 @@ export function CreateBucketPage() {
   }
 
   async function handleSubmit() {
+    // The button keeps its look while the request is out, so a second click is ignored here
+    if (creating) return;
     // The button stays enabled on an empty form, so the refusal is said where the name goes
     if (!bucketName.trim()) return refuseName('Enter a bucket name.');
 
@@ -181,13 +198,25 @@ export function CreateBucketPage() {
     setCreating(true);
     let createdBucketName: string;
     try {
-      const { bucket } = await apiRequest<CreateBucketResponse>('/buckets', {
-        method: 'POST',
-        body: JSON.stringify(parsed.data),
+      createdBucketName = await creatingModal.run(async () => {
+        const { bucket } = await apiRequest<CreateBucketResponse>('/buckets', {
+          method: 'POST',
+          body: JSON.stringify(parsed.data),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.buckets });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.usage });
+        // The modal stays while the new bucket's page loads, so the page opens complete
+        await Promise.race([
+          prefetchNewBucketPage(queryClient, {
+            bucketName: bucket.bucketName,
+            region,
+            versioning: parsed.data.versioning,
+            mayListKeys,
+          }),
+          wait(PREFETCH_LIMIT_MS),
+        ]);
+        return bucket.bucketName;
       });
-      createdBucketName = bucket.bucketName;
-      void queryClient.invalidateQueries({ queryKey: queryKeys.buckets });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.usage });
     } catch (err) {
       reportCreateFailure(err);
       setCreating(false);
@@ -196,6 +225,8 @@ export function CreateBucketPage() {
 
     toast.success('Bucket created successfully');
     setCreating(false);
+    // A user who left while the create was out stays where they went; the toast tells them
+    if (!isMounted()) return;
     // The new bucket opens on its empty state, which offers the API key as the next step
     void navigate({
       to: '/buckets/$bucketName',
@@ -321,8 +352,8 @@ export function CreateBucketPage() {
               id="create-bucket-submit-button"
               variant="primary"
               size="lg"
-              loading={creating}
-              loadingLabel="Creating bucket"
+              // No spinner: a create slow enough to notice is covered by the modal below
+              aria-busy={creating || undefined}
               onClick={handleSubmit}
             >
               Create bucket
@@ -341,6 +372,12 @@ export function CreateBucketPage() {
           ]}
         />
       </div>
+
+      <CreatingBucketModal
+        open={creatingModal.open}
+        slow={creatingModal.slow}
+        onClosed={creatingModal.onClosed}
+      />
     </div>
   );
 }
