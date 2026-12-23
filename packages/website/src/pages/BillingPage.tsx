@@ -41,7 +41,7 @@ export function BillingPage() {
       }
       fallback={
         <PageLayout title="Billing" description={BILLING_DESCRIPTION}>
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 text-sm text-zinc-600">
+          <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600">
             Billing is managed by your organization&rsquo;s owners and admins. Ask one of them for
             plan or invoice details.
           </div>
@@ -56,7 +56,7 @@ export function BillingPage() {
 function BillingSection({ children, rail }: { children: React.ReactNode; rail?: React.ReactNode }) {
   return (
     <PageLayout title="Billing" headingId="billing-heading" description={BILLING_DESCRIPTION}>
-      <div className="flex flex-col gap-8 lg:flex-row lg:gap-10">
+      <div className="flex flex-col gap-6 lg:flex-row">
         {/* Capped, unlike the table pages. Every row here is a label on
           the left and a figure on the right, and on a wide screen an uncapped
           card put 1700px between the two: the eye loses the pair. Tables earn
