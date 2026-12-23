@@ -56,6 +56,7 @@ export interface TrialDates {
   trialStartedAt?: string | undefined;
   trialEndsAt: string;
   gracePeriodEndsAt?: string | undefined;
+  canceledAt?: string | undefined;
 }
 
 export interface DueTrialReminder {
@@ -122,17 +123,22 @@ function buildSchedule(dates: TrialDates): ScheduledReminder[] {
 
   switch (dates.subscriptionStatus) {
     case SubscriptionStatus.Trialing:
-      // Before the trial ends, the trial-phase emails. After it, a row Stripe
-      // has not moved yet is in its grace period in all but name.
+      // Before the trial ends, the trial-phase emails. After it, the row is in
+      // its grace period in all but name until the console or the grace-period
+      // enforcer moves it: Stripe's own trial runs to the end of the grace.
       return [
         ...getTrialPhaseReminders(trialStart, trialEnds),
         ...getGraceReminders(trialEnds, graceEnds),
       ];
     case SubscriptionStatus.GracePeriod:
-      return isTrialGrace(trialEnds, graceEnds) ? getGraceReminders(trialEnds, graceEnds) : [];
+      return isTrialGrace(dates, trialEnds, graceEnds)
+        ? getGraceReminders(trialEnds, graceEnds)
+        : [];
     case SubscriptionStatus.Canceled:
-      // Canceled by the grace-period enforcer once the trial's grace ran out.
-      return isTrialGrace(trialEnds, graceEnds)
+      // Canceled by the grace-period enforcer once the trial's grace ran out. It leaves the
+      // grace end on the row; a webhook that writes `canceled` removes it, as when a later
+      // attempt to subscribe expires unpaid, and that is not the trial ending again.
+      return dates.gracePeriodEndsAt && isTrialGrace(dates, trialEnds, graceEnds)
         ? [
             {
               reminder: 'disabled',
@@ -170,8 +176,8 @@ function getGraceReminders(trialEnds: number, graceEnds: number): ScheduledRemin
     sentKey: buildDeadlineKey('grace_ending', graceEnds),
     dueAt: graceEnds - 48 * HOUR_MS,
   };
-  // A trial canceled in its last days has a grace period that ends within 48 hours of the
-  // trial: the final notice is then the only one worth sending, and it goes out first.
+  // A trial canceled early has a grace period that ends before the trial would have, or
+  // within 48 hours after: the final notice is then the only one worth sending.
   if (graceEnding.dueAt <= trialEnds) return [graceEnding];
   return [
     {
@@ -199,12 +205,15 @@ export function getGraceEndsAt(
  * stripe-event-worker.ts), so that paying org keeps it on its row and must not
  * be told its trial ended when its paid plan is canceled.
  *
- * A trial's grace ends 7 days after the trial at the latest (`getGraceWindow` in
- * stripe-event-worker.ts); a paid plan's starts later and lasts 30. Compared in
- * whole seconds, because the webhook drops the milliseconds of `trialEndsAt` and
- * the grace end may have been set before it did.
+ * A trial's grace ends 7 days after the trial or 7 days after the cancel,
+ * whichever is first (`getGraceWindow` in stripe-event-worker.ts); a paid plan's
+ * lasts 30 days from the cancel. Compared in whole seconds, because the webhook
+ * drops the milliseconds of `trialEndsAt` and the grace end may have been set
+ * before it did.
  */
-function isTrialGrace(trialEnds: number, graceEnds: number): boolean {
-  const latestTrialGraceEnd = trialEnds + TRIAL_GRACE_DAYS * DAY_MS;
+function isTrialGrace(dates: TrialDates, trialEnds: number, graceEnds: number): boolean {
+  const canceledAt = dates.canceledAt ? Date.parse(dates.canceledAt) : Number.NaN;
+  const graceStart = Number.isNaN(canceledAt) ? trialEnds : Math.min(trialEnds, canceledAt);
+  const latestTrialGraceEnd = graceStart + TRIAL_GRACE_DAYS * DAY_MS;
   return Math.floor(graceEnds / 1000) <= Math.floor(latestTrialGraceEnd / 1000);
 }

@@ -186,8 +186,11 @@ async function getRecipients(candidate: Candidate, reminder: TrialReminder): Pro
 
   const recipients: Recipient[] = [];
   for (const userId of userIds) {
-    const email = (await readUserProfile(userId))?.email;
-    if (email) recipients.push({ userId, email });
+    const profile = await readUserProfile(userId);
+    // A failed read, already logged. Stops this org before the claim, so the next run tries
+    // again rather than leaving this person out for good.
+    if (!profile) throw new Error(`Could not read the profile of ${userId}`);
+    if (profile.email) recipients.push({ userId, email: profile.email });
   }
   return recipients;
 }
@@ -237,8 +240,8 @@ function toCandidate(
   record: Record<string, unknown>,
   owner: ScannedSubscription,
 ): Candidate | undefined {
-  // The trial's owner is who the emails go to; `scanSubscriptions` has already
-  // warned about a row with none.
+  // Whoever started the trial. `scanSubscriptions` has already warned about a
+  // row with none.
   if (!owner.userId) return undefined;
   if (typeof record.trialEndsAt !== 'string' || typeof record.subscriptionStatus !== 'string') {
     return undefined;
@@ -252,6 +255,7 @@ function toCandidate(
     trialStartedAt: typeof record.trialStartedAt === 'string' ? record.trialStartedAt : undefined,
     gracePeriodEndsAt:
       typeof record.gracePeriodEndsAt === 'string' ? record.gracePeriodEndsAt : undefined,
+    canceledAt: typeof record.canceledAt === 'string' ? record.canceledAt : undefined,
     sent: toSet(record.trialRemindersSent),
     trialCaps: getTrialCapLimits({
       trialStorageLimitBytes: toNumber(record.trialStorageLimitBytes),

@@ -184,7 +184,7 @@ const TEMPLATES: Record<TrialReminder, (l: Links, facts: Facts) => TrialEmail> =
         `Download your data. Your trial includes ${egressCap} of downloads, and on a paid plan egress is $0. Compare that with what your current provider charges for the same transfer.`,
       ),
       buildParagraph(
-        `Run the numbers. Storage is ${STORAGE_PRICE}, flat. `,
+        `Run the numbers. Storage is ${STORAGE_PRICE}, with a $5.99/month minimum. `,
         buildInlineLink('Our pricing page', PRICING_URL),
         ' has a side-by-side comparison.',
       ),

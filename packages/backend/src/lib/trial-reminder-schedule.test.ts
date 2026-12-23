@@ -74,6 +74,7 @@ describe('getDueTrialReminder', () => {
     const extendedCanceled: TrialDates = {
       ...extended,
       subscriptionStatus: SubscriptionStatus.Canceled,
+      gracePeriodEndsAt: new Date(NEW_END + 7 * DAY).toISOString(),
     };
 
     it.each([
@@ -130,7 +131,7 @@ describe('getDueTrialReminder', () => {
   });
 
   it.each([
-    ['still trialing, before Stripe moves it', trialing],
+    ['still trialing, before the enforcer moves it', trialing],
     ['in its grace period', inGrace],
   ])('sends trial_ended once the trial ends on a row %s', (_, dates) => {
     expect(getDueName(dates, none, TRIAL_ENDS + HOUR)).toBe('trial_ended');
@@ -170,6 +171,13 @@ describe('getDueTrialReminder', () => {
     expect(getDueName(canceled, none, GRACE_ENDS + 9 * HOUR)).toBe('disabled');
   });
 
+  it('sends no second disabled once a failed attempt to subscribe removes the grace end', () => {
+    const { gracePeriodEndsAt: _, ...withoutGraceEnd } = inGrace;
+    const canceled = { ...withoutGraceEnd, subscriptionStatus: SubscriptionStatus.Canceled };
+
+    expect(getDueName(canceled, none, GRACE_ENDS + HOUR)).toBeUndefined();
+  });
+
   it('sends nothing to an org that upgraded', () => {
     const active = {
       ...trialing,
@@ -194,6 +202,36 @@ describe('getDueTrialReminder', () => {
 
       expect(getDueName(paidCanceled, none, paidGraceEnds + HOUR)).toBeUndefined();
     });
+  });
+
+  it('sends nothing for a grace period that ends a second later than a trial can', () => {
+    const dates: TrialDates = {
+      ...inGrace,
+      gracePeriodEndsAt: new Date(GRACE_ENDS + 1000).toISOString(),
+    };
+
+    expect(getDueName(dates, none, GRACE_ENDS - 47 * HOUR)).toBeUndefined();
+  });
+
+  it('sends nothing for a paid plan canceled so early that its grace ends with the trial', () => {
+    // Paid and canceled on day 5, so its 30 days end inside the trial's own grace period
+    const dates: TrialDates = {
+      ...inGrace,
+      canceledAt: new Date(START + 5 * DAY).toISOString(),
+      gracePeriodEndsAt: new Date(START + 35 * DAY).toISOString(),
+    };
+
+    expect(getDueName(dates, none, TRIAL_ENDS + HOUR)).toBeUndefined();
+  });
+
+  it('sends grace_ending to a trial canceled early, 48 hours before its own grace ends', () => {
+    const dates: TrialDates = {
+      ...inGrace,
+      canceledAt: new Date(START + 5 * DAY).toISOString(),
+      gracePeriodEndsAt: new Date(START + 12 * DAY).toISOString(),
+    };
+
+    expect(getDueName(dates, none, START + 10 * DAY + HOUR)).toBe('grace_ending');
   });
 
   it('still sends grace_ending when the webhook drops the milliseconds of the trial end', () => {

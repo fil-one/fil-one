@@ -327,6 +327,24 @@ describe('sendTrialReminders', () => {
     });
   });
 
+  it("claims nothing when one Owner's profile cannot be read, so the next run retries", async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    mockListMembers.mockResolvedValue([
+      { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
+      { orgId: 'org-1', userId: 'other-owner', role: OrgRole.Owner },
+    ]);
+    mockReadUserProfile
+      .mockResolvedValueOnce({ email: 'any-owner@example.com' })
+      .mockResolvedValueOnce(undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const summary = await sendTrialReminders(TRIAL_ENDED);
+
+    expect(summary).toMatchObject({ failed: 1, outcomes: {} });
+    expect(getUpdates()).toHaveLength(0);
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
+  });
+
   it('sends a trial-phase email to the Owners once the member who started the trial has left', async () => {
     ddbMock
       .on(ScanCommand)
