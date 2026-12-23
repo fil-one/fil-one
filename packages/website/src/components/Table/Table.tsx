@@ -11,11 +11,15 @@ export function Table({ className, containerStyle, ...props }: TableProps) {
   return (
     <div
       data-slot="table-container"
-      className="relative w-full overflow-x-auto rounded-lg border border-zinc-200 bg-white focus-visible:brand-outline"
+      className="relative w-full overflow-x-auto rounded-lg border border-table-border bg-table-background focus-visible:brand-outline"
       style={containerStyle}
       tabIndex={0}
     >
-      <table data-slot="table" className={clsx('min-w-full', className)} {...props} />
+      <table
+        data-slot="table"
+        className={clsx('min-w-full text-table-foreground', className)}
+        {...props}
+      />
     </div>
   );
 }
@@ -65,7 +69,7 @@ function TableRow({ selected, onActivate, className, onClick, ...props }: TableR
       data-slot="table-row"
       data-selected={selected ? '' : undefined}
       className={clsx(
-        'border-b border-zinc-100 transition-colors last:border-0 hover:bg-zinc-50',
+        'border-b border-table-row-border transition-colors last:border-0 hover:bg-table-row-hover',
         onActivate && 'cursor-pointer',
         className,
         selected && 'bg-(--color-row-selected) hover:bg-(--color-row-selected)',
@@ -146,7 +150,7 @@ function TableHead({
       data-slot="table-head"
       aria-sort={onSort ? (sortDirection ? ARIA_SORT[sortDirection] : 'none') : undefined}
       className={clsx(
-        'border-b border-zinc-200 bg-zinc-50 px-4 py-3 text-left text-xs font-medium text-zinc-600 whitespace-nowrap',
+        'border-b border-table-border bg-table-head-background px-4 py-3 text-left text-xs font-medium text-table-foreground-muted whitespace-nowrap',
         sticky && 'sticky top-0',
         className,
       )}
@@ -156,7 +160,7 @@ function TableHead({
         <button
           type="button"
           onClick={onSort}
-          className="group -mx-1 flex items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:text-zinc-900 focus-visible:brand-outline"
+          className="group -mx-1 flex items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:bg-head-button-background hover:text-table-foreground focus-visible:brand-outline"
         >
           {children}
           <SortIcon direction={sortDirection} />
