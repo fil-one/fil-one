@@ -1,11 +1,15 @@
-import { CaretDownIcon, CaretRightIcon, ScrollIcon } from '@phosphor-icons/react/dist/ssr';
+import {
+  CaretDownIcon,
+  CaretRightIcon,
+  ScrollIcon,
+  WarningCircleIcon,
+} from '@phosphor-icons/react/dist/ssr';
 import { getAuditEventTypeLabel } from '@filone/shared';
 import type { AuditEvent } from '@filone/shared';
 
 import { Alert } from './Alert';
 import { Button } from './Button';
 import { EmptyStateCard } from './EmptyStateCard';
-import { StateCard } from './StateCard';
 import { Table } from './Table';
 import { TableSkeleton } from './Table/TableSkeleton.js';
 import { errorMessageOf } from '../lib/api.js';
@@ -69,10 +73,12 @@ export function AuditLogTable({
 
   if (error !== undefined && !events) {
     return (
-      <StateCard border="solid">
-        <p className="mb-1 text-sm font-medium text-zinc-900">The audit log could not be loaded.</p>
-        <p className="text-sm text-zinc-500">{errorMessageOf(error, 'Try again in a moment.')}</p>
-      </StateCard>
+      <EmptyStateCard
+        icon={WarningCircleIcon}
+        iconColor="red"
+        title="The audit log could not be loaded."
+        description={errorMessageOf(error, 'Try again in a moment.')}
+      />
     );
   }
 
