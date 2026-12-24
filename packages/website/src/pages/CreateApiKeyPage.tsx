@@ -64,10 +64,10 @@ export function CreateApiKeyPage() {
         </div>
 
         {/* Two columns once both fit beside the app sidebar; stacked below that */}
-        <div className="flex flex-col gap-6 xl:flex-row xl:gap-10">
+        <div className="flex flex-col gap-6 xl:flex-row">
           {/* Left: form */}
           <Card className="w-full max-w-[520px] shrink-0">
-            <form onSubmit={form.handleSubmit} className="flex flex-col gap-5">
+            <form onSubmit={form.handleSubmit} className="flex flex-col gap-4">
               <AccessKeyFormFields
                 form={form}
                 region={region}
