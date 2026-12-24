@@ -269,7 +269,7 @@ function BucketsSection({
 }
 
 function PermissionList({ children }: { children: React.ReactNode }) {
-  return <ul className="flex flex-col gap-2.5">{children}</ul>;
+  return <ul className="flex flex-col gap-2">{children}</ul>;
 }
 
 function ServiceKeyPermissions({ accessKey }: { accessKey: ServiceAccessKey }) {

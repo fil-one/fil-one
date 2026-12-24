@@ -184,7 +184,7 @@ export function PaymentForm({
 
         <div className="flex flex-col gap-4">
           {/* Card Number */}
-          <div className="flex flex-col gap-2.5">
+          <div className="flex flex-col gap-2">
             <Label>Card number</Label>
             <div className={STRIPE_FIELD_CLASS}>
               <CardNumberElement
@@ -196,13 +196,13 @@ export function PaymentForm({
 
           {/* Expiry + CVC */}
           <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-2">
               <Label>Expiry</Label>
               <div className={STRIPE_FIELD_CLASS}>
                 <CardExpiryElement options={ELEMENT_OPTIONS} />
               </div>
             </div>
-            <div className="flex flex-col gap-2.5">
+            <div className="flex flex-col gap-2">
               <Label>CVC</Label>
               <div className={STRIPE_FIELD_CLASS}>
                 <CardCvcElement options={ELEMENT_OPTIONS} />
