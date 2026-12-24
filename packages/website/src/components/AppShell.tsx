@@ -1,102 +1,33 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Transition } from '@headlessui/react';
-import {
-  GearIcon,
-  ListIcon,
-  XIcon,
-  SignOutIcon,
-  SidebarSimpleIcon,
-} from '@phosphor-icons/react/dist/ssr';
+import { ListIcon, XIcon, SidebarSimpleIcon } from '@phosphor-icons/react/dist/ssr';
 import { useQuery } from '@tanstack/react-query';
 import { SubscriptionStatus } from '@filone/shared';
-import { BaseLink } from './BaseLink.js';
 import { SidebarNav } from './SidebarNav';
 import { Banner } from './Banner';
-import { UserAvatar } from './UserAvatar';
+import { UserMenu } from './UserMenu.js';
 import { onSwitchingOrgChange } from '../lib/active-org.js';
 import { OrgSwitcherMenu } from './OrgSwitcherMenu';
 import { IconButton } from './IconButton';
 import { ReportBugButton } from './ReportBugButton';
 import { StatusIndicator } from './StatusIndicator';
-import { MENU_FADE } from './menu-fade.js';
-import { getUsage, getBilling, getMe, logout } from '../lib/api';
+import { getUsage, getBilling, getMe } from '../lib/api';
 import { monogramFromName } from '../lib/monogram.js';
 import { queryKeys, USAGE_STALE_TIME } from '../lib/query-client.js';
 import { useHasPermission } from '../lib/use-permissions.js';
 import { daysUntil, pluralizeDays } from '../lib/time.js';
 
 function MobileUserMenu() {
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
   const { data: me } = useQuery({ queryKey: queryKeys.me, queryFn: () => getMe() });
-
   const displayName = me?.name || me?.email || 'User';
-  const initial = monogramFromName(displayName);
-
-  useEffect(() => {
-    if (!open) return;
-    function handleMouseDown(e: MouseEvent) {
-      if (
-        menuRef.current &&
-        !menuRef.current.contains(e.target as Node) &&
-        buttonRef.current &&
-        !buttonRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleMouseDown);
-    return () => document.removeEventListener('mousedown', handleMouseDown);
-  }, [open]);
 
   return (
-    <div className="relative">
-      <button
-        ref={buttonRef}
-        id="mobile-user-menu-button"
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-label={`User menu for ${displayName}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-        className="flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
-      >
-        <UserAvatar src={me?.picture} initial={initial} />
-      </button>
-      <Transition
-        as="div"
-        show={open}
-        ref={menuRef}
-        role="menu"
-        className={`absolute left-0 top-12 z-50 w-52 rounded-lg border border-zinc-200 bg-white p-1 shadow-md ${MENU_FADE}`}
-      >
-        <div className="px-3 py-2">
-          <p className="truncate text-sm font-medium text-zinc-900">{displayName}</p>
-          {me?.orgName && <p className="truncate text-xs text-zinc-500">{me.orgName}</p>}
-        </div>
-        <div className="my-1 border-t border-zinc-100" />
-        <BaseLink
-          href="/settings"
-          role="menuitem"
-          onClick={() => setOpen(false)}
-          className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-        >
-          <GearIcon size={18} className="flex-shrink-0 text-zinc-400" />
-          Settings
-        </BaseLink>
-        <button
-          type="button"
-          role="menuitem"
-          id="mobile-user-menu-logout-button"
-          onClick={logout}
-          className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-sm text-zinc-600 transition-colors duration-150 hover:bg-zinc-100 focus-visible:bg-zinc-100 focus-visible:outline-none"
-        >
-          <SignOutIcon size={18} className="flex-shrink-0 text-zinc-400" />
-          Log out
-        </button>
-      </Transition>
-    </div>
+    <UserMenu
+      variant="topBar"
+      src={me?.picture}
+      initial={monogramFromName(displayName)}
+      displayName={displayName}
+      orgName={me?.orgName}
+    />
   );
 }
 
