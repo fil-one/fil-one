@@ -33,7 +33,7 @@ export function AuditPage() {
       <RequirePermission
         permission="audit.view"
         fallback={
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 text-sm text-zinc-600">
+          <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600">
             The audit log is available to your organization&rsquo;s owners and admins.
           </div>
         }
