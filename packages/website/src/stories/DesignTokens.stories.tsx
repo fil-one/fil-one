@@ -78,6 +78,16 @@ function SemanticSwatch({
 
 // ─── Section components ──────────────────────────────────────────────────────
 
+const STATUS_ROLES = [
+  'surface',
+  'surface-strong',
+  'border',
+  'dot',
+  'accent',
+  'solid',
+  'foreground',
+];
+
 function ColorTokens() {
   return (
     <>
@@ -135,11 +145,19 @@ function ColorTokens() {
         </div>
       </Section>
 
-      <Section title="Semantic Colors">
-        <div className="grid grid-cols-3 gap-4 sm:grid-cols-4">
-          <ColorSwatch variable="--color-icon-success" label="icon-success" />
-          <ColorSwatch variable="--color-brand-error" label="brand-error" />
-          <ColorSwatch variable="--color-brand-error-dark" label="brand-error-dark" />
+      <Section title="Status colors">
+        <div className="flex flex-col gap-6">
+          {['success', 'warning', 'error', 'info'].map((status) => (
+            <div key={status} className="grid grid-cols-3 gap-4 sm:grid-cols-7">
+              {STATUS_ROLES.map((role) => (
+                <ColorSwatch
+                  key={role}
+                  variable={`--color-${status}-${role}`}
+                  label={`${status}-${role}`}
+                />
+              ))}
+            </div>
+          ))}
         </div>
       </Section>
 
