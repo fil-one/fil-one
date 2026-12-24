@@ -159,10 +159,12 @@ Established defaults, so these do not get re-decided per page:
 
 - Icon to adjacent label: `gap-1.5`
 - Related controls in a row: `gap-2`
-- Fields within a form group: `gap-3`
+- A label and its field: `gap-2`
+- Fields within a form group, a section heading and its card: `gap-3`
 - Cards in a grid, groups within a card: `gap-4`
 - Sections within a page: `gap-6`
-- Card padding: `p-4`, or `p-5` for a page-level card
+- Card padding: `p-4`, or `p-5` for a page-level card. The one exception is the single card
+  on a sign-in, invitation, account or error screen, which has `p-8`
 - Modal padding: as set in `modal.css`, not overridden at the call site
 
 **Why:** A 2px grid is the right call for this product (`gap-1.5` already appears 36 times
