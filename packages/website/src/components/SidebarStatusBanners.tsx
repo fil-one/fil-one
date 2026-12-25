@@ -50,10 +50,12 @@ export function StatusBanners({
   isInactive,
   showTestIds,
 }: StatusBannersProps) {
+  const capNote = nearestCapNote({ storagePct, egressPct });
+
   return (
     <>
       {!collapsed && isTrialing && limitsKnown && (
-        // One line and the way out. The meters, and what reaching each cap
+        // The days left and the way out. The meters, and what reaching each cap
         // does, live on the dashboard: the sidebar is the always-visible
         // reminder, not a second copy of the figures. The dot warms as the
         // nearer cap fills, so a glance from any page still says "look".
@@ -76,10 +78,13 @@ export function StatusBanners({
                   CAP_DOT[capLevel(Math.max(storagePct, egressPct))],
                 )}
               />
-              <span className="truncate">
-                {trialDays !== null ? formatTrialDaysLeft(trialDays) : 'Trial active'}
-                {/* The dot's colour is not the only sign: the fuller cap is named too */}
-                {nearestCapNote({ storagePct, egressPct })}
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate">
+                  {trialDays !== null ? formatTrialDaysLeft(trialDays) : 'Trial active'}
+                </span>
+                {/* The dot's colour is not the only sign: the fuller cap is named
+                    too, on its own line because the sidebar cuts off a longer one. */}
+                {capNote && <span className="truncate text-zinc-500">{capNote}</span>}
               </span>
             </p>
             <Button
@@ -146,7 +151,7 @@ function capLevel(percent: number): CapLevel {
   return 'ok';
 }
 
-/** ", Egress 82%" for the fuller cap once it reaches a warning, otherwise nothing. */
+/** "Egress 82%" for the fuller cap once it reaches a warning, otherwise nothing. */
 function nearestCapNote({
   storagePct,
   egressPct,
@@ -156,7 +161,7 @@ function nearestCapNote({
 }): string | null {
   const [noun, percent] = egressPct >= storagePct ? ['Egress', egressPct] : ['Storage', storagePct];
   if (capLevel(percent) === 'ok') return null;
-  return ` · ${noun} ${Math.round(percent)}%`;
+  return `${noun} ${Math.round(percent)}%`;
 }
 
 const CAP_DOT: Record<CapLevel, string> = {
