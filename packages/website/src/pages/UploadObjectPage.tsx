@@ -132,7 +132,7 @@ function FileRow({
         )}
       </div>
       {entry.status === 'error' && entry.error && (
-        <p className="px-3 pb-1.5 text-xs text-(--color-brand-error)">{entry.error}</p>
+        <p className="px-3 pb-1.5 text-xs text-error-accent">{entry.error}</p>
       )}
     </>
   );
@@ -210,7 +210,7 @@ type DropzoneAreaProps = {
 function DropzoneArea({ fileInputRef, folderInputRef, onDrop }: DropzoneAreaProps) {
   return (
     <div
-      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-(--state-card-border-color) px-6 py-10 text-center"
+      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-zinc-200 px-6 py-10 text-center"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
