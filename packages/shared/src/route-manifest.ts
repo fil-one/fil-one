@@ -1,3 +1,5 @@
+import { FORM_ROUTES } from './route-manifest-forms.ts';
+import { WEBHOOK_ROUTES } from './route-manifest-webhooks.ts';
 import type { Permission } from './permissions.ts';
 
 /**
@@ -711,15 +713,11 @@ const MANIFEST = [
     category: 'public',
   },
 
-  // ── Webhooks ─────────────────────────────────────────────────────
-  { method: 'POST', path: '/api/stripe/webhook', handler: 'stripe-webhook', category: 'webhook' },
-  // Marketing unsubscribes and resubscribes made in SendGrid, recorded in Attio.
-  {
-    method: 'POST',
-    path: '/api/sendgrid/webhook',
-    handler: 'sendgrid-webhook',
-    category: 'webhook',
-  },
+  // Console forms: see route-manifest-forms.ts.
+  ...FORM_ROUTES,
+
+  // Webhooks: see route-manifest-webhooks.ts.
+  ...WEBHOOK_ROUTES,
 ] as const satisfies readonly RouteManifestEntry[];
 
 /**

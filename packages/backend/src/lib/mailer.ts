@@ -34,9 +34,12 @@ export interface MailMessage {
   to: string;
   subject: string;
   text: string;
-  html: string;
+  /** Left out by email to our own team, which is plain text. */
+  html?: string | undefined;
   /** Display name beside the from-address, when the message wants one. */
   fromName?: string | undefined;
+  /** Where replies go. Without it they go to the no-reply sender. */
+  replyTo?: string | undefined;
 }
 
 export interface MailContext {
@@ -93,10 +96,11 @@ async function send(
           email: senderAddress(isProduction),
           ...(message.fromName ? { name: message.fromName } : {}),
         },
+        ...(message.replyTo ? { reply_to: { email: message.replyTo } } : {}),
         subject: message.subject,
         content: [
           { type: 'text/plain', value: message.text },
-          { type: 'text/html', value: message.html },
+          ...(message.html ? [{ type: 'text/html', value: message.html }] : []),
         ],
       }),
     });

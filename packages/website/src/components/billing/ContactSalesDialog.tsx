@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
+import { CONTACT_FIELD_MAX_LENGTH } from '@filone/shared';
 import { PaperPlaneTiltIcon } from '@phosphor-icons/react/dist/ssr';
 
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '../Modal';
@@ -9,7 +10,7 @@ import { Textarea } from '../TextArea';
 import { Button } from '../Button';
 import { useToast } from '../Toast';
 import { getMe } from '../../lib/api.js';
-import { submitContactSalesForm } from '../../lib/hubspot.js';
+import { submitContactSalesForm } from '../../lib/console-forms.js';
 import { queryKeys, ME_STALE_TIME } from '../../lib/query-client.js';
 
 type ContactSalesDialogProps = {
@@ -23,23 +24,29 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
   const [message, setMessage] = useState('');
-  const [email, setEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [nameError, setNameError] = useState(false);
   const [initialized, setInitialized] = useState(false);
 
-  const { data: me } = useQuery({
+  const {
+    data: me,
+    isPending,
+    errorUpdateCount,
+  } = useQuery({
     queryKey: queryKeys.me,
     queryFn: () => getMe(),
     staleTime: ME_STALE_TIME,
     enabled: open,
   });
+  // The account only prefills the fields, so Send waits for it to load but not
+  // after it has failed once: a refetch returns the query to pending.
+  const meLoading = isPending && errorUpdateCount === 0;
 
   useEffect(() => {
     if (!me || initialized) return;
-    if (me.email) setEmail(me.email);
-    if (me.name) setName(me.name);
-    if (me.orgName) setCompany(me.orgName);
+    // Only empty fields: after a failed load the person may already have typed.
+    setName((current) => current || (me.name ?? ''));
+    setCompany((current) => current || me.orgName);
     setInitialized(true);
   }, [me, initialized]);
 
@@ -47,7 +54,6 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
     setName('');
     setCompany('');
     setMessage('');
-    setEmail('');
     setNameError(false);
     setInitialized(false);
   }, []);
@@ -69,8 +75,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
     try {
       await submitContactSalesForm({
         name: trimmedName,
-        company: company.trim(),
-        email,
+        company: company.trim() || undefined,
         message: message.trim() || undefined,
       });
       toast.success("Message sent. We'll be in touch.");
@@ -109,6 +114,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
                   if (v.trim()) setNameError(false);
                 }}
                 invalid={nameError}
+                maxLength={CONTACT_FIELD_MAX_LENGTH}
                 placeholder=""
               />
               {nameError && <p className="text-xs text-error-accent">Name is required</p>}
@@ -124,6 +130,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
                 id="contact-company"
                 value={company}
                 onChange={setCompany}
+                maxLength={CONTACT_FIELD_MAX_LENGTH}
                 placeholder="Acme Inc."
               />
             </div>
@@ -146,6 +153,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
               value={message}
               onChange={setMessage}
               rows={3}
+              maxLength={5000}
               placeholder="Tell us about your storage needs, expected volume, or any questions…"
             />
           </div>
@@ -159,6 +167,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
           variant="primary"
           icon={PaperPlaneTiltIcon}
           onClick={() => void handleSubmit()}
+          disabled={meLoading}
           loading={submitting}
           loadingLabel="Sending"
           className="flex-1"
