@@ -85,11 +85,11 @@ vi.mock('../lib/api.js', () => ({ logout: vi.fn(), getMe: vi.fn() }));
 // Mirrors how AppShell mounts the sidebar twice: the visible desktop sidebar
 // plus the mobile drawer copy. The drawer copy must not duplicate the
 // page-unique e2e selectors, or Playwright strict-mode locators break.
-function renderBothSidebars(role: OrgRole = OrgRole.Owner, overrides: Partial<MeResponse> = {}) {
+function renderBothSidebars(role: OrgRole = OrgRole.Owner) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The Billing entry is gated on `billing.view`, so the role has to be known
   // before the nav renders.
-  seedPermissions(client, role, { ...ORG_ME, ...overrides });
+  seedPermissions(client, role, ORG_ME);
   return render(
     <QueryClientProvider client={client}>
       <ToastProvider>
@@ -142,7 +142,6 @@ const UNIQUE_TESTIDS = [
   'nav-dashboard',
   'nav-buckets',
   'nav-api-keys',
-  'nav-bucket-intelligence',
   'nav-members',
   'nav-billing',
   'nav-audit',
@@ -337,16 +336,10 @@ describe('SidebarNav, the Organization group', () => {
 });
 
 describe('SidebarNav, the Bucket Intelligence entry', () => {
-  it('renders for a user on the Bucket Intelligence allowlist', () => {
-    const { container } = renderBothSidebars(OrgRole.Owner, { ragAccess: true });
+  it('is absent even for a user on the allowlist, who can still open the page by its address', () => {
+    renderOneSidebar({ overrides: { ragAccess: true } });
 
-    expect(container.querySelectorAll('[data-testid="nav-bucket-intelligence"]')).toHaveLength(1);
-  });
-
-  it('is absent for a user off the allowlist', () => {
-    const { container } = renderBothSidebars(OrgRole.Owner, { ragAccess: false });
-
-    expect(container.querySelectorAll('[data-testid="nav-bucket-intelligence"]')).toHaveLength(0);
+    expect(screen.queryByRole('link', { name: 'Bucket Intelligence' })).toBeNull();
   });
 });
 

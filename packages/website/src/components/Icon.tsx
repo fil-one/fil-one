@@ -11,8 +11,8 @@ export type IconProps = {
 
 const colorStyles = {
   inherit: 'inherit',
-  success: 'text-(--color-icon-success)',
-  error: 'text-(--color-icon-error)',
+  success: 'text-success-accent',
+  error: 'text-error-accent',
 };
 
 export function Icon({

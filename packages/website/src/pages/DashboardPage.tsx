@@ -108,7 +108,7 @@ export function DashboardPage() {
         <RequirePermission permission="buckets.create">
           <Button
             id="dashboard-new-bucket-button"
-            variant="ghost"
+            variant="primary"
             size="sm"
             icon={PlusIcon}
             href="/buckets/create"

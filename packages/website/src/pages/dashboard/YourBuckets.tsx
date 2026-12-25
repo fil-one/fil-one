@@ -20,7 +20,6 @@ import { RegionFlag } from '../../components/RegionFlag';
 import { Skeleton } from '../../components/Skeleton';
 import { apiRequest } from '../../lib/api.js';
 import { LIST_GC_TIME, LIST_STALE_TIME, queryKeys } from '../../lib/query-client.js';
-import { timeAgo } from '../../lib/time.js';
 import { SectionHeader } from './SectionHeader.js';
 
 /** How many buckets the dashboard lists before pointing at the Buckets page. */
@@ -163,18 +162,11 @@ function BucketRow({ bucket }: { bucket: Bucket }) {
         >
           {bucket.bucketName}
         </Link>
-        {/* BucketStorageLine brings its own separator below `sm`, where the
-            Buckets table folds the region into this line too; above it, this
-            line supplies the one between region and size. */}
-        <p className="flex min-w-0 items-center gap-1 truncate text-meta text-zinc-500">
-          <span>{getRegionLabel(region)}</span>
-          <span aria-hidden="true" className="hidden sm:inline">
-            ·
-          </span>
-          <BucketStorageLine bucketName={bucket.bucketName} region={region} />
-        </p>
+        <p className="truncate text-meta text-zinc-500">{getRegionLabel(region)}</p>
       </div>
-      <span className="shrink-0 text-meta text-zinc-500">{timeAgo(bucket.createdAt)}</span>
+      <div className="flex shrink-0 items-center text-meta text-zinc-500">
+        <BucketStorageLine bucketName={bucket.bucketName} region={region} separated={false} />
+      </div>
     </li>
   );
 }

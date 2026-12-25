@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { UsageDataPoint, UsageResponse, UsageTrendsResponse } from '@filone/shared';
+import { userEvent, within } from 'storybook/test';
 
 import { queryKeys } from '../lib/query-client';
 import { UsagePanel } from './dashboard/UsagePanel';
@@ -151,10 +152,13 @@ function seed(data: UsageTrendsResponse) {
   return client;
 }
 
-/** The panel's cells read the usage endpoint; these figures stay fixed across fixtures. */
+/**
+ * Storage and 30-day egress read the usage endpoint, so they stay fixed across
+ * fixtures. Egress matches the 30-day series, as it does in the product.
+ */
 const USAGE: UsageResponse = {
   storage: { usedBytes: 27.1 * MB },
-  egress: { usedBytes: 2.13 * GB },
+  egress: { usedBytes: THIRTY_DAYS.egress.reduce((sum, day) => sum + day.value, 0) },
   buckets: { count: 3 },
   objects: { count: 22 },
   accessKeys: { count: 1 },
@@ -172,6 +176,11 @@ const meta: Meta<Args> = {
     fixture: { control: 'select', options: Object.keys(FIXTURES) },
   },
   args: { fixture: 'typical' },
+  // The fixtures are 7-day series and the panel opens on 30 days, so every story
+  // switches to 7 unless it says otherwise.
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: '7 days' }));
+  },
   render: ({ fixture }) => {
     // Re-seeded when the control changes, so each fixture gets a clean client.
     const [client, setClient] = useState(() => seed(FIXTURES[fixture]));
@@ -194,6 +203,9 @@ export default meta;
 type Story = StoryObj<Args>;
 
 export const Typical: Story = {};
+
+/** As the panel opens: 30 days, with the egress figure covering the same window. */
+export const ThirtyDays: Story = { play: async () => {} };
 
 /**
  * Both charts must start at zero. Before the fix the bars baselined at the
@@ -238,7 +250,8 @@ export const NearTrialCap: Story = { args: { fixture: 'nearTrialCap' } };
 
 /**
  * A handler deployed before the egress series. The egress tab shows "no data"
- * instead of crashing, and instead of claiming zero traffic.
+ * instead of crashing, and its figure reads "Unavailable" instead of claiming
+ * zero traffic.
  */
 export const LegacyBackend: Story = {
   render: () => {
