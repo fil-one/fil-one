@@ -2,7 +2,7 @@ import { getTrialCapLimits, OrgRole, SubscriptionStatus } from '@filone/shared';
 import type { UsageLimits } from '@filone/shared';
 import { enqueueMail, type QueuedMail } from '../lib/email-queue.ts';
 import { listMembers } from '../lib/org-membership.ts';
-import { isOrgDeletedOrDeleting } from '../lib/org-profile.ts';
+import { getOrgProfile, isOrgDeletedOrDeleting } from '../lib/org-profile.ts';
 import {
   type ScannedSubscription,
   scanSubscriptions,
@@ -127,8 +127,9 @@ async function processCandidate(candidate: Candidate, now: number): Promise<Remi
     return 'no_email';
   }
 
-  // Built before the claim: an error here leaves the reminder for the next run
-  const mails = recipients.map((recipient) => buildMail(candidate, due, recipient));
+  // Read and built before the claim: an error here leaves the reminder for the next run
+  const orgName = (await getOrgProfile(candidate.orgId))?.name?.S;
+  const mails = recipients.map((recipient) => buildMail(candidate, orgName, due, recipient));
 
   if (!(await claim(candidate, due))) return 'claim_refused';
 
@@ -155,11 +156,13 @@ interface Recipient {
 
 function buildMail(
   candidate: Candidate,
+  orgName: string | undefined,
   { reminder, freshUntil }: DueTrialReminder,
   recipient: Recipient,
 ): QueuedMail {
   return {
     message: buildTrialReminderEmail(reminder, recipient.email, {
+      orgName,
       consoleUrl: process.env.WEBSITE_URL,
       trialEndsAt: new Date(candidate.trialEndsAt),
       graceEndsAt: new Date(getGraceEndsAt(candidate)),

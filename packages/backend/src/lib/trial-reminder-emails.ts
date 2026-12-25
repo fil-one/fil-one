@@ -36,6 +36,8 @@ interface TrialEmail {
 }
 
 export interface TrialEmailContext {
+  /** Named in every email, since the links open whichever org the console last had active. */
+  orgName: string | undefined;
   /** The console's origin, e.g. https://app.filone.com. */
   consoleUrl: string | undefined;
   /** When the trial and its grace period end, for the emails that name the days. */
@@ -53,7 +55,12 @@ export function buildTrialReminderEmail(
   context: TrialEmailContext,
 ): MailMessage {
   const email = TEMPLATES[reminder](buildLinks(context.consoleUrl), buildFacts(context));
-  const blocks = [...email.blocks, buildParagraph('The Fil One team')];
+  const blocks = [
+    // The org switcher's own label for an org with no name
+    buildParagraph(`Organization: ${context.orgName || 'Untitled organization'}`),
+    ...email.blocks,
+    buildParagraph('The Fil One team'),
+  ];
   return {
     to,
     subject: email.subject,

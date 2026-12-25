@@ -9,6 +9,7 @@ import {
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { OrgRole, SubscriptionStatus, TB_BYTES } from '@filone/shared';
 import type { enqueueMail } from '../lib/email-queue.ts';
+import type { getOrgProfile } from '../lib/org-profile.ts';
 
 vi.mock('sst', () => ({
   Resource: {
@@ -23,7 +24,9 @@ vi.mock('../lib/email-queue.ts', () => ({
 }));
 
 const mockIsOrgDeletedOrDeleting = vi.fn();
+const mockGetOrgProfile = vi.fn<typeof getOrgProfile>();
 vi.mock('../lib/org-profile.ts', () => ({
+  getOrgProfile: (...args: Parameters<typeof getOrgProfile>) => mockGetOrgProfile(...args),
   isOrgDeletedOrDeleting: (orgId: string) => mockIsOrgDeletedOrDeleting(orgId),
 }));
 
@@ -71,6 +74,7 @@ beforeEach(() => {
   ddbMock.reset();
   mockEnqueueMail.mockReset().mockResolvedValue(undefined);
   mockIsOrgDeletedOrDeleting.mockReset().mockResolvedValue(false);
+  mockGetOrgProfile.mockReset().mockResolvedValue({ name: { S: 'Any Org' } });
   mockReadUserProfile
     .mockReset()
     .mockImplementation((userId: string) => Promise.resolve({ email: `${userId}@example.com` }));
@@ -342,6 +346,43 @@ describe('sendTrialReminders', () => {
 
     expect(summary).toMatchObject({ failed: 1, outcomes: {} });
     expect(getUpdates()).toHaveLength(0);
+    expect(mockEnqueueMail).not.toHaveBeenCalled();
+  });
+
+  it('names in each email the organization it is about', async () => {
+    ddbMock.on(ScanCommand).resolves({
+      Items: [
+        buildSubscriptionRow(),
+        buildSubscriptionRow({ pk: 'ORG#org-2', orgId: 'org-2', userId: 'user-2' }),
+      ],
+    });
+    mockGetOrgProfile.mockImplementation(async (orgId) => ({ name: { S: `Name of ${orgId}` } }));
+
+    await sendTrialReminders(HALFWAY);
+
+    expect(mockEnqueueMail.mock.calls.map(([{ message }]) => message)).toMatchObject([
+      {
+        to: 'user-1@example.com',
+        text: expect.stringContaining('Organization: Name of org-1'),
+      },
+      {
+        to: 'user-2@example.com',
+        text: expect.stringContaining('Organization: Name of org-2'),
+      },
+    ]);
+  });
+
+  it("claims nothing when the organization's name cannot be read, so the next run retries", async () => {
+    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    mockGetOrgProfile.mockRejectedValue(new Error('any DynamoDB failure'));
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const summary = await sendTrialReminders(HALFWAY);
+
+    expect({ summary, updates: getUpdates() }).toMatchObject({
+      summary: { failed: 1, outcomes: {} },
+      updates: [],
+    });
     expect(mockEnqueueMail).not.toHaveBeenCalled();
   });
 

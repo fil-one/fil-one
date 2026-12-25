@@ -7,6 +7,7 @@ import { TRIAL_REMINDERS, type TrialReminder } from './trial-reminder-schedule.t
 const REMINDER_NAMES = Object.keys(TRIAL_REMINDERS) as TrialReminder[];
 
 const context = {
+  orgName: 'Any Org',
   consoleUrl: 'https://app.filone.com',
   trialEndsAt: new Date('2026-12-31T10:00:00.000Z'),
   graceEndsAt: new Date('2027-01-07T10:00:00.000Z'),
@@ -49,6 +50,41 @@ describe('buildTrialReminderEmail', () => {
       trial_ended: false,
       grace_ending: false,
       disabled: false,
+    });
+  });
+
+  it.each(REMINDER_NAMES)('%s names the organization whose trial it is about', (reminder) => {
+    const mail = buildTrialReminderEmail(reminder, 'owner@example.com', context);
+
+    expect(mail).toMatchObject({
+      text: expect.stringContaining('Organization: Any Org'),
+      html: expect.stringContaining('Organization: Any Org'),
+    });
+  });
+
+  it.each([undefined, ''])(
+    'calls the organization what the org switcher does when its name is %j',
+    (orgName) => {
+      const mail = buildTrialReminderEmail('disabled', 'owner@example.com', {
+        ...context,
+        orgName,
+      });
+
+      expect(mail).toMatchObject({
+        text: expect.stringContaining('Organization: Untitled organization'),
+        html: expect.stringContaining('Organization: Untitled organization'),
+      });
+    },
+  );
+
+  it('escapes the organization name in the HTML', () => {
+    const mail = buildTrialReminderEmail('disabled', 'owner@example.com', {
+      ...context,
+      orgName: '<b>Any Org</b>',
+    });
+
+    expect(mail).toMatchObject({
+      html: expect.stringContaining('Organization: &lt;b&gt;Any Org&lt;&#x2F;b&gt;'),
     });
   });
 
