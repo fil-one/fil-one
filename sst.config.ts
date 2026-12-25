@@ -123,6 +123,31 @@ export default $config({
     // six-digit space offline.
     const deletionCodeHmacKey = new sst.Secret('DeletionCodeHmacKey');
     const sendGridApiKey = isStaging || isProduction ? new sst.Secret('SendGridApiKey') : undefined;
+    // The console records each person's marketing email choice in Attio, the
+    // CRM. Like SendGrid, only staging and production have a key, so a
+    // developer's or a PR's stack adds no test people to it (lib/attio-client.ts).
+    const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // The SendGrid Marketing list that marketing email goes to. A person is
+    // added only when they opt in (lib/sendgrid-marketing.ts).
+    // Not a credential, but it differs per stage and exists only where
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
+    const sendGridMarketingListId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
+    // The SendGrid unsubscribe group every marketing send uses. Turning
+    // marketing email off suppresses the address in this group only, so
+    // transactional mail still reaches it (lib/sendgrid-marketing.ts).
+    const sendGridMarketingGroupId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingGroupId') : undefined;
+    // What the marketing email toggle needs: the
+    // marketing list and group in SendGrid, and the consent record in Attio.
+    const marketingPreferenceLinks = [
+      ...(sendGridApiKey ? [sendGridApiKey] : []),
+      ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+      ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ...(attioApiKey ? [attioApiKey] : []),
+    ];
     const AWS_CACHING_DISABLED_POLICY = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 
     // ── Global Function settings ────────────────────────────
@@ -1590,10 +1615,14 @@ export default $config({
         extraEnv: { AUTH0_MGMT_DOMAIN: auth0MgmtDomain },
       },
       'get-preferences': {
-        extraLink: [hubSpotServiceKey],
+        extraLink: marketingPreferenceLinks,
       },
+      // Up to four steps, each limited to five seconds: turning it on reads and
+      // writes Attio, then clears the SendGrid suppressions and adds the contact.
+      // Room to spare above 20 seconds, under API Gateway's 30.
       'update-preferences': {
-        extraLink: [hubSpotServiceKey],
+        timeout: '25 seconds',
+        extraLink: marketingPreferenceLinks,
       },
       'resend-verification': {
         extraLink: mgmtRuntimeResources,
