@@ -131,8 +131,8 @@ export function OnboardingPage({ hasBucket, hasKey, mayInvite }: OnboardingPageP
       title="Get started"
       description="Create a bucket to start storing objects or add an API key to connect an S3 client."
     >
-      <div className="mt-10 flex flex-col divide-y divide-zinc-200 sm:flex-row sm:divide-x sm:divide-y-0">
-        <div className="pb-8 sm:flex-1 sm:pr-8 sm:pb-0">
+      <div className="flex flex-col divide-y divide-zinc-200 sm:flex-row sm:divide-x sm:divide-y-0">
+        <div className="pb-6 sm:flex-1 sm:pr-6 sm:pb-0">
           <Task
             title="Create a bucket"
             description="Buckets hold your objects."
@@ -143,7 +143,7 @@ export function OnboardingPage({ hasBucket, hasKey, mayInvite }: OnboardingPageP
             </Button>
           </Task>
         </div>
-        <div className="pt-8 sm:flex-1 sm:pt-0 sm:pl-8">
+        <div className="pt-6 sm:flex-1 sm:pt-0 sm:pl-6">
           <Task
             title="Create an API key"
             description="An API key is needed to connect an S3 client."
@@ -156,8 +156,8 @@ export function OnboardingPage({ hasBucket, hasKey, mayInvite }: OnboardingPageP
         </div>
       </div>
 
-      <div className="mt-10 border-t border-zinc-200 pt-8">
-        <h2 className="mb-6 text-base font-medium text-zinc-900">Explore more</h2>
+      <div className="mt-6 border-t border-zinc-200 pt-6">
+        <h2 className="mb-4 text-base font-medium text-zinc-900">Explore more</h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {mayInvite && (
             <ExploreItem

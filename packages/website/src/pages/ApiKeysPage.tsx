@@ -212,7 +212,7 @@ function AccessKeysPanel({
     return (
       <div
         data-testid="api-keys-no-access"
-        className="mt-4 rounded-lg border border-zinc-200 bg-white p-6 text-sm text-zinc-600"
+        className="mt-4 rounded-lg border border-zinc-200 bg-white p-5 text-sm text-zinc-600"
       >
         Access keys are managed by members who can create them. Your role can browse buckets and
         objects; the connection details are in the next tab.
@@ -261,7 +261,7 @@ function CreateKeyAction({ onCreate }: { onCreate: () => void }) {
     <RequirePermission permission="keys.create">
       <Button
         id="api-keys-create-button"
-        variant="ghost"
+        variant="primary"
         size="sm"
         icon={PlusIcon}
         onClick={onCreate}

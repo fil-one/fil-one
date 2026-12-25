@@ -89,7 +89,7 @@ function ProviderManagedField({
 }) {
   return (
     <>
-      <Input id={id} value={value} onChange={() => {}} disabled />
+      <Input id={id} value={value} onChange={() => {}} locked />
       <p className="text-xs text-zinc-500">
         Managed by {provider?.label}.{' '}
         <Link
@@ -356,7 +356,7 @@ function NotificationsSection() {
           onChange={() => mutation.mutate({ marketingEmailsOptedIn: !marketingEnabled })}
         />
         {isError && (
-          <p className="text-xs text-red-500">
+          <p className="text-xs text-error-accent">
             Couldn&apos;t load preferences. Refresh to try again.
           </p>
         )}
@@ -509,7 +509,7 @@ function SettingsSkeleton() {
   return (
     <div role="status" aria-label="Loading settings" className="flex max-w-2xl flex-col gap-6">
       {SKELETON_SECTIONS.map(({ section, height }) => (
-        <div key={section} className="flex flex-col gap-2">
+        <div key={section} className="flex flex-col gap-3">
           <Skeleton className="h-4 w-24" />
           <Skeleton className={`rounded-xl ${height}`} />
         </div>

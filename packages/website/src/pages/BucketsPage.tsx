@@ -60,7 +60,7 @@ export function BucketsPage() {
     <RequirePermission permission="buckets.create">
       <Button
         id="buckets-create-button"
-        variant="ghost"
+        variant="primary"
         size="sm"
         icon={PlusIcon}
         onClick={() => navigate({ to: '/buckets/create' })}
