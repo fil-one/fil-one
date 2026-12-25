@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import type { RecentActivity } from '@filone/shared';
+import { ACTIVITY_ACTION_LABELS, type RecentActivity } from '@filone/shared';
 
 import { Card } from '../components/Card';
 import { RecentActivityFeed } from './RecentActivityFeed';
@@ -131,6 +131,33 @@ export const ConsoleOnly: Story = {
         timestamp: minutesAgo(60 * 24 * 3),
       },
     ],
+  },
+};
+
+const RESOURCE_NAMES: Record<RecentActivity['resourceType'], string> = {
+  bucket: 'product-images',
+  object: 'catalog/spring.csv',
+  key: 'ci-deploy',
+};
+
+/**
+ * One row per action the feed has a label for. Read from the label list, so a
+ * new action shows up here on its own.
+ */
+export const EveryAction: Story = {
+  args: {
+    activities: (Object.keys(ACTIVITY_ACTION_LABELS) as RecentActivity['action'][]).map(
+      (action, i) => {
+        const resourceType = action.split('.')[0] as RecentActivity['resourceType'];
+        return {
+          id: action,
+          resourceType,
+          action,
+          resourceName: RESOURCE_NAMES[resourceType],
+          timestamp: minutesAgo(5 + i * 45),
+        } as RecentActivity;
+      },
+    ),
   },
 };
 
