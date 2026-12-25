@@ -46,7 +46,7 @@ const NAME_CELL = 'w-full max-w-0';
 function MobileFacts({ version }: { version: S3ObjectVersion }) {
   const date = formatDate(version.lastModified);
   const facts = version.isDeleteMarker
-    ? [<span className="font-medium text-red-600">Deleted {date}</span>]
+    ? [<span className="font-medium text-error-accent">Deleted {date}</span>]
     : [<span>{formatBytes(version.sizeBytes)}</span>, <span>{date}</span>];
 
   return (

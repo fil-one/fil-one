@@ -6,6 +6,7 @@ import { formatRegion } from '@filone/shared';
 import { useAvailableRegions } from '../lib/use-available-regions.js';
 import type { InputSize } from './Input';
 import { RegionLine } from './RegionLine';
+import { MENU_FADE } from './menu-fade.js';
 
 type RegionSelectProps = {
   id?: string;
@@ -72,7 +73,7 @@ export function RegionSelect({
       <ListboxOptions
         anchor={{ to: 'bottom start', gap: 4 }}
         transition
-        className="z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none transition-opacity duration-200 ease-out data-closed:opacity-0 data-leave:ease-in"
+        className={`z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {regions.map((region) => (
           // Named outright: built from its parts, the name would run "Europe (France)eu-west-1"
