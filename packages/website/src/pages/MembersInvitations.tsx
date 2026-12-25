@@ -431,7 +431,7 @@ function InvitationsPanel({
     return (
       <div
         data-testid="invitations-error"
-        className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+        className="rounded-lg border border-error-border bg-error-surface p-4 text-sm text-error-foreground"
       >
         {errorMessage ?? 'Failed to load invitations'}
       </div>

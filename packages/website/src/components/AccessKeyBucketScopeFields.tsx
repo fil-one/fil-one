@@ -88,13 +88,17 @@ export function AccessKeyBucketScopeFields({
           )}
 
           {isError && (
-            <p className="text-sm text-red-600">{error?.message ?? 'Failed to load buckets'}</p>
+            <p className="text-sm text-error-accent">
+              {error?.message ?? 'Failed to load buckets'}
+            </p>
           )}
 
           {/* Warn rather than gate: the checklist below still renders, so a degraded region
               leaves an in-progress key's scope intact. */}
           {ready && regionUnavailable && (
-            <p className="text-sm text-amber-700">{listBucketsUnavailableMessage([region])}</p>
+            <p className="text-sm text-warning-foreground">
+              {listBucketsUnavailableMessage([region])}
+            </p>
           )}
 
           {ready && !regionUnavailable && visibleBuckets.length === 0 && (

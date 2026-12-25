@@ -132,7 +132,7 @@ function FileRow({
         )}
       </div>
       {entry.status === 'error' && entry.error && (
-        <p className="px-3 pb-1.5 text-xs text-(--color-brand-error)">{entry.error}</p>
+        <p className="px-3 pb-1.5 text-xs text-error-accent">{entry.error}</p>
       )}
     </>
   );
@@ -427,7 +427,7 @@ export function UploadObjectPage({ bucketName, region }: UploadObjectPageProps) 
       </div>
 
       <Card>
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-4">
           {isUploading && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">

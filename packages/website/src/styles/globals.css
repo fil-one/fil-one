@@ -53,10 +53,39 @@
   --color-brand-900: oklch(0.31 0.135 264);
   --color-brand-950: oklch(0.21 0.078 264);
 
-  --color-icon-success: var(--color-green-500);
-  --color-icon-error: var(--color-red-500);
-  --color-brand-error: var(--color-red-500);
-  --color-brand-error-dark: var(--color-red-300);
+  /* Status colours, one set per status, so every component means the same thing
+     by the same colour. `surface` fills a panel or badge and `surface-strong`
+     the stronger badge or icon tile on it. `border` outlines the panel, `dot`
+     is a status dot or meter, `accent` an icon or a short message, `solid` a
+     fill behind white text, `foreground` text on either surface. */
+  --color-success-surface: var(--color-green-50);
+  --color-success-surface-strong: var(--color-green-100);
+  --color-success-border: var(--color-green-200);
+  --color-success-dot: var(--color-green-500);
+  --color-success-accent: var(--color-green-600);
+  --color-success-solid: var(--color-green-700);
+  --color-success-foreground: var(--color-green-800);
+  --color-warning-surface: var(--color-amber-50);
+  --color-warning-surface-strong: var(--color-amber-100);
+  --color-warning-border: var(--color-amber-200);
+  --color-warning-dot: var(--color-amber-500);
+  --color-warning-accent: var(--color-amber-600);
+  --color-warning-solid: var(--color-amber-700);
+  --color-warning-foreground: var(--color-amber-800);
+  --color-error-surface: var(--color-red-50);
+  --color-error-surface-strong: var(--color-red-100);
+  --color-error-border: var(--color-red-200);
+  --color-error-dot: var(--color-red-500);
+  --color-error-accent: var(--color-red-600);
+  --color-error-solid: var(--color-red-700);
+  --color-error-foreground: var(--color-red-800);
+  --color-info-surface: var(--color-brand-50);
+  --color-info-surface-strong: var(--color-brand-100);
+  --color-info-border: var(--color-brand-200);
+  --color-info-dot: var(--color-brand-500);
+  --color-info-accent: var(--color-brand-600);
+  --color-info-solid: var(--color-brand-600);
+  --color-info-foreground: var(--color-brand-800);
 
   /* Card networks' own colours, for the tile behind their mark on a saved card
      (CardBrandMark). Other companies' brand colours, not part of our palette:
