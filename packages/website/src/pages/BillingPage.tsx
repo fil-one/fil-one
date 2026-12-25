@@ -4,8 +4,10 @@ import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
+import { Card } from '../components/Card.js';
 import { PageLayout } from '../components/PageLayout.js';
 import { RequirePermission } from '../components/RequirePermission';
+import { Skeleton } from '../components/Skeleton.js';
 import { AddPaymentDialog } from '../components/billing/AddPaymentDialog.js';
 import { ChoosePlanDialog } from '../components/billing/ChoosePlanDialog.js';
 import { ContactSalesDialog } from '../components/billing/ContactSalesDialog.js';
@@ -72,19 +74,16 @@ function BillingSection({ children, rail }: { children: React.ReactNode; rail?: 
   );
 }
 
-/** One pulse per card, in the order the real ones arrive. */
+/** One card per real one, in the order they arrive. */
 function BillingSkeleton() {
   return (
     <div className="flex flex-col gap-4" data-testid="billing-skeleton">
       {['h-28', 'h-44', 'h-32'].map((height) => (
-        <div
-          key={height}
-          className={`animate-pulse rounded-xl border border-zinc-200 bg-white p-5 shadow-xs ${height}`}
-        >
-          <div className="mb-4 h-4 w-32 rounded-md bg-zinc-200" />
-          <div className="mb-2 h-3 w-56 rounded-md bg-zinc-200" />
-          <div className="h-3 w-40 rounded-md bg-zinc-200" />
-        </div>
+        <Card key={height} className={height}>
+          <Skeleton className="mb-4 h-4 w-32" />
+          <Skeleton className="mb-2 h-3 w-56" />
+          <Skeleton className="h-3 w-40" />
+        </Card>
       ))}
     </div>
   );
