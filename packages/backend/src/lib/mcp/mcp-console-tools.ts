@@ -114,7 +114,7 @@ function toCreateBucketRequest(args: Record<string, unknown>) {
 }
 
 /** Only the arguments given, as query parameters: every one a tool passes there is a string. */
-function toQuery(args: Record<string, unknown>): Record<string, string> {
+export function toQuery(args: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(Object.entries(args).map(([key, value]) => [key, String(value)]));
 }
 
