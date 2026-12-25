@@ -281,6 +281,13 @@ export interface SubscriptionRecord {
   currentPeriodEnd?: string;
   canceledAt?: string;
   /**
+   * The trial emails already sent, written by `trial-reminder-sender`. A reminder
+   * about a deadline is recorded with that deadline (lib/trial-reminder-schedule.ts).
+   */
+  trialRemindersSent?: Set<string>;
+  /** When the latest of them was recorded. */
+  trialReminderSentAt?: string;
+  /**
    * The deletion teardown's revive fence, an ISO timestamp the scrub stamps
    * with `if_not_exists`. Every guarded subscription writer refuses a row
    * carrying it (`attribute_not_exists(deletedAt)` via `guardAgainstScrub`),

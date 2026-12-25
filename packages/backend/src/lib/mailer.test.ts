@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Stage } from '@filone/shared';
 import { sstResourceMock } from '../test/sst-resource-mock.ts';
 
-vi.mock('sst', () => sstResourceMock({ SendGridApiKey: { value: 'test-sendgrid-key' } }));
+vi.mock('sst', () =>
+  sstResourceMock({
+    SendGridApiKey: { value: 'test-sendgrid-key' },
+    SendGridMarketingGroupId: { value: '12345' },
+  }),
+);
 
 const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 vi.stubGlobal('fetch', mockFetch);
@@ -62,6 +67,23 @@ describe('sendMail', () => {
         { type: 'text/plain', value: 'A body' },
         { type: 'text/html', value: '<p>A body</p>' },
       ],
+    });
+  });
+
+  it('puts a marketing message in the unsubscribe group, so SendGrid drops it for an opted-out address', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, isMarketing: true }, CONTEXT);
+
+    expect(payload()).toStrictEqual({
+      personalizations: [{ to: [{ email: 'Person@Example.com' }] }],
+      from: { email: 'no-reply@filone.ai' },
+      subject: 'A subject',
+      content: [
+        { type: 'text/plain', value: 'A body' },
+        { type: 'text/html', value: '<p>A body</p>' },
+      ],
+      asm: { group_id: 12345 },
     });
   });
 

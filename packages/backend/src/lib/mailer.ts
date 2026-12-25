@@ -37,6 +37,12 @@ export interface MailMessage {
   html: string;
   /** Display name beside the from-address, when the message wants one. */
   fromName?: string | undefined;
+  /**
+   * Whether this is marketing rather than transactional email. A marketing
+   * message is sent in the marketing unsubscribe group, so SendGrid drops it
+   * for anyone who opted out (lib/sendgrid-marketing.ts).
+   */
+  isMarketing?: boolean | undefined;
 }
 
 export interface MailContext {
@@ -98,6 +104,10 @@ async function send(
           { type: 'text/plain', value: message.text },
           { type: 'text/html', value: message.html },
         ],
+        // SendGrid takes the ID as a number; the secret holds a string
+        ...(message.isMarketing
+          ? { asm: { group_id: Number(Resource.SendGridMarketingGroupId.value) } }
+          : {}),
       }),
     });
 
