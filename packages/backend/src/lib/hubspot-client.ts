@@ -2,6 +2,11 @@ import pRetry, { AbortError, type Options as RetryOptions } from 'p-retry';
 import { Resource } from 'sst';
 import type { HubSpotLifecycleStatus } from './hubspot-lifecycle-status.ts';
 
+// HubSpot subscription type ID for marketing emails. Shared across all environments
+// (single HubSpot portal). Look up via:
+// GET https://api.hubapi.com/communication-preferences/2026-03/definitions
+export const HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID = 2233676376;
+
 const HUBSPOT_BASE_URL = 'https://api.hubapi.com';
 
 // Custom contact properties owned by this codebase (FIL-828). `filone_user_id`
@@ -22,6 +27,73 @@ export const HUBSPOT_WEBHOOK_RETRY: RetryOptions = { retries: 1, minTimeout: 200
 
 function getAccessToken(): string {
   return Resource.HubSpotServiceKey.value;
+}
+
+/** A contact's choice for the marketing subscription type, as HubSpot records it. */
+export interface HubSpotMarketingStatus {
+  status: 'SUBSCRIBED' | 'UNSUBSCRIBED' | 'NOT_SPECIFIED';
+  /** When the status last changed. */
+  timestamp: string | undefined;
+}
+
+/**
+ * The contact's status for the marketing subscription type, or undefined when
+ * HubSpot holds no status for it. Read by the one-off move of marketing
+ * preferences out of HubSpot (scripts/migrate-hubspot-marketing-preferences.ts).
+ *
+ * Requires the `communication_preferences.read` scope.
+ */
+export async function getMarketingSubscriptionStatus(
+  email: string,
+): Promise<HubSpotMarketingStatus | undefined> {
+  const resp = await hubSpotCrmFetch(
+    `/communication-preferences/2026-03/statuses/${encodeURIComponent(email)}?channel=EMAIL`,
+    { method: 'GET' },
+    'subscription status read',
+  );
+  if (resp.status === 404) return undefined;
+
+  const data = (await resp.json()) as {
+    results?: Array<{ subscriptionId?: number | string; status?: string; timestamp?: string }>;
+  };
+  const marketing = data.results?.find(
+    (r) => String(r.subscriptionId) === String(HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID),
+  );
+  if (
+    marketing?.status !== 'SUBSCRIBED' &&
+    marketing?.status !== 'UNSUBSCRIBED' &&
+    marketing?.status !== 'NOT_SPECIFIED'
+  ) {
+    return undefined;
+  }
+  return { status: marketing.status, timestamp: marketing.timestamp };
+}
+
+/**
+ * Every HubSpot contact's email address, a page at a time. Contacts without an
+ * address are skipped. Throws a `HubSpotApiError` when a page cannot be read.
+ *
+ * Requires the `crm.objects.contacts.read` scope.
+ */
+export async function* listContactEmails(): AsyncGenerator<string[]> {
+  let after: string | undefined;
+  do {
+    const query = new URLSearchParams({ limit: '100', properties: 'email' });
+    if (after) query.set('after', after);
+    const resp = await hubSpotCrmFetch(
+      `/crm/v3/objects/contacts?${query.toString()}`,
+      { method: 'GET' },
+      'contact list',
+    );
+    // The list always exists, so a 404 is a failure, not an empty page
+    if (!resp.ok) throw new HubSpotApiError(resp.status, await resp.text(), 'contact list');
+    const data = (await resp.json()) as {
+      results?: Array<{ properties?: { email?: string | null } }>;
+      paging?: { next?: { after?: string } };
+    };
+    yield (data.results ?? []).flatMap((c) => (c.properties?.email ? [c.properties.email] : []));
+    after = data.paging?.next?.after;
+  } while (after);
 }
 
 /**
