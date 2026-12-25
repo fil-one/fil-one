@@ -278,6 +278,21 @@ describe('SettingsPage: the marketing emails toggle', () => {
   });
 });
 
+describe('SettingsPage: a name and email the sign-in provider manages', () => {
+  it.each([
+    ['Name', 'Ada'],
+    ['Email', 'user@example.com'],
+  ])('shows the %s as a value that can be read and copied but not edited', async (label, value) => {
+    renderSettings(OrgRole.Admin, { connectionType: 'google-oauth2' });
+
+    const field = await screen.findByLabelText(label);
+
+    expect(field).toHaveValue(value);
+    expect(field).toHaveAttribute('readonly');
+    expect(field).toBeEnabled();
+  });
+});
+
 describe('SettingsPage — the danger zone', () => {
   it('points at support rather than opening a deletion flow that does not exist yet', async () => {
     renderSettings(OrgRole.Admin);

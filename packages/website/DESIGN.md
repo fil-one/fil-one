@@ -10,7 +10,7 @@ first impression; the console optimises for density, legibility, and repeat dail
 Token _values_ live in code and are not restated here:
 
 - [`src/styles/globals.css`](src/styles/globals.css) for the brand scale, semantic colours, and shared utilities
-- `src/styles/*.css` for per-component styling (`button`, `modal`, `state-card`, `table`, `tabs`, `text-input`, `toast`)
+- `src/styles/*.css` for per-component styling (`button`, `modal`, `table`, `tabs`, `text-input`, `toast`)
 - [`src/stories/DesignTokens.stories.tsx`](src/stories/DesignTokens.stories.tsx) renders all of it in Storybook
 
 If this document and the CSS disagree, the CSS is wrong or this document is stale. Fix one
@@ -50,10 +50,20 @@ before adding a token, read `globals.css`. If nothing fits, say so explicitly in
 request description with the reason no existing option works, and get agreement before
 building it.
 
-**Why:** The console already has `Badge`, `StateCard`, `EmptyStateCard`, `Alert`, `Banner`,
+**Why:** The console already has `Badge`, `EmptyStateCard`, `Alert`, `Banner`,
 `Spinner`, and `Card`. Almost every "we need a new component" turns out to be one of these
 with a prop added. Inconsistency arrives one reasonable-looking new component at a time,
 and it is far cheaper to prevent than to consolidate later.
+
+Which one to use, where two look alike:
+
+| Need                                                                | Use                                                       | Not                             |
+| ------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------- |
+| A panel on a page                                                   | `Card`                                                    | A hand-rolled bordered `div`    |
+| Nothing to show, or a list that failed to load                      | `EmptyStateCard`, with `bordered={false}` inside a `Card` | An empty `Card`                 |
+| A choice in a radio group                                           | `RadioOption`                                             | A bare radio input              |
+| A link in text                                                      | `Link`                                                    | `BaseLink`                      |
+| A component that is a link but styles itself, such as a sidebar row | `BaseLink`                                                | `Link` with its look overridden |
 
 **Check:** No new file in `src/components` and no new `@theme` entry without a sentence in
 the pull request justifying it.
@@ -85,8 +95,13 @@ variants, so it has no name for console-specific roles like page surface, table 
 or row hover. That missing vocabulary is what pushes people to raw values. Growing the
 semantic layer is the intended path, not a workaround.
 
+A status is `success`, `warning`, `error` or `info`, and each has the same roles: `surface`,
+`surface-strong`, `border`, `dot`, `accent`, `solid` and `foreground` (`bg-error-surface`,
+`text-warning-foreground`). Never pick a green, amber or red step for a status.
+
 **Check:** New semantic variables are defined once in `globals.css` under both the
-`:root, .light-section` and `.dark-section` blocks, never inline.
+`:root, .light-section` and `.dark-section` blocks, never inline. The status and table
+tokens are the exception: only the console uses them, so they live in `@theme`.
 
 ## 4. Use the console type scale
 
@@ -149,10 +164,12 @@ Established defaults, so these do not get re-decided per page:
 
 - Icon to adjacent label: `gap-1.5`
 - Related controls in a row: `gap-2`
-- Fields within a form group: `gap-3`
+- A label and its field: `gap-2`
+- Fields within a form group, a section heading and its card: `gap-3`
 - Cards in a grid, groups within a card: `gap-4`
 - Sections within a page: `gap-6`
-- Card padding: `p-4`, or `p-5` for a page-level card
+- Card padding: `p-4`, or `p-5` for a page-level card. The one exception is the single card
+  on a sign-in, invitation, account or error screen, which has `p-8`
 - Modal padding: as set in `modal.css`, not overridden at the call site
 
 **Why:** A 2px grid is the right call for this product (`gap-1.5` already appears 36 times
@@ -355,8 +372,8 @@ Filled buttons darken on hover and darken again on press (`brand-600` to `brand-
 below 4.5:1.
 
 Empty and error states are content, not placeholders. An empty state says what belongs here
-and how to add it. An error says what failed and what to do next. Use `EmptyStateCard` and
-`StateCard`; do not hand-roll either.
+and how to add it. An error says what failed and what to do next. Use `EmptyStateCard`
+for both; do not hand-roll either.
 
 **Why:** Craft gaps are almost never a wrong colour. They are a state nobody built, found
 later by a user tabbing through a form or opening a page with no data.

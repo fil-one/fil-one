@@ -20,7 +20,7 @@ type AuthCardProps = {
  */
 export function AuthCard({ children, footer, className }: AuthCardProps) {
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-5 bg-zinc-50 px-5 pt-12 pb-24">
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-zinc-50 px-5 pt-12 pb-24">
       <Card
         padding="none"
         shadow={false}

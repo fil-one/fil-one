@@ -99,7 +99,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
       <ModalBody>
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-3 sm:flex-row">
-            <div className="flex flex-1 flex-col gap-1.5">
+            <div className="flex flex-1 flex-col gap-2">
               <label
                 htmlFor="contact-name"
                 className="text-xs font-medium text-(--color-paragraph-text)"
@@ -117,9 +117,9 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
                 maxLength={CONTACT_FIELD_MAX_LENGTH}
                 placeholder=""
               />
-              {nameError && <p className="text-xs text-red-600">Name is required</p>}
+              {nameError && <p className="text-xs text-error-accent">Name is required</p>}
             </div>
-            <div className="flex flex-1 flex-col gap-1.5">
+            <div className="flex flex-1 flex-col gap-2">
               <label
                 htmlFor="contact-company"
                 className="text-xs font-medium text-(--color-paragraph-text)"
@@ -140,7 +140,7 @@ export function ContactSalesDialog({ open, onClose }: ContactSalesDialogProps) {
             We&apos;ll reply to your account email address.
           </p>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-2">
             <label
               htmlFor="contact-message"
               className="flex items-center gap-1.5 text-xs font-medium text-(--color-paragraph-text)"

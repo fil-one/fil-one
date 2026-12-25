@@ -178,12 +178,12 @@ export function SupportPage() {
       description="We typically respond within 1 business day"
     >
       {/* Two columns once both fit beside the app sidebar; stacked below that, as on Create bucket */}
-      <div className="flex flex-col gap-6 pb-12 xl:flex-row xl:gap-10">
-        <div className="flex w-full max-w-[520px] shrink-0 flex-col gap-8">
+      <div className="flex flex-col gap-6 pb-12 xl:flex-row">
+        <div className="flex w-full max-w-[520px] shrink-0 flex-col gap-6">
           <Card>
             {/* noValidate: the browser's own bubbles do not match the console,
                 so each field shows its error under itself instead. */}
-            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-5">
+            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
               {profileUnavailable && (
                 <FormField
                   label="Email"
