@@ -1353,7 +1353,11 @@ export default $config({
 
     const emailWorker = createFn('EmailWorker', {
       handler: 'packages/backend/src/jobs/email-worker.handler',
-      link: [emailQueue, ...(sendGridApiKey ? [sendGridApiKey] : [])],
+      link: [
+        emailQueue,
+        ...(sendGridApiKey ? [sendGridApiKey] : []),
+        ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ],
       // Without the stage, sendMail sends nothing.
       environment: { FILONE_STAGE: $app.stage },
       timeout: '30 seconds',

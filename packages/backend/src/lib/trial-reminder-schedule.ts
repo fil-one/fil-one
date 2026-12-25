@@ -35,17 +35,26 @@ interface TrialReminderRules {
    */
   audience: 'trial_starter' | 'owners';
   freshForMs: number;
+  /**
+   * Whether opting out of marketing email stops it. The notices about losing
+   * access are transactional, so a marketing opt-out does not.
+   */
+  isMarketing: boolean;
 }
 
 /** Every trial email, with what sets it apart from the others besides its copy. */
 export const TRIAL_REMINDERS = {
-  welcome: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
-  setup_help: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
-  halfway: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS },
-  five_days_left: { audience: 'trial_starter', freshForMs: COUNTDOWN_FRESH_FOR_MS },
-  trial_ended: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS },
-  grace_ending: { audience: 'owners', freshForMs: COUNTDOWN_FRESH_FOR_MS },
-  disabled: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS },
+  welcome: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS, isMarketing: true },
+  setup_help: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS, isMarketing: true },
+  halfway: { audience: 'trial_starter', freshForMs: REMINDER_FRESH_FOR_MS, isMarketing: true },
+  five_days_left: {
+    audience: 'trial_starter',
+    freshForMs: COUNTDOWN_FRESH_FOR_MS,
+    isMarketing: true,
+  },
+  trial_ended: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS, isMarketing: false },
+  grace_ending: { audience: 'owners', freshForMs: COUNTDOWN_FRESH_FOR_MS, isMarketing: false },
+  disabled: { audience: 'owners', freshForMs: REMINDER_FRESH_FOR_MS, isMarketing: false },
   // `satisfies` checks each entry while keeping the names, which TrialReminder is made of
 } satisfies Record<string, TrialReminderRules>;
 

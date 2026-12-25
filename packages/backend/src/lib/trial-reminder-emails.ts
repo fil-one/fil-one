@@ -10,7 +10,7 @@ import {
 } from './email-blocks.ts';
 import { renderEmailLayout } from './email-layout.ts';
 import type { MailMessage } from './mailer.ts';
-import type { TrialReminder } from './trial-reminder-schedule.ts';
+import { TRIAL_REMINDERS, type TrialReminder } from './trial-reminder-schedule.ts';
 
 /**
  * The trial emails, as text and HTML.
@@ -68,6 +68,7 @@ export function buildTrialReminderEmail(
       consoleUrl: context.consoleUrl,
     }),
     fromName: 'Fil One',
+    isMarketing: TRIAL_REMINDERS[reminder].isMarketing,
   };
 }
 

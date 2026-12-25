@@ -33,6 +33,25 @@ describe('buildTrialReminderEmail', () => {
     expect(all).not.toMatch(/fil\.one|hubspot|\$4\.99|permanently deleted|reply to this email/i);
   });
 
+  it('marks the trial-phase emails as marketing and the access-loss notices as not', () => {
+    const isMarketingByReminder = Object.fromEntries(
+      REMINDER_NAMES.map((reminder) => [
+        reminder,
+        buildTrialReminderEmail(reminder, 'owner@example.com', context).isMarketing,
+      ]),
+    );
+
+    expect(isMarketingByReminder).toStrictEqual({
+      welcome: true,
+      setup_help: true,
+      halfway: true,
+      five_days_left: true,
+      trial_ended: false,
+      grace_ending: false,
+      disabled: false,
+    });
+  });
+
   it('links the console it is given', () => {
     const mail = buildTrialReminderEmail('five_days_left', 'owner@example.com', {
       ...context,
