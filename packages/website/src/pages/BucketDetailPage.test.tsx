@@ -10,6 +10,7 @@ import {
   SubscriptionStatus,
   buildStatement,
   getS3Endpoint,
+  type ListBucketsResponse,
   type ListObjectsResponse,
 } from '@filone/shared';
 
@@ -17,6 +18,7 @@ import { seedPermissions } from '../lib/test-permissions.js';
 import { queryKeys } from '../lib/query-client.js';
 import { ToastProvider } from '../components/Toast/ToastProvider.js';
 import { FILONE_STAGE } from '../env.js';
+import { formatDate } from '../lib/time.js';
 
 // ---------------------------------------------------------------------------
 // Mocks — the network boundary, the router, and the two modules the object
@@ -150,8 +152,12 @@ const grantAllActionsToUser1 = {
 /** The keys that reach the bucket; one by default. */
 const mockBucketKeys = vi.fn(() => [ACCESS_KEY]);
 
+/** Every bucket the caller may see; none by default. */
+const mockBucketList = vi.fn((): Promise<ListBucketsResponse> => Promise.resolve({ buckets: [] }));
+
 /** Route each of the page's reads by its path; the object listing is stubbed out. */
-function respond(path: string) {
+function respond(path: string): Promise<unknown> {
+  if (path === '/buckets') return mockBucketList();
   if (path.startsWith('/access-keys')) return Promise.resolve({ keys: mockBucketKeys() });
   if (path.includes('/policy')) return Promise.resolve(grantAllActionsToUser1);
   if (path.startsWith('/org/members')) return Promise.resolve({ members: [] });
@@ -188,6 +194,7 @@ beforeEach(() => {
   mockParseListObjects.mockReturnValue(ONE_OBJECT_LISTING);
   mockExecutePresignedUrl.mockImplementation(sendListing);
   mockBucketKeys.mockReturnValue([ACCESS_KEY]);
+  mockBucketList.mockResolvedValue({ buckets: [] });
   mockApiRequest.mockImplementation((path: string) => respond(path));
   mockSendApiRequest.mockImplementation(
     async (path: string) =>
@@ -538,6 +545,55 @@ describe('BucketDetailPage: the bucket details', () => {
     expect(within(details).getByTestId('bucket-details-drawer-facts')).toHaveTextContent(
       'Storage usedNot available',
     );
+  });
+
+  it('states when the bucket was created, not a bucket of the same name in another region', async () => {
+    const createdAt = '2026-03-27T12:00:00Z';
+    mockBucketList.mockResolvedValue({
+      buckets: [
+        {
+          bucketName: BUCKET,
+          region: S3Region.UsEast1,
+          createdAt: '2025-01-15T12:00:00Z',
+          isPublic: false,
+        },
+        { bucketName: BUCKET, region: REGION, createdAt, isPublic: false },
+      ],
+    });
+    renderPage(OrgRole.ReadOnly);
+
+    const facts = within(await openDetails()).getByTestId('bucket-details-drawer-facts');
+
+    await waitFor(() => expect(facts).toHaveTextContent(`Created${formatDate(createdAt)}`));
+  });
+
+  it.each([
+    ['fails to load', () => Promise.reject(new Error('any failure'))],
+    [
+      'is missing the region the bucket is in',
+      () => Promise.resolve({ buckets: [], unavailableRegions: [REGION] }),
+    ],
+  ])('leaves the creation date out when the bucket list %s', async (_reason, listBuckets) => {
+    mockBucketList.mockImplementation(listBuckets);
+    const { client } = renderPage(OrgRole.ReadOnly);
+
+    const details = await openDetails();
+
+    // The list has answered, so the row is absent rather than still to come.
+    await waitFor(() =>
+      expect(client.getQueryState(queryKeys.buckets)).toMatchObject({ fetchStatus: 'idle' }),
+    );
+    expect(within(details).queryByText('Created')).not.toBeInTheDocument();
+  });
+
+  it('does not list every bucket until the details are opened', async () => {
+    renderPage(OrgRole.ReadOnly);
+    expect(await screen.findByTestId('object-row')).toBeInTheDocument();
+    expect(mockBucketList).not.toHaveBeenCalled();
+
+    await openDetails();
+
+    await waitFor(() => expect(mockBucketList).toHaveBeenCalledTimes(1));
   });
 
   it('copies the region code, the endpoint and the path, each from its own row', async () => {
