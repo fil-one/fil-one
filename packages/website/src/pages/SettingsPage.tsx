@@ -89,7 +89,7 @@ function ProviderManagedField({
 }) {
   return (
     <>
-      <Input id={id} value={value} onChange={() => {}} disabled />
+      <Input id={id} value={value} onChange={() => {}} locked />
       <p className="text-xs text-zinc-500">
         Managed by {provider?.label}.{' '}
         <Link
