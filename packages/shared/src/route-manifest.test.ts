@@ -73,7 +73,7 @@ describe('ROUTE_MANIFEST', () => {
       'contract-card-setup',
       'contract-card-setup-submit',
     ]);
-    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook']);
+    expect(byCategory('webhook')).toStrictEqual(['stripe-webhook', 'sendgrid-webhook']);
     expect(byCategory('bearer')).toStrictEqual(['query-bucket']);
     expect(
       entries.filter((route) => route.bearerToken).map((route) => route.handler),
