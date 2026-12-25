@@ -2,7 +2,6 @@ import {
   ArrowUpRightIcon,
   BookOpenIcon,
   ChatCircleIcon,
-  ChatTeardropDotsIcon,
   ClockCounterClockwiseIcon,
   CreditCardIcon,
   DatabaseIcon,
@@ -18,7 +17,6 @@ import { DOCS_URL } from '@filone/shared';
 import type { Permission } from '@filone/shared';
 import { MCP_ENABLED } from '../lib/mcp-connect.js';
 import { usePermissions } from '../lib/use-permissions.js';
-import { useRagAccess } from '../lib/use-rag-access.js';
 import { useSidebarData } from './use-sidebar-data.js';
 
 import { BaseLink } from './BaseLink.js';
@@ -47,8 +45,6 @@ type NavItem = {
   testId: string;
   /** What the destination needs. Omitted, every member sees the entry. */
   permission?: Permission;
-  /** Shown only to users on the Bucket Intelligence allowlist (`ragAccess`). */
-  ragOnly?: boolean;
 };
 
 type NavGroup = {
@@ -70,13 +66,6 @@ const navGroups: NavGroup[] = [
         // ReadOnly holds no `keys.*`, so the list request is refused and the
         // page has nothing but the connection reference to offer.
         permission: 'keys.manage_own',
-      },
-      {
-        path: '/bucket-intelligence',
-        icon: ChatTeardropDotsIcon,
-        label: 'Bucket Intelligence',
-        testId: 'nav-bucket-intelligence',
-        ragOnly: true,
       },
     ],
   },
@@ -120,14 +109,11 @@ type NavLinksProps = {
 
 function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps) {
   const { has } = usePermissions();
-  const ragAccess = useRagAccess();
   // A group whose every page the caller cannot open is left out, label and all.
   const visibleGroups = navGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter(
-        (item) => (!item.permission || has(item.permission)) && (ragAccess || !item.ragOnly),
-      ),
+      items: group.items.filter((item) => !item.permission || has(item.permission)),
     }))
     .filter((group) => group.items.length > 0);
   return (

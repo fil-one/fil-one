@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 
 import {
@@ -9,6 +9,7 @@ import {
   type BillingInfo,
   type UsageResponse,
   type UsageTrendsPeriod,
+  type UsageTrendsResponse,
 } from '@filone/shared';
 
 import { Badge } from '../../components/Badge';
@@ -20,7 +21,7 @@ import { getUsageTrends } from '../../lib/api.js';
 import { costDisclosure, formatCents, planTitle } from '../../lib/billing-view.js';
 import { queryKeys, USAGE_STALE_TIME } from '../../lib/query-client.js';
 import { daysUntil, formatDateTime, formatDaysLeft } from '../../lib/time.js';
-import { CHART_HEIGHT, normalizeSeries, type UsageMetric } from '../UsageTrends.js';
+import { CHART_HEIGHT, getTrendsState, normalizeSeries, type UsageMetric } from '../UsageTrends.js';
 import { CAP_CRITICAL_RATIO, CAP_WARNING_RATIO } from './attention.js';
 import { SegmentedControl } from './SegmentedControl.js';
 
@@ -36,6 +37,40 @@ const PERIODS = [
   { value: '7d', label: '7 days' },
   { value: '30d', label: '30 days' },
 ] as const satisfies ReadonlyArray<{ value: UsageTrendsPeriod; label: string }>;
+
+/** The periods listed above: `'7d' | '30d'`, without the API's `'24h'`. */
+type DashboardPeriod = (typeof PERIODS)[number]['value'];
+
+const EGRESS_SUBLABELS: Record<DashboardPeriod, string> = {
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+};
+
+/** A metric cell's figure. Only `ready` holds a number, so no other state can print one. */
+type MetricFigure =
+  | { state: 'loading' }
+  | { state: 'unavailable' }
+  | { state: 'ready'; bytes: number };
+
+/**
+ * The egress served over the selected period.
+ *
+ * The usage endpoint reports a rolling 30 days and nothing shorter, so 7 days is
+ * the sum of the chart's daily totals, today's partial day included. It is
+ * unavailable exactly when the chart has no data to draw, such as when a region
+ * did not answer: its days arrive as zeros, and their sum would understate.
+ */
+function getEgressFigure(
+  period: DashboardPeriod,
+  usage: UsageResponse,
+  trendsQuery: UseQueryResult<UsageTrendsResponse>,
+): MetricFigure {
+  if (period === '30d') return { state: 'ready', bytes: usage.egress.usedBytes };
+  if (trendsQuery.isPending) return { state: 'loading' };
+  const series = normalizeSeries(trendsQuery.data);
+  if (getTrendsState(series, 'egress') === 'no-data') return { state: 'unavailable' };
+  return { state: 'ready', bytes: series.egress.reduce((sum, day) => sum + day.value, 0) };
+}
 
 /**
  * How full a trial meter is, or null for no meter. A cap of zero is already
@@ -59,8 +94,8 @@ export function getMeterTone(usedBytes: number, capBytes: number): 'brand' | 'am
 
 /**
  * Usage, and what it costs, in one card. The metric cells along the top are
- * the chart's tabs: each shows its current figure, and selecting one switches
- * what the chart below plots.
+ * the chart's tabs: selecting one switches what the chart below plots. Storage
+ * shows what is stored now; egress shows the total for the chart's period.
  */
 export function UsagePanel({
   usage,
@@ -71,7 +106,7 @@ export function UsagePanel({
   billing?: BillingInfo;
 }) {
   const [metric, setMetric] = useState<UsageMetric>('storage');
-  const [period, setPeriod] = useState<UsageTrendsPeriod>('7d');
+  const [period, setPeriod] = useState<DashboardPeriod>('30d');
 
   const trendsQuery = useQuery({
     queryKey: queryKeys.usageTrends(period),
@@ -106,7 +141,7 @@ export function UsagePanel({
           )}
           {cost?.kind === 'agreement' && <CostSummary label="Billed per your agreement" />}
           {regionsReporting === false && (
-            <span className="text-meta text-amber-700">
+            <span className="text-meta text-warning-foreground">
               A region is not reporting, so figures may be low
             </span>
           )}
@@ -130,25 +165,21 @@ export function UsagePanel({
         <MetricCell
           label="Storage"
           sublabel="Stored now"
-          value={formatBytes(usage.storage.usedBytes)}
+          figure={{ state: 'ready', bytes: usage.storage.usedBytes }}
           selected={metric === 'storage'}
           onSelect={() => setMetric('storage')}
-          meter={
-            caps ? { usedBytes: usage.storage.usedBytes, capBytes: caps.storageLimitBytes } : null
-          }
+          capBytes={caps?.storageLimitBytes}
         />
         <MetricCell
           label="Egress"
-          // The usage endpoint reports a rolling 30 days. The trial cap is one
-          // budget across the trial; for a 30-day trial the windows match, but
-          // the label says what the number is rather than what it stands for.
-          sublabel="Last 30 days"
-          value={formatBytes(usage.egress.usedBytes)}
+          sublabel={EGRESS_SUBLABELS[period]}
+          figure={getEgressFigure(period, usage, trendsQuery)}
           selected={metric === 'egress'}
           onSelect={() => setMetric('egress')}
-          meter={
-            caps ? { usedBytes: usage.egress.usedBytes, capBytes: caps.egressLimitBytes } : null
-          }
+          capBytes={caps?.egressLimitBytes}
+          // The trial cap is one budget across the whole trial. For a 30-day
+          // trial the 30-day figure covers the same window; a week never does.
+          showCap={period === '30d'}
         />
       </div>
 
@@ -214,18 +245,27 @@ function PlanStatus({ billing }: { billing?: BillingInfo }) {
 function MetricCell({
   label,
   sublabel,
-  value,
+  figure,
   selected,
   onSelect,
-  meter,
+  capBytes,
+  showCap = true,
 }: {
   label: string;
   sublabel: string;
-  value: string;
+  figure: MetricFigure;
   selected: boolean;
   onSelect: () => void;
-  meter: { usedBytes: number; capBytes: number } | null;
+  /** The trial's cap on this metric. Absent off a trial. */
+  capBytes?: number;
+  /** False hides the cap and meter but keeps the meter's space, so the cell holds its height. */
+  showCap?: boolean;
 }) {
+  const meter =
+    showCap && capBytes !== undefined && figure.state === 'ready'
+      ? { usedBytes: figure.bytes, capBytes }
+      : null;
+
   return (
     <button
       type="button"
@@ -235,8 +275,12 @@ function MetricCell({
         'relative flex flex-col gap-2 px-4 py-3.5 text-left transition-colors duration-150 focus-visible:z-10 focus-visible:brand-outline',
         // The other cell recedes onto grey with muted text.
         // `-mb-px` lets the selected cell paint its own lighter divider over the
-        // row's, so it stays joined to the chart but still has an edge.
-        selected ? '-mb-px border-b border-zinc-100 bg-white' : 'bg-zinc-50 hover:bg-zinc-100',
+        // row's, so it stays joined to the chart but still has an edge. The other
+        // cell names the row's divider colour, or its border fades in from black
+        // when it is selected.
+        selected
+          ? '-mb-px border-b border-zinc-100 bg-white'
+          : 'border-zinc-200 bg-zinc-50 hover:bg-zinc-100',
       )}
     >
       <span className="flex items-baseline justify-between gap-2">
@@ -250,15 +294,26 @@ function MetricCell({
         </span>
         <span className="text-meta text-zinc-500">{sublabel}</span>
       </span>
-      <span className="flex items-baseline gap-1.5">
-        <span
-          className={clsx(
-            'text-xl font-medium tabular-nums transition-colors duration-150',
-            selected ? 'text-zinc-900' : 'text-zinc-500',
-          )}
-        >
-          {value}
-        </span>
+      <span className="flex h-7 items-baseline gap-1.5">
+        {figure.state === 'loading' && (
+          <>
+            <Skeleton className="h-5 w-20 self-center bg-zinc-200" />
+            <span className="sr-only">Loading</span>
+          </>
+        )}
+        {figure.state === 'unavailable' && (
+          <span className="self-center text-base font-medium text-zinc-500">Unavailable</span>
+        )}
+        {figure.state === 'ready' && (
+          <span
+            className={clsx(
+              'text-xl font-medium tabular-nums transition-colors duration-150',
+              selected ? 'text-zinc-900' : 'text-zinc-500',
+            )}
+          >
+            {formatBytes(figure.bytes)}
+          </span>
+        )}
         {meter && <span className="text-ui text-zinc-500">of {formatBytes(meter.capBytes)}</span>}
       </span>
       {meter && (
@@ -269,6 +324,7 @@ function MetricCell({
           label={`${label} used of trial allowance`}
         />
       )}
+      {!meter && capBytes !== undefined && <span aria-hidden="true" className="h-1.5" />}
     </button>
   );
 }

@@ -123,6 +123,35 @@ export default $config({
     // six-digit space offline.
     const deletionCodeHmacKey = new sst.Secret('DeletionCodeHmacKey');
     const sendGridApiKey = isStaging || isProduction ? new sst.Secret('SendGridApiKey') : undefined;
+    // The console records each person's marketing email choice in Attio, the
+    // CRM. Like SendGrid, only staging and production have a key, so a
+    // developer's or a PR's stack adds no test people to it (lib/attio-client.ts).
+    const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // The SendGrid Marketing list that marketing email goes to. A person is
+    // added only when they opt in (lib/sendgrid-marketing.ts).
+    // Not a credential, but it differs per stage and exists only where
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
+    const sendGridMarketingListId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
+    // The SendGrid unsubscribe group every marketing send uses. Turning
+    // marketing email off suppresses the address in this group only, so
+    // transactional mail still reaches it (lib/sendgrid-marketing.ts).
+    const sendGridMarketingGroupId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingGroupId') : undefined;
+    // The public key SendGrid's signed Event Webhook is verified with
+    // (handlers/sendgrid-webhook.ts).
+    const sendGridWebhookPublicKey =
+      isStaging || isProduction ? new sst.Secret('SendGridWebhookPublicKey') : undefined;
+    // What the marketing email toggle needs: the marketing list and group in
+    // SendGrid, and the consent record in Attio.
+    const marketingPreferenceLinks = [
+      ...(sendGridApiKey ? [sendGridApiKey] : []),
+      ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+      ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ...(attioApiKey ? [attioApiKey] : []),
+    ];
     const AWS_CACHING_DISABLED_POLICY = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 
     // ── Global Function settings ────────────────────────────
@@ -1272,6 +1301,38 @@ export default $config({
     // applies. One event at a time, so a failure redelivers only that event.
     stripeEventQueue.subscribe(stripeEventWorker.arn, { batch: { size: 1 } });
 
+    // ── Marketing consent changes (SendGrid webhook → FIFO queue → worker) ──
+    // The webhook verifies SendGrid's signature, queues each marketing
+    // unsubscribe or resubscribe and returns 200, so a large batch never has
+    // to finish its Attio writes within one request. The worker records each
+    // change in Attio. See packages/backend/src/lib/marketing-consent-queue.ts.
+    const marketingConsentDlq = new sst.aws.Queue('MarketingConsentDlq', {
+      fifo: true,
+      // The SQS maximum, 14 days rather than the default 4. SendGrid has its
+      // 200 and will not redeliver, so a change parked here is the only copy.
+      transform: { queue: { messageRetentionSeconds: 14 * 24 * 60 * 60 } },
+    });
+
+    // FIFO so the message group (the address) admits one in-flight change per
+    // person: two changes cannot race on Attio's read and write.
+    const marketingConsentQueue = new sst.aws.Queue('MarketingConsentQueue', {
+      fifo: true,
+      // Six times the worker's timeout, AWS's guidance for a queue driving a
+      // Lambda, so SQS never redelivers a change still in progress.
+      visibilityTimeout: '3 minutes',
+      dlq: { queue: marketingConsentDlq.arn, retry: 3 },
+    });
+
+    const marketingConsentWorker = createFn('MarketingConsentWorker', {
+      handler: 'packages/backend/src/jobs/marketing-consent-worker.handler',
+      // An Attio read, then an Attio write, each limited to five seconds.
+      link: [...(attioApiKey ? [attioApiKey] : []), marketingConsentQueue],
+      environment: { FILONE_STAGE: $app.stage },
+      timeout: '30 seconds',
+    });
+    // One change at a time, so a failure redelivers only that change.
+    marketingConsentQueue.subscribe(marketingConsentWorker.arn, { batch: { size: 1 } });
+
     // ── Outgoing email (job → queue → worker) ────────────────────────
     // A job queues one message per recipient and the worker sends it, so each
     // copy is retried on its own and one that keeps failing stays in the
@@ -1590,10 +1651,14 @@ export default $config({
         extraEnv: { AUTH0_MGMT_DOMAIN: auth0MgmtDomain },
       },
       'get-preferences': {
-        extraLink: [hubSpotServiceKey],
+        extraLink: marketingPreferenceLinks,
       },
+      // Up to four steps, each limited to five seconds: turning it on reads and
+      // writes Attio, then clears the SendGrid suppressions and adds the contact.
+      // Room to spare above 20 seconds, under API Gateway's 30.
       'update-preferences': {
-        extraLink: [hubSpotServiceKey],
+        timeout: '25 seconds',
+        extraLink: marketingPreferenceLinks,
       },
       'resend-verification': {
         extraLink: mgmtRuntimeResources,
@@ -1754,6 +1819,16 @@ export default $config({
         },
         permissions: [
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
+        ],
+      },
+      // Verifies the batch and queues its marketing consent changes, one SQS call
+      // per ten; the MarketingConsentWorker writes them to Attio.
+      'sendgrid-webhook': {
+        timeout: '30 seconds',
+        extraLink: [
+          marketingConsentQueue,
+          ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+          ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
         ],
       },
       'stripe-webhook': {

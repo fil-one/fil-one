@@ -4,8 +4,10 @@ import { BillingMode, SubscriptionStatus } from '@filone/shared';
 
 import { Alert } from '../components/Alert';
 import { Button } from '../components/Button';
+import { Card } from '../components/Card.js';
 import { PageLayout } from '../components/PageLayout.js';
 import { RequirePermission } from '../components/RequirePermission';
+import { Skeleton } from '../components/Skeleton.js';
 import { AddPaymentDialog } from '../components/billing/AddPaymentDialog.js';
 import { ChoosePlanDialog } from '../components/billing/ChoosePlanDialog.js';
 import { ContactSalesDialog } from '../components/billing/ContactSalesDialog.js';
@@ -41,7 +43,7 @@ export function BillingPage() {
       }
       fallback={
         <PageLayout title="Billing" description={BILLING_DESCRIPTION}>
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 text-sm text-zinc-600">
+          <div className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600">
             Billing is managed by your organization&rsquo;s owners and admins. Ask one of them for
             plan or invoice details.
           </div>
@@ -56,7 +58,7 @@ export function BillingPage() {
 function BillingSection({ children, rail }: { children: React.ReactNode; rail?: React.ReactNode }) {
   return (
     <PageLayout title="Billing" headingId="billing-heading" description={BILLING_DESCRIPTION}>
-      <div className="flex flex-col gap-8 lg:flex-row lg:gap-10">
+      <div className="flex flex-col gap-6 lg:flex-row">
         {/* Capped, unlike the table pages. Every row here is a label on
           the left and a figure on the right, and on a wide screen an uncapped
           card put 1700px between the two: the eye loses the pair. Tables earn
@@ -72,19 +74,16 @@ function BillingSection({ children, rail }: { children: React.ReactNode; rail?: 
   );
 }
 
-/** One pulse per card, in the order the real ones arrive. */
+/** One card per real one, in the order they arrive. */
 function BillingSkeleton() {
   return (
     <div className="flex flex-col gap-4" data-testid="billing-skeleton">
       {['h-28', 'h-44', 'h-32'].map((height) => (
-        <div
-          key={height}
-          className={`animate-pulse rounded-xl border border-zinc-200 bg-white p-5 shadow-xs ${height}`}
-        >
-          <div className="mb-4 h-4 w-32 rounded-md bg-zinc-200" />
-          <div className="mb-2 h-3 w-56 rounded-md bg-zinc-200" />
-          <div className="h-3 w-40 rounded-md bg-zinc-200" />
-        </div>
+        <Card key={height} className={height}>
+          <Skeleton className="mb-4 h-4 w-32" />
+          <Skeleton className="mb-2 h-3 w-56" />
+          <Skeleton className="h-3 w-40" />
+        </Card>
       ))}
     </div>
   );
