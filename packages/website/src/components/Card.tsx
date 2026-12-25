@@ -21,6 +21,10 @@ const colorStyles: Record<CardColor, string> = {
   subtle: 'bg-zinc-50',
 };
 
+/**
+ * The surface every panel on a page sits on: border, radius, fill and padding.
+ * For a panel with nothing to show, put an unbordered `EmptyStateCard` inside.
+ */
 export function Card({
   children,
   shadow = true,

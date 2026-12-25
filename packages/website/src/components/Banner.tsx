@@ -18,15 +18,15 @@ export type BannerProps = {
 };
 
 const containerStyles: Record<BannerVariant, string> = {
-  error: 'border-red-200 bg-red-50',
-  warning: 'border-amber-200 bg-amber-50',
-  info: 'border-zinc-200 bg-zinc-100',
+  error: 'border-error-border bg-error-surface',
+  warning: 'border-warning-border bg-warning-surface',
+  info: 'border-info-border bg-info-surface',
 };
 
 const textStyles: Record<BannerVariant, string> = {
-  error: 'text-red-800',
-  warning: 'text-amber-800',
-  info: 'text-zinc-600',
+  error: 'text-error-foreground',
+  warning: 'text-warning-foreground',
+  info: 'text-info-foreground',
 };
 
 export function Banner({ variant = 'info', children, action, onClose }: BannerProps) {
@@ -58,7 +58,7 @@ export function Banner({ variant = 'info', children, action, onClose }: BannerPr
           iconPosition="right"
           className={
             variant === 'warning'
-              ? 'text-amber-700 hover:text-amber-900 hover:bg-amber-100 [&_.button-custom-icon]:text-amber-700'
+              ? 'text-warning-foreground hover:text-warning-foreground hover:bg-warning-surface-strong [&_.button-custom-icon]:text-warning-foreground'
               : undefined
           }
         >
@@ -74,7 +74,7 @@ export function Banner({ variant = 'info', children, action, onClose }: BannerPr
             // A padded target with a fill on hover, rather than a bare 14px glyph.
             'absolute right-3 rounded-md p-1 transition-colors duration-150 focus-visible:brand-outline',
             variant === 'warning'
-              ? 'text-amber-500 hover:bg-amber-100 hover:text-amber-700'
+              ? 'text-warning-accent hover:bg-warning-surface-strong hover:text-warning-foreground'
               : 'text-zinc-400 hover:bg-zinc-950/5 hover:text-zinc-600',
           )}
         >

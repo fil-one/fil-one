@@ -7,6 +7,7 @@ import { formatRegion, getAvailableNetworks } from '@filone/shared';
 import { FILONE_STAGE } from '../env.js';
 import type { InputSize } from './Input';
 import { RegionLine } from './RegionLine';
+import { MENU_FADE } from './menu-fade.js';
 
 type NetworkRegionSelectProps = {
   id?: string;
@@ -98,7 +99,7 @@ export function NetworkRegionSelect({
       <ListboxOptions
         anchor={{ to: 'bottom start', gap: 4 }}
         transition
-        className="z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none transition-opacity duration-200 ease-out data-closed:opacity-0 data-leave:ease-in"
+        className={`z-50 w-(--button-width) rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {networks.map((network, index) => (
           <Fragment key={network.id}>
