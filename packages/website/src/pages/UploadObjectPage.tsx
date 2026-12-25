@@ -132,7 +132,7 @@ function FileRow({
         )}
       </div>
       {entry.status === 'error' && entry.error && (
-        <p className="px-3 pb-1.5 text-xs text-(--color-brand-error)">{entry.error}</p>
+        <p className="px-3 pb-1.5 text-xs text-error-accent">{entry.error}</p>
       )}
     </>
   );
