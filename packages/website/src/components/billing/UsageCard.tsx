@@ -115,7 +115,7 @@ export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: U
 
   return (
     <Card>
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         {/* The dates sit with the title, not opposite it: they say which period
             the figures below cover, which is part of naming the card. The
             countdown goes to the far edge, where a changing value belongs. */}

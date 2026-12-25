@@ -29,6 +29,10 @@ function isExternal(href: string): boolean {
   return !href.startsWith('/') && !href.startsWith('#') && !href.startsWith('mailto:');
 }
 
+/**
+ * A text link, and the one pages use: colour, focus ring and an arrow when it
+ * leaves the console. It is built on `BaseLink`, which has no styling.
+ */
 export function Link({
   variant = 'subtle',
   icon: Icon,

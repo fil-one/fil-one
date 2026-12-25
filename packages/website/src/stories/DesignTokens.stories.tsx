@@ -78,6 +78,16 @@ function SemanticSwatch({
 
 // ─── Section components ──────────────────────────────────────────────────────
 
+const STATUS_ROLES = [
+  'surface',
+  'surface-strong',
+  'border',
+  'dot',
+  'accent',
+  'solid',
+  'foreground',
+];
+
 function ColorTokens() {
   return (
     <>
@@ -135,11 +145,19 @@ function ColorTokens() {
         </div>
       </Section>
 
-      <Section title="Semantic Colors">
-        <div className="grid grid-cols-3 gap-4 sm:grid-cols-4">
-          <ColorSwatch variable="--color-icon-success" label="icon-success" />
-          <ColorSwatch variable="--color-brand-error" label="brand-error" />
-          <ColorSwatch variable="--color-brand-error-dark" label="brand-error-dark" />
+      <Section title="Status colors">
+        <div className="flex flex-col gap-6">
+          {['success', 'warning', 'error', 'info'].map((status) => (
+            <div key={status} className="grid grid-cols-3 gap-4 sm:grid-cols-7">
+              {STATUS_ROLES.map((role) => (
+                <ColorSwatch
+                  key={role}
+                  variable={`--color-${status}-${role}`}
+                  label={`${status}-${role}`}
+                />
+              ))}
+            </div>
+          ))}
         </div>
       </Section>
 
@@ -291,6 +309,20 @@ function TypographyTokens() {
 
 // ─── Story ───────────────────────────────────────────────────────────────────
 
+/** DESIGN.md rule 6: the steps the console uses, and what each is for. */
+const SPACING_SCALE = [
+  { step: '0.5', bar: 'w-0.5', use: '2px. Inside dense controls only: badge padding' },
+  { step: '1', bar: 'w-1', use: '4px. A title and the line under it' },
+  { step: '1.5', bar: 'w-1.5', use: '6px. Inside dense controls only: an icon and its label' },
+  { step: '2', bar: 'w-2', use: '8px. Controls in a row, a label and its field' },
+  { step: '2.5', bar: 'w-2.5', use: '10px. Inside dense controls only: compact row padding' },
+  { step: '3', bar: 'w-3', use: '12px. Fields in a form group, a heading and its card' },
+  { step: '4', bar: 'w-4', use: '16px. Cards in a grid, groups within a card, card padding' },
+  { step: '5', bar: 'w-5', use: '20px. Padding of a page-level card' },
+  { step: '6', bar: 'w-6', use: '24px. Sections within a page' },
+  { step: '8', bar: 'w-8', use: '32px. Page gutters, and the card on a sign-in screen' },
+];
+
 export const AllTokens: Story = {
   name: 'All Tokens',
   render: () => (
@@ -307,6 +339,15 @@ export const AllTokens: Story = {
         <TypographyTokens />
 
         <Section title="Spacing">
+          <div className="mb-6 flex flex-col gap-3">
+            {SPACING_SCALE.map(({ step, bar, use }) => (
+              <div key={step} className="grid grid-cols-[3rem_3rem_1fr] items-center gap-4">
+                <code className="font-mono text-xs text-zinc-900">{step}</code>
+                <div className={`h-4 rounded-xs bg-brand-400 ${bar}`} />
+                <p className="text-sm text-zinc-600">{use}</p>
+              </div>
+            ))}
+          </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="rounded-xl border border-zinc-200 p-5">
               <p className="mb-3 font-mono text-xs text-zinc-400">--spacing-readable (60ch)</p>

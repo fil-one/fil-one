@@ -6,6 +6,7 @@ import { clsx } from 'clsx';
 
 import { Icon } from './Icon';
 import { IconButton } from './IconButton';
+import { MENU_FADE } from './menu-fade.js';
 
 /**
  * The trigger glyph, at `bold`.
@@ -76,11 +77,12 @@ export function RowActionsMenu({
       />
       <MenuItems
         anchor="bottom end"
+        transition
         // Sized to match `BucketActionMenu` — the console's canonical
         // dropdown size (DESIGN.md rule 4a). No outline on the panel: it holds
         // focus while the arrow keys move between items, so the highlighted
         // item is what shows a keyboard user where they are.
-        className="z-50 mt-1 min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md outline-none"
+        className={`z-50 mt-1 min-w-36 rounded-lg border border-zinc-200 bg-white py-1 shadow-md outline-none ${MENU_FADE}`}
       >
         {actions.map((action) => (
           <MenuItem key={action.label} disabled={action.disabled}>
@@ -95,7 +97,7 @@ export function RowActionsMenu({
                 // the arrow keys, and a hover-only highlight leaves a keyboard
                 // caller with no idea which item they are on.
                 action.destructive
-                  ? 'text-red-600 data-focus:bg-red-50'
+                  ? 'text-error-accent data-focus:bg-error-surface'
                   : 'text-zinc-700 data-focus:bg-zinc-100',
                 'disabled:cursor-not-allowed disabled:opacity-50',
               )}

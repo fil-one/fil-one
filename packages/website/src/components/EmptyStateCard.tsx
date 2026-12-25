@@ -12,6 +12,10 @@ export type EmptyStateCardProps = {
   bordered?: boolean;
 };
 
+/**
+ * Stands in for content that is not there: nothing made yet, nothing matching a
+ * filter, or a list that failed to load. It says why and what to do next.
+ */
 export function EmptyStateCard({
   icon,
   iconColor = 'blue',

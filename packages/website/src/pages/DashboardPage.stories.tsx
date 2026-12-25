@@ -194,7 +194,7 @@ function seedClient(scenario: Scenario) {
   client.setQueryData(queryKeys.accessKeys, { keys: scenario.keys });
   client.setQueryData(queryKeys.activityRecent(ACTIVITY_LIMIT), { activities: scenario.activity });
   const storage = series([300, 318, 331, 352, 368, 390, 404].map((n) => n * GB));
-  const egress = series([180, 260, 240, 310, 290, 360, 330].map((n) => n * GB));
+  const egress = series([18, 26, 24, 31, 29, 36, 33].map((n) => n * GB));
   client.setQueryData(queryKeys.usageTrends('7d'), {
     storage,
     objects: [],
@@ -204,7 +204,7 @@ function seedClient(scenario: Scenario) {
   client.setQueryData(queryKeys.usageTrends('30d'), {
     storage: series(Array.from({ length: 30 }, (_, i) => (120 + i * 9.5) * GB)),
     objects: [],
-    egress: series(Array.from({ length: 30 }, (_, i) => (40 + ((i * 37) % 120)) * GB)),
+    egress: series(Array.from({ length: 30 }, (_, i) => (20 + ((i * 37) % 75)) * GB)),
     complete: true,
   });
   for (const bucket of scenario.buckets) {
@@ -337,5 +337,5 @@ export const NewOrgEmpty: Story = {
 
 export const Mobile: Story = {
   ...OwnerOnTrialNearEgressCap,
-  parameters: { viewport: { defaultViewport: 'mobile1' } },
+  globals: { viewport: { value: 'mobile1' } },
 };
