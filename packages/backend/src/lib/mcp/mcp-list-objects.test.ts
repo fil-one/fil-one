@@ -129,13 +129,13 @@ describe('listBucketObjects', () => {
     // The tenant's key reads every bucket of the tenant, so a denial means the bucket is not its own.
     [
       '404 for a bucket the storage system denies the tenant',
-      storageError('AccessDenied', 403),
+      buildStorageError('AccessDenied', 403),
       {},
       { statusCode: 404, body: { message: 'Bucket not found' } },
     ],
     [
       '400 for a continuation token the storage system rejects',
-      storageError('InvalidArgument', 400),
+      buildStorageError('InvalidArgument', 400),
       { continuationToken: 'any-stale-token' },
       {
         statusCode: 400,
@@ -152,7 +152,7 @@ describe('listBucketObjects', () => {
 
   it('throws a storage error it has no answer for', async () => {
     // No continuation token was sent, so the rejected argument is not the caller's token.
-    s3Mock.on(ListObjectsV2Command).rejects(storageError('InvalidArgument', 400));
+    s3Mock.on(ListObjectsV2Command).rejects(buildStorageError('InvalidArgument', 400));
 
     await expect(listBucketObjects(callerEvent(), BUCKET_ARGS)).rejects.toMatchObject({
       name: 'InvalidArgument',
@@ -160,7 +160,7 @@ describe('listBucketObjects', () => {
   });
 });
 
-function storageError(name: string, httpStatusCode: number) {
+function buildStorageError(name: string, httpStatusCode: number) {
   return new S3ServiceException({
     name,
     $fault: 'client',
