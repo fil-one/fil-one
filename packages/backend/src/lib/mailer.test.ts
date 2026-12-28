@@ -2,7 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Stage } from '@filone/shared';
 import { sstResourceMock } from '../test/sst-resource-mock.ts';
 
-vi.mock('sst', () => sstResourceMock({ SendGridApiKey: { value: 'test-sendgrid-key' } }));
+vi.mock('sst', () =>
+  sstResourceMock({
+    SendGridApiKey: { value: 'test-sendgrid-key' },
+    SendGridMarketingGroupId: { value: '12345' },
+  }),
+);
 
 const mockFetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 vi.stubGlobal('fetch', mockFetch);
@@ -65,6 +70,23 @@ describe('sendMail', () => {
     });
   });
 
+  it('puts a marketing message in the unsubscribe group, so SendGrid drops it for an opted-out address', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, isMarketing: true }, CONTEXT);
+
+    expect(payload()).toStrictEqual({
+      personalizations: [{ to: [{ email: 'Person@Example.com' }] }],
+      from: { email: 'no-reply@filone.ai' },
+      subject: 'A subject',
+      content: [
+        { type: 'text/plain', value: 'A body' },
+        { type: 'text/html', value: '<p>A body</p>' },
+      ],
+      asm: { group_id: 12345 },
+    });
+  });
+
   it('sub-addresses the sender off production, so an escaped message is recognizable', async () => {
     process.env.FILONE_STAGE = Stage.Staging;
     mockFetch.mockResolvedValue(accepted());
@@ -80,6 +102,22 @@ describe('sendMail', () => {
     await sendMail({ ...MESSAGE, fromName: 'Fil One' }, CONTEXT);
 
     expect(payload().from).toStrictEqual({ email: 'no-reply@filone.ai', name: 'Fil One' });
+  });
+
+  it('sends a message with no HTML as plain text alone', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, html: undefined }, CONTEXT);
+
+    expect(payload().content).toStrictEqual([{ type: 'text/plain', value: 'A body' }]);
+  });
+
+  it('sends replies to the address the message names', async () => {
+    mockFetch.mockResolvedValue(accepted());
+
+    await sendMail({ ...MESSAGE, replyTo: 'any-reply@example.com' }, CONTEXT);
+
+    expect(payload()).toMatchObject({ reply_to: { email: 'any-reply@example.com' } });
   });
 
   it('sends nothing on a stage with no SendGrid credential', async () => {

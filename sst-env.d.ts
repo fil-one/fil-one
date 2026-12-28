@@ -202,6 +202,18 @@ declare module "sst" {
       "name": string
       "type": "sst.aws.Function"
     }
+    "EmailDlq": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "EmailQueue": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "EmailWorker": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "EnrollMfa": {
       "name": string
       "type": "sst.aws.Function"
@@ -311,6 +323,18 @@ declare module "sst" {
       "type": "sst.aws.Function"
     }
     "ListRagApiKeys": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
+    "MarketingConsentDlq": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "MarketingConsentQueue": {
+      "type": "sst.aws.Queue"
+      "url": string
+    }
+    "MarketingConsentWorker": {
       "name": string
       "type": "sst.aws.Function"
     }

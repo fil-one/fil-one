@@ -35,6 +35,7 @@ export {
   TB_BYTES,
   TRIAL_STORAGE_LIMIT,
   TRIAL_EGRESS_LIMIT,
+  TRIAL_DURATION_DAYS,
   TRIAL_GRACE_DAYS,
   PAID_GRACE_DAYS,
   UNLIMITED,
@@ -75,6 +76,20 @@ export {
 
 export type { PreferencesResponse, UpdatePreferencesRequest } from './api/preferences.ts';
 export { UpdatePreferencesSchema } from './api/preferences.ts';
+export type {
+  ConsoleContactSalesRequest,
+  ConsoleFormName,
+  ConsoleSupportRequest,
+  FormSubmittedResponse,
+  SupportCategory,
+} from './api/forms.ts';
+export {
+  CONSOLE_FORM_NAMES,
+  CONTACT_FIELD_MAX_LENGTH,
+  ConsoleContactSalesRequestSchema,
+  ConsoleSupportRequestSchema,
+  SUPPORT_CATEGORIES,
+} from './api/forms.ts';
 
 export { getProvider, isSocialConnection } from './connection-providers.ts';
 export type { ConnectionProvider } from './connection-providers.ts';

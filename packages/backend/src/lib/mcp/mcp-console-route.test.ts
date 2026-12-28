@@ -73,6 +73,18 @@ describe('callConsoleRoute', () => {
     expect(baseHandler).not.toHaveBeenCalled();
   });
 
+  it('leaves the permission to a handler that checks its own, for a role without it', async () => {
+    // remove-member names members.manage, which a member lacks.
+    await callConsoleRoute(mcpEvent(OrgRole.Member), {
+      handler: 'remove-member',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+      handlerChecksPermission: true,
+    });
+
+    expect(baseHandler).toHaveBeenCalledOnce();
+  });
+
   it('refuses a write-level route without calling the handler while the org is in a grace period', async () => {
     getSubscription.mockResolvedValue({
       pk: 'ORG#any-org',
@@ -92,6 +104,59 @@ describe('callConsoleRoute', () => {
       body: { code: ApiErrorCode.GRACE_PERIOD_WRITE_BLOCKED },
     });
     expect(baseHandler).not.toHaveBeenCalled();
+  });
+
+  it('answers as the route’s error middleware would when its handler throws', async () => {
+    baseHandler.mockRejectedValue(new Error('any upstream outage'));
+
+    const result = await callConsoleRoute(mcpEvent(OrgRole.Member), {
+      handler: 'get-bucket',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+    });
+
+    expect(result).toMatchObject({
+      statusCode: 500,
+      body: { message: 'An unexpected server error occurred. Please try again later.' },
+    });
+  });
+
+  it('sends the route the headers given, over the MCP request’s own', async () => {
+    await callConsoleRoute(mcpEvent(OrgRole.Owner), {
+      handler: 'put-bucket-policy',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+      headers: { 'if-match': '"any-etag"' },
+    });
+
+    expect(baseHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ headers: expect.objectContaining({ 'if-match': '"any-etag"' }) }),
+    );
+  });
+
+  it('sends the route no precondition the MCP request itself carried', async () => {
+    await callConsoleRoute(
+      { ...mcpEvent(OrgRole.Owner), headers: { 'if-match': '"outer"', 'if-none-match': '*' } },
+      { handler: 'put-bucket-policy', baseHandler, accessLevel: AccessLevel.Read },
+    );
+
+    expect(baseHandler.mock.calls[0][0].headers).toStrictEqual({});
+  });
+
+  it('returns the headers the route answered with', async () => {
+    baseHandler.mockResolvedValue({ statusCode: 204, headers: { ETag: '"any-etag"' }, body: '' });
+
+    const result = await callConsoleRoute(mcpEvent(OrgRole.Owner), {
+      handler: 'put-bucket-policy',
+      baseHandler,
+      accessLevel: AccessLevel.Read,
+    });
+
+    expect(result).toStrictEqual({
+      statusCode: 204,
+      headers: { ETag: '"any-etag"' },
+      body: undefined,
+    });
   });
 
   it('returns no body for a route that answers 204', async () => {

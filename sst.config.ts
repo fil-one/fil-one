@@ -123,6 +123,35 @@ export default $config({
     // six-digit space offline.
     const deletionCodeHmacKey = new sst.Secret('DeletionCodeHmacKey');
     const sendGridApiKey = isStaging || isProduction ? new sst.Secret('SendGridApiKey') : undefined;
+    // The console records each person's marketing email choice in Attio, the
+    // CRM. Like SendGrid, only staging and production have a key, so a
+    // developer's or a PR's stack adds no test people to it (lib/attio-client.ts).
+    const attioApiKey = isStaging || isProduction ? new sst.Secret('AttioApiKey') : undefined;
+    // The SendGrid Marketing list that marketing email goes to. A person is
+    // added only when they opt in (lib/sendgrid-marketing.ts).
+    // Not a credential, but it differs per stage and exists only where
+    // SendGrid does. The placeholder lets a stage deploy before we pay for
+    // Marketing Campaigns and create the list; the backend treats it as "no
+    // list" and adds nobody, and Attio still records every opt-in.
+    const sendGridMarketingListId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingListId', 'unset') : undefined;
+    // The SendGrid unsubscribe group every marketing send uses. Turning
+    // marketing email off suppresses the address in this group only, so
+    // transactional mail still reaches it (lib/sendgrid-marketing.ts).
+    const sendGridMarketingGroupId =
+      isStaging || isProduction ? new sst.Secret('SendGridMarketingGroupId') : undefined;
+    // The public key SendGrid's signed Event Webhook is verified with
+    // (handlers/sendgrid-webhook.ts).
+    const sendGridWebhookPublicKey =
+      isStaging || isProduction ? new sst.Secret('SendGridWebhookPublicKey') : undefined;
+    // What the marketing email toggle needs: the marketing list and group in
+    // SendGrid, and the consent record in Attio.
+    const marketingPreferenceLinks = [
+      ...(sendGridApiKey ? [sendGridApiKey] : []),
+      ...(sendGridMarketingListId ? [sendGridMarketingListId] : []),
+      ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ...(attioApiKey ? [attioApiKey] : []),
+    ];
     const AWS_CACHING_DISABLED_POLICY = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
 
     // ── Global Function settings ────────────────────────────
@@ -565,7 +594,7 @@ export default $config({
             // Without it they fall back to default-src and never load.
             // connect-src: both status hosts, so the status badge keeps working when the
             // Instatus page moves from status.fil.one to status.filone.com (FIL-1379).
-            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin} ${s3GatewayUrls}; media-src ${s3GatewayUrls}; font-src 'self'; connect-src 'self' https://api.stripe.com https://api.hsforms.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
+            contentSecurityPolicy: $interpolate`default-src 'none'; script-src 'self' https://js.stripe.com; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://lh3.googleusercontent.com https://avatars.githubusercontent.com ${orgLogoOrigin} ${s3GatewayUrls}; media-src ${s3GatewayUrls}; font-src 'self'; connect-src 'self' https://api.stripe.com https://o4507369657991168.ingest.us.sentry.io https://plausible.io https://status.fil.one https://status.filone.com ${s3GatewayUrls} ${orgLogoOrigin}; frame-src https://js.stripe.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; report-uri ${sentryCspEndpoint}; report-to csp-endpoint`,
             override: true,
           },
           frameOptions: {
@@ -1272,6 +1301,70 @@ export default $config({
     // applies. One event at a time, so a failure redelivers only that event.
     stripeEventQueue.subscribe(stripeEventWorker.arn, { batch: { size: 1 } });
 
+    // ── Marketing consent changes (SendGrid webhook → FIFO queue → worker) ──
+    // The webhook verifies SendGrid's signature, queues each marketing
+    // unsubscribe or resubscribe and returns 200, so a large batch never has
+    // to finish its Attio writes within one request. The worker records each
+    // change in Attio. See packages/backend/src/lib/marketing-consent-queue.ts.
+    const marketingConsentDlq = new sst.aws.Queue('MarketingConsentDlq', {
+      fifo: true,
+      // The SQS maximum, 14 days rather than the default 4. SendGrid has its
+      // 200 and will not redeliver, so a change parked here is the only copy.
+      transform: { queue: { messageRetentionSeconds: 14 * 24 * 60 * 60 } },
+    });
+
+    // FIFO so the message group (the address) admits one in-flight change per
+    // person: two changes cannot race on Attio's read and write.
+    const marketingConsentQueue = new sst.aws.Queue('MarketingConsentQueue', {
+      fifo: true,
+      // Six times the worker's timeout, AWS's guidance for a queue driving a
+      // Lambda, so SQS never redelivers a change still in progress.
+      visibilityTimeout: '3 minutes',
+      dlq: { queue: marketingConsentDlq.arn, retry: 3 },
+    });
+
+    const marketingConsentWorker = createFn('MarketingConsentWorker', {
+      handler: 'packages/backend/src/jobs/marketing-consent-worker.handler',
+      // An Attio read, then an Attio write, each limited to five seconds.
+      link: [...(attioApiKey ? [attioApiKey] : []), marketingConsentQueue],
+      environment: { FILONE_STAGE: $app.stage },
+      timeout: '30 seconds',
+    });
+    // One change at a time, so a failure redelivers only that change.
+    marketingConsentQueue.subscribe(marketingConsentWorker.arn, { batch: { size: 1 } });
+
+    // ── Outgoing email (job → queue → worker) ────────────────────────
+    // A job queues one message per recipient and the worker sends it, so each
+    // copy is retried on its own and one that keeps failing stays in the
+    // dead-letter queue. See packages/backend/src/lib/email-queue.ts.
+    const emailDlq = new sst.aws.Queue('EmailDlq', {
+      // The SQS maximum, 14 days rather than the default 4: whoever queued the
+      // message does not queue it again, so the one parked here is the only copy.
+      transform: { queue: { messageRetentionSeconds: 14 * 24 * 60 * 60 } },
+    });
+
+    const emailQueue = new sst.aws.Queue('EmailQueue', {
+      // Six times the worker's timeout, AWS's guidance for a queue driving a
+      // Lambda, so SQS never redelivers a message still in progress. It is also
+      // the wait between attempts: five of them ride out about 12 minutes.
+      visibilityTimeout: '3 minutes',
+      dlq: { queue: emailDlq.arn, retry: 5 },
+    });
+
+    const emailWorker = createFn('EmailWorker', {
+      handler: 'packages/backend/src/jobs/email-worker.handler',
+      link: [
+        emailQueue,
+        ...(sendGridApiKey ? [sendGridApiKey] : []),
+        ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ],
+      // Without the stage, sendMail sends nothing.
+      environment: { FILONE_STAGE: $app.stage },
+      timeout: '30 seconds',
+    });
+    // One message at a time, so a failure redelivers only that message.
+    emailQueue.subscribe(emailWorker.arn, { batch: { size: 1 } });
+
     // ── Routes ───────────────────────────────────────────────────────
     // The manifest is the route list: every entry becomes a Lambda and an API
     // Gateway route below, so a handler cannot reach the internet without a
@@ -1333,19 +1426,6 @@ export default $config({
         permissions: bucketReadPermissions,
         provisionedConcurrency: criticalPathLambdaProvisionedConcurrency,
         memory: '1024 MB',
-      },
-      // Its only tool lists buckets, so it takes list-buckets' grants.
-      mcp: {
-        extraEnv: {
-          AURORA_PORTAL_URL: auroraEnv.AURORA_PORTAL_URL,
-          ...fthEnv,
-          ...forgeEnv,
-          MCP_RESOURCE_URL: mcpResourceUrl,
-          MCP_ENABLED: String(mcpEnabled),
-          // The console origins a browser may call it from.
-          ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
-        },
-        permissions: bucketReadPermissions,
       },
       'mcp-get': { extraEnv: { MCP_ENABLED: String(mcpEnabled) } },
       'mcp-resource-metadata': {
@@ -1562,10 +1642,14 @@ export default $config({
         extraEnv: { AUTH0_MGMT_DOMAIN: auth0MgmtDomain },
       },
       'get-preferences': {
-        extraLink: [hubSpotServiceKey],
+        extraLink: marketingPreferenceLinks,
       },
+      // Up to four steps, each limited to five seconds: turning it on reads and
+      // writes Attio, then clears the SendGrid suppressions and adds the contact.
+      // Room to spare above 20 seconds, under API Gateway's 30.
       'update-preferences': {
-        extraLink: [hubSpotServiceKey],
+        timeout: '25 seconds',
+        extraLink: marketingPreferenceLinks,
       },
       'resend-verification': {
         extraLink: mgmtRuntimeResources,
@@ -1728,6 +1812,25 @@ export default $config({
           { actions: ['lambda:InvokeFunction'], resources: [accountDeletionWorker.arn] },
         ],
       },
+      // Console forms: a session instead of a spam check. Saved to Attio, then
+      // emailed to the team.
+      'submit-console-form': {
+        timeout: '30 seconds',
+        extraLink: [
+          ...(attioApiKey ? [attioApiKey] : []),
+          ...(sendGridApiKey ? [sendGridApiKey] : []),
+        ],
+      },
+      // Verifies the batch and queues its marketing consent changes, one SQS call
+      // per ten; the MarketingConsentWorker writes them to Attio.
+      'sendgrid-webhook': {
+        timeout: '30 seconds',
+        extraLink: [
+          marketingConsentQueue,
+          ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+          ...(sendGridWebhookPublicKey ? [sendGridWebhookPublicKey] : []),
+        ],
+      },
       'stripe-webhook': {
         extraEnv: {
           STRIPE_WEBHOOK_SECRET_SSM_PATH: $interpolate`/filone/${$app.stage}/stripe-webhook-secret`,
@@ -1742,6 +1845,48 @@ export default $config({
           },
         ],
       },
+    };
+
+    // The MCP tools run these console routes inside the mcp Lambda, so it takes
+    // every grant, link and variable they have.
+    const mcpToolRoutes = [
+      'list-buckets',
+      'get-me',
+      'list-access-keys',
+      'get-bucket',
+      'create-bucket',
+      'delete-bucket',
+      // Also the grants list_objects needs: it reads with the tenant's console S3 key.
+      'presign',
+      'get-usage',
+      'get-usage-trends',
+      'get-activity',
+      'list-audit-events',
+      'get-bucket-policy',
+      'put-bucket-policy',
+      'delete-bucket-policy',
+      'get-bucket-analytics',
+      'list-members',
+      'list-invitations',
+      'create-invitation',
+      'revoke-invitation',
+      'update-member-role',
+      'remove-member',
+    ] as const satisfies RouteHandler[];
+    const mcpToolInfra = mcpToolRoutes.map((handler) => ROUTE_INFRA_CONFIGS[handler] ?? {});
+    ROUTE_INFRA_CONFIGS.mcp = {
+      extraEnv: Object.assign({}, ...mcpToolInfra.map((infra) => infra.extraEnv), {
+        MCP_RESOURCE_URL: mcpResourceUrl,
+        MCP_ENABLED: String(mcpEnabled),
+        // The console origins a browser may call it from.
+        ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
+      }),
+      permissions: mcpToolInfra.flatMap((infra) => infra.permissions ?? []),
+      extraLink: [...new Set(mcpToolInfra.flatMap((infra) => infra.extraLink ?? []))],
+      // The longest any of those routes may take: create-bucket's.
+      timeout: '30 seconds',
+      // The most any of them needs: get-activity's.
+      memory: '1024 MB',
     };
 
     for (const route of ROUTE_MANIFEST) {
@@ -1946,6 +2091,26 @@ export default $config({
       // fast a backfill backlog drains.
       schedule: 'cron(30 * * * ? *)',
       function: hubSpotContactSync.arn,
+    });
+
+    // ── Trial emails ────────────────────────────────────────────────
+    // Welcome, setup help and the trial reminders the docs' Trial page promises.
+    // The job queues them and the EmailWorker sends them. `WEBSITE_URL` is the
+    // console origin the emails link to. `OrgTable` names the current members,
+    // who decide the recipients.
+    const trialReminderSender = createFn('TrialReminderSender', {
+      handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
+      link: [billingTable, userInfoTable, orgTable, emailQueue],
+      environment: { WEBSITE_URL: siteUrl },
+      timeout: '300 seconds',
+      memory: '256 MB',
+    });
+
+    new sst.aws.CronV2('TrialReminderSenderCron', {
+      // Hourly at :45, clear of the other BillingTable scanners (on the hour,
+      // and HubSpot's at :30).
+      schedule: 'cron(45 * * * ? *)',
+      function: trialReminderSender.arn,
     });
 
     // ── Owner-count drift checker (cron-based, repairs the counter) ──

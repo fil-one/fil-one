@@ -40,7 +40,7 @@ describe('SidebarStatusBanners, the trial line', () => {
   it('names the fuller cap in words once it nears the limit', () => {
     render(<StatusBanners {...trial({ storagePct: 50, egressPct: 82 })} />);
 
-    expect(screen.getByText(/· Egress 82%/)).toBeInTheDocument();
+    expect(screen.getByText('Egress 82%')).toBeInTheDocument();
   });
 
   it('names no cap while both are under the warning', () => {

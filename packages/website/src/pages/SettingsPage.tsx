@@ -336,6 +336,9 @@ function NotificationsSection() {
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Failed to update preferences');
+      // A failed update can still have changed the choice part-way, so show
+      // what the server now holds.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
     },
   });
 
