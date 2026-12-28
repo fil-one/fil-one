@@ -28,8 +28,9 @@ function buildToolResult(payload: unknown, isError = false) {
 async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, args: unknown) {
   const parsed = checkToolArguments(args, tool.definition.inputSchema);
   // A tool error rather than Invalid params, so the model can correct the call.
-  if ('problem' in parsed) {
-    return buildToolResult({ message: `Invalid arguments: ${parsed.problem}` }, true);
+  const problem = 'problem' in parsed ? parsed.problem : tool.findProblem?.(parsed.args);
+  if ('problem' in parsed || problem !== undefined) {
+    return buildToolResult({ message: `Invalid arguments: ${problem}` }, true);
   }
   const { statusCode, body } =
     'run' in tool

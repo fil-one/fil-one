@@ -731,6 +731,13 @@ describe('MCP tools that run a console route', () => {
       { bucketName: 'any-bucket', region: S3Region.UsEast1, retentionDuration: 1.5 },
       'retentionDuration must be an integer',
     ],
+    // The key ends in a space, which the presign route would trim: the URL would write another object.
+    [
+      'an upload key the presign route would trim',
+      'get_upload_url',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, key: 'any-key.txt ' },
+      'key must not start or end with whitespace',
+    ],
     // S3 lists at least one key a page.
     [
       'maxKeys below 1',

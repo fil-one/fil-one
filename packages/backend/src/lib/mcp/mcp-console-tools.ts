@@ -15,6 +15,8 @@ import type { AuthenticatedEvent } from '../user-context.ts';
 
 interface ConsoleToolBase {
   definition: ToolDefinition;
+  /** What is wrong with checked arguments that the input schema cannot say, if anything. */
+  findProblem?(args: Record<string, unknown>): string | undefined;
   /** The part of the answer the agent gets; the whole answer when absent. */
   toResult?(body: unknown, args: Record<string, unknown>): unknown;
 }
@@ -327,6 +329,11 @@ export const CONSOLE_TOOLS: ConsoleTool[] = [
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
+    // The presign route trims an upload key, so the URL for such a key would write another object.
+    findProblem: (args) =>
+      String(args.key) === String(args.key).trim()
+        ? undefined
+        : 'key must not start or end with whitespace',
     toRouteCall: (args) =>
       toPresignCall(
         {
