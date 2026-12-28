@@ -1,6 +1,6 @@
 import type { JsonRpcOutcome, JsonRpcRequest } from './json-rpc.ts';
 import { isRecord } from './json-rpc.ts';
-import { callConsoleRoute } from './mcp-console-route.ts';
+import { callConsoleRoute, callDirectTool } from './mcp-console-route.ts';
 import { CONSOLE_TOOLS, type ConsoleTool } from './mcp-console-tools.ts';
 import { checkToolArguments } from './mcp-tool-schema.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
@@ -28,10 +28,14 @@ function buildToolResult(payload: unknown, isError = false) {
 async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, args: unknown) {
   const parsed = checkToolArguments(args, tool.definition.inputSchema);
   // A tool error rather than Invalid params, so the model can correct the call.
-  if ('problem' in parsed) {
-    return buildToolResult({ message: `Invalid arguments: ${parsed.problem}` }, true);
+  const problem = 'problem' in parsed ? parsed.problem : tool.findProblem?.(parsed.args);
+  if ('problem' in parsed || problem !== undefined) {
+    return buildToolResult({ message: `Invalid arguments: ${problem}` }, true);
   }
-  const { statusCode, body } = await callConsoleRoute(event, tool.toRouteCall(parsed.args));
+  const { statusCode, body } =
+    'run' in tool
+      ? await callDirectTool(event, (caller) => tool.run(caller, parsed.args))
+      : await callConsoleRoute(event, tool.toRouteCall(parsed.args));
   // A tool error rather than a JSON-RPC error, so the model reads a refusal or
   // an outage instead of the client reporting a broken server.
   if (statusCode >= 300) {

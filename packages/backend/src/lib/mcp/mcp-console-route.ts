@@ -53,16 +53,36 @@ async function runHandler(event: AuthenticatedEvent, call: ConsoleRouteCall) {
   try {
     return await call.baseHandler(event);
   } catch (error) {
-    // The middleware reads only the event and the error, and writes the response.
-    const request = { event, error, internal: {} } as unknown as Request<
-      APIGatewayProxyEventV2,
-      APIGatewayProxyResultV2,
-      Error,
-      Context
-    >;
-    await errorHandlerMiddleware().onError?.(request);
-    return request.response ?? unexpectedFailureResponse();
+    return toErrorResponse(event, error);
   }
+}
+
+/**
+ * Runs a tool the console has no route for. What it throws is answered as a
+ * route's error middleware would, so it fails as a route tool does.
+ */
+export async function callDirectTool(
+  event: AuthenticatedEvent,
+  run: (event: AuthenticatedEvent) => Promise<ConsoleRouteResult>,
+): Promise<ConsoleRouteResult> {
+  try {
+    return await run(event);
+  } catch (error) {
+    return toConsoleRouteResult(await toErrorResponse(event, error));
+  }
+}
+
+/** The answer a route's error middleware gives for what its handler threw. */
+async function toErrorResponse(event: AuthenticatedEvent, error: unknown) {
+  // The middleware reads only the event and the error, and writes the response.
+  const request = { event, error, internal: {} } as unknown as Request<
+    APIGatewayProxyEventV2,
+    APIGatewayProxyResultV2,
+    Error,
+    Context
+  >;
+  await errorHandlerMiddleware().onError?.(request);
+  return request.response ?? unexpectedFailureResponse();
 }
 
 /** A route requiring a permission is refused here; 'self' and 'in-handler' routes check their own. */
@@ -93,7 +113,8 @@ async function checkWriteAccess(event: AuthenticatedEvent, call: ConsoleRouteCal
   return (await subscriptionGuardMiddleware(AccessLevel.Write).before(request)) ?? undefined;
 }
 
-function toConsoleRouteResult(result: APIGatewayProxyResultV2): ConsoleRouteResult {
+/** A route handler's answer, with its JSON body parsed. */
+export function toConsoleRouteResult(result: APIGatewayProxyResultV2): ConsoleRouteResult {
   // Console handlers answer with a structured result; a bare string is API Gateway's 200 shorthand.
   if (typeof result === 'string') return { statusCode: 200, body: JSON.parse(result) };
   const { statusCode = 200, body } = result;
