@@ -44,6 +44,15 @@ export const Disabled: Story = {
   },
 };
 
+/** A value managed somewhere else, such as a name that comes from Google. */
+export const Locked: Story = {
+  args: {
+    'aria-label': 'Locked input',
+    value: 'Ada Lovelace',
+    locked: true,
+  },
+};
+
 export const Interactive: Story = {
   render: () => {
     const [value, setValue] = useState('');

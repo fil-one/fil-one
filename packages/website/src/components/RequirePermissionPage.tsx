@@ -41,7 +41,7 @@ export function RequirePermissionPage({
         <PageLayout title={title}>
           <div
             data-testid="page-permission-denied"
-            className="rounded-xl border border-zinc-200 bg-white p-6 text-sm text-zinc-600"
+            className="rounded-xl border border-zinc-200 bg-white p-5 text-sm text-zinc-600"
           >
             {deniedMessage}
           </div>

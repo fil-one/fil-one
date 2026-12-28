@@ -58,6 +58,19 @@ export const WithAvatar: Story = {
   args: { src: 'https://avatars.githubusercontent.com/u/1?v=4' },
 };
 
+/** The phone's top bar: the avatar alone, with rows sized for a finger. */
+export const TopBar: Story = {
+  render: () => (
+    <UserMenu
+      variant="topBar"
+      src={undefined}
+      initial="A"
+      displayName="Ada Lovelace"
+      orgName="Northwind Labs"
+    />
+  ),
+};
+
 /** Collapsed sidebar: the name and chevron drop, leaving only the avatar. */
 export const Collapsed: Story = {
   args: { collapsed: true },

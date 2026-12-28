@@ -164,9 +164,9 @@ function BucketRow({ bucket }: { bucket: Bucket }) {
         </Link>
         <p className="truncate text-meta text-zinc-500">{getRegionLabel(region)}</p>
       </div>
-      <span className="flex shrink-0 items-center text-meta text-zinc-500">
+      <div className="flex shrink-0 items-center text-meta text-zinc-500">
         <BucketStorageLine bucketName={bucket.bucketName} region={region} separated={false} />
-      </span>
+      </div>
     </li>
   );
 }

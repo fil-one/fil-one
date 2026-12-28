@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { S3Region } from '@filone/shared';
+import { OrgRole, S3Region } from '@filone/shared';
 import type { OrgMembership } from '../lib/org-membership.ts';
 
 vi.mock('sst', () => ({ Resource: {} }));
 
 const callConsoleRoute = vi.fn();
-vi.mock('../lib/mcp/mcp-console-route.ts', () => ({
+vi.mock('../lib/mcp/mcp-console-route.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mcp/mcp-console-route.ts')>()),
   callConsoleRoute: (...args: unknown[]) => callConsoleRoute(...args),
+}));
+
+const listBucketObjects = vi.fn();
+vi.mock('../lib/mcp/mcp-list-objects.ts', () => ({
+  listBucketObjects: (...args: unknown[]) => listBucketObjects(...args),
 }));
 
 import type { Context } from 'aws-lambda';
@@ -84,11 +90,37 @@ describe('mcp baseHandler', () => {
     expect(response).toStrictEqual({ statusCode: 202, body: undefined });
   });
 
-  it('lists list_buckets as its only tool, marked read-only', async () => {
+  it('lists its tools, marking the ones that only read', async () => {
     const response = await send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
 
     expect(response.body.result.tools).toMatchObject([
       { name: 'list_buckets', annotations: { readOnlyHint: true } },
+      { name: 'get_account', annotations: { readOnlyHint: true } },
+      { name: 'list_access_keys', annotations: { readOnlyHint: true } },
+      { name: 'get_bucket', annotations: { readOnlyHint: true } },
+      { name: 'create_bucket', annotations: { readOnlyHint: false, destructiveHint: false } },
+      { name: 'delete_bucket', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'list_objects', annotations: { readOnlyHint: true } },
+      { name: 'get_download_url', annotations: { readOnlyHint: true } },
+      { name: 'get_upload_url', annotations: { readOnlyHint: false, destructiveHint: true } },
+      { name: 'delete_object', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'get_usage', annotations: { readOnlyHint: true } },
+      { name: 'get_usage_trends', annotations: { readOnlyHint: true } },
+      { name: 'get_activity', annotations: { readOnlyHint: true } },
+      { name: 'list_audit_events', annotations: { readOnlyHint: true } },
+      { name: 'get_bucket_policy', annotations: { readOnlyHint: true } },
+      { name: 'put_bucket_policy', annotations: { readOnlyHint: false, destructiveHint: true } },
+      {
+        name: 'delete_bucket_policy',
+        annotations: { destructiveHint: true, idempotentHint: true },
+      },
+      { name: 'get_bucket_analytics', annotations: { readOnlyHint: true } },
+      { name: 'list_members', annotations: { readOnlyHint: true } },
+      { name: 'list_invitations', annotations: { readOnlyHint: true } },
+      { name: 'create_invitation', annotations: { readOnlyHint: false, destructiveHint: false } },
+      { name: 'revoke_invitation', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'update_member_role', annotations: { destructiveHint: true, idempotentHint: true } },
+      { name: 'remove_member', annotations: { destructiveHint: true, idempotentHint: true } },
     ]);
   });
 
@@ -375,6 +407,636 @@ describe('mcp baseHandler', () => {
         statusCode: 200,
         body: { jsonrpc: '2.0', id: 3, result: {} },
       });
+    });
+  });
+});
+
+describe('MCP tools that run a console route', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('returns the caller’s identity, org and role from get_account, as GET /api/me reads them', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 200,
+      body: {
+        userId: 'any-user',
+        email: 'any@example.com',
+        name: 'Any Name',
+        emailVerified: true,
+        orgId: 'any-org',
+        orgName: 'Any Org',
+        role: OrgRole.Member,
+        permissions: ['buckets.read'],
+        // Fields the agent has no use for stay out of the result.
+        mfaEnrollments: [],
+        ragAccess: false,
+      },
+    });
+
+    const response = await callTool('get_account', {});
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(
+      expect.objectContaining({ requestContext: expect.anything() }),
+      expect.objectContaining({ handler: 'get-me', accessLevel: AccessLevel.Read }),
+    );
+    // No name: an MCP access token carries none, so GET /api/me has none to give.
+    expect(response.body.result.structuredContent).toStrictEqual({
+      userId: 'any-user',
+      email: 'any@example.com',
+      emailVerified: true,
+      orgId: 'any-org',
+      orgName: 'Any Org',
+      role: OrgRole.Member,
+      permissions: ['buckets.read'],
+    });
+  });
+
+  it('lists access keys through GET /api/access-keys, narrowed to the region and bucket asked for', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { keys: [{ id: 'any-key' }] } });
+
+    const response = await callTool('list_access_keys', {
+      region: S3Region.EuWest1,
+      bucket: 'any-bucket',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'list-access-keys',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      queryStringParameters: { region: S3Region.EuWest1, bucket: 'any-bucket' },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ keys: [{ id: 'any-key' }] });
+  });
+
+  it('reads a bucket through GET /api/buckets/{name} in the region given', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 200,
+      body: { bucket: { name: 'any-bucket' } },
+    });
+
+    const response = await callTool('get_bucket', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'get-bucket',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      bucket: { name: 'any-bucket' },
+    });
+  });
+
+  it('creates a bucket through POST /api/buckets, building its retention from the flat arguments', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 201,
+      body: { bucket: { name: 'any-bucket' } },
+    });
+
+    const response = await callTool('create_bucket', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      versioning: true,
+      lock: true,
+      retentionMode: 'governance',
+      retentionDuration: 30,
+      retentionDurationType: 'd',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'create-bucket',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      body: {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        versioning: true,
+        lock: true,
+        retention: { enabled: true, mode: 'governance', duration: 30, durationType: 'd' },
+      },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      bucket: { name: 'any-bucket' },
+    });
+  });
+
+  it('creates a bucket with no retention when no retention argument is given', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 201, body: { bucket: {} } });
+
+    await callTool('create_bucket', { bucketName: 'any-bucket', region: S3Region.UsEast1 });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        body: { bucketName: 'any-bucket', region: S3Region.UsEast1 },
+      }),
+    );
+  });
+
+  it('deletes a bucket through DELETE /api/buckets/{name} and names the bucket it deleted', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
+
+    const response = await callTool('delete_bucket', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'delete-bucket',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ deleted: 'any-bucket' });
+  });
+
+  it.each([
+    ['get_usage', {}, 'get-usage', undefined],
+    ['get_usage_trends', { period: '30d' }, 'get-usage-trends', { period: '30d' }],
+    ['get_activity', { limit: 25 }, 'get-activity', { limit: '25' }],
+    [
+      'list_audit_events',
+      {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+        eventType: 'org.created',
+        actorId: 'any-actor',
+        cursor: 'any-cursor',
+      },
+      'list-audit-events',
+      {
+        from: '2026-11-01T00:00:00.000Z',
+        to: '2026-11-02T00:00:00.000Z',
+        eventType: 'org.created',
+        actorId: 'any-actor',
+        cursor: 'any-cursor',
+      },
+    ],
+  ])(
+    '%s runs its console route at read level, passing its arguments as the query',
+    async (tool, args, route, query) => {
+      callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'answer' } });
+
+      const response = await callTool(tool, args);
+
+      expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+        handler: route,
+        baseHandler: expect.any(Function),
+        accessLevel: AccessLevel.Read,
+        ...(query && { queryStringParameters: query }),
+      });
+      expect(response.body.result.structuredContent).toStrictEqual({ any: 'answer' });
+    },
+  );
+
+  const anyPolicy = {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Effect: 'Allow',
+        Principal: { AWS: ['arn:aws:iam:::user/00000000-0000-4000-8000-000000000000'] },
+        Action: ['s3:GetObject'],
+        Resource: ['arn:aws:s3:::any-bucket/*'],
+      },
+    ],
+  };
+
+  it('reads a bucket’s policy through GET /api/buckets/{name}/policy, with the ETag a write sends back', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 200,
+      headers: { ETag: '"any-etag"' },
+      body: { policy: anyPolicy },
+    });
+
+    const response = await callTool('get_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'get-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      policy: anyPolicy,
+      etag: '"any-etag"',
+    });
+  });
+
+  it('replaces a bucket’s policy through PUT /api/buckets/{name}/policy, only if it is still at the ETag given', async () => {
+    callConsoleRoute.mockResolvedValue({
+      statusCode: 204,
+      headers: { ETag: '"next-etag"' },
+      body: undefined,
+    });
+
+    const response = await callTool('put_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      policy: anyPolicy,
+      etag: '"any-etag"',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'put-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+      headers: { 'if-match': '"any-etag"' },
+      body: { policy: anyPolicy },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ etag: '"next-etag"' });
+  });
+
+  it('replaces a bucket’s policy unconditionally when no ETag is given', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, headers: {}, body: undefined });
+
+    await callTool('put_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      policy: anyPolicy,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.not.objectContaining({ headers: expect.anything() }),
+    );
+  });
+
+  it('deletes the policy version read, through DELETE /api/buckets/{name}/policy with If-Match, and says the bucket has none', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
+
+    const response = await callTool('delete_bucket_policy', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      etag: '"any-etag"',
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'delete-bucket-policy',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Write,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+      headers: { 'if-match': '"any-etag"' },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({
+      bucketName: 'any-bucket',
+      policy: null,
+    });
+  });
+
+  it('reads a bucket’s analytics through GET /api/buckets/{name}/analytics', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'analytics' } });
+
+    const response = await callTool('get_bucket_analytics', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'get-bucket-analytics',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { name: 'any-bucket' },
+      queryStringParameters: { region: S3Region.UsEast1 },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ any: 'analytics' });
+  });
+
+  it.each([
+    ['list_members', {}, { handler: 'list-members' }],
+    ['list_invitations', {}, { handler: 'list-invitations' }],
+    [
+      'create_invitation',
+      { email: 'any@example.com', role: OrgRole.Member },
+      { handler: 'create-invitation', body: { email: 'any@example.com', role: OrgRole.Member } },
+    ],
+    [
+      'update_member_role',
+      { userId: 'any-member', role: OrgRole.ReadOnly },
+      {
+        handler: 'update-member-role',
+        pathParameters: { userId: 'any-member' },
+        body: { role: OrgRole.ReadOnly },
+      },
+    ],
+    [
+      'remove_member',
+      { userId: 'any-member' },
+      {
+        handler: 'remove-member',
+        // Its handler waives members.manage for a member removing themself.
+        handlerChecksPermission: true,
+        pathParameters: { userId: 'any-member' },
+      },
+    ],
+  ])('%s runs its console route as the caller and returns its answer', async (tool, args, call) => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 200, body: { any: 'answer' } });
+
+    const response = await callTool(tool, args);
+
+    // The member routes run no subscription guard, so read level is the MCP chain's own.
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      ...call,
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ any: 'answer' });
+  });
+
+  it('revokes an invitation through DELETE /api/org/invitations/{inviteId} and names the one it revoked', async () => {
+    callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
+
+    const response = await callTool('revoke_invitation', { inviteId: 'any-invite' });
+
+    expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+      handler: 'revoke-invitation',
+      baseHandler: expect.any(Function),
+      accessLevel: AccessLevel.Read,
+      pathParameters: { inviteId: 'any-invite' },
+    });
+    expect(response.body.result.structuredContent).toStrictEqual({ revoked: 'any-invite' });
+  });
+
+  it('lists a bucket’s objects with the arguments as checked', async () => {
+    listBucketObjects.mockResolvedValue({
+      statusCode: 200,
+      body: { objects: [{ key: 'any-key' }], isTruncated: false },
+    });
+    const args = {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+      prefix: 'any/',
+      maxKeys: 10,
+      continuationToken: 'any-token',
+    };
+
+    const response = await callTool('list_objects', args);
+
+    expect(listBucketObjects).toHaveBeenCalledWith(
+      expect.objectContaining({ requestContext: expect.anything() }),
+      args,
+    );
+    expect(response.body.result.structuredContent).toStrictEqual({
+      objects: [{ key: 'any-key' }],
+      isTruncated: false,
+    });
+  });
+
+  it('returns a tool error, as a route’s error middleware would answer, when list_objects throws', async () => {
+    listBucketObjects.mockRejectedValue(new Error('any storage outage'));
+
+    const response = await callTool('list_objects', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(response.body.result).toStrictEqual({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            message: 'An unexpected server error occurred. Please try again later.',
+          }),
+        },
+      ],
+      isError: true,
+    });
+  });
+
+  const SIGNED = {
+    url: 'https://s3.any-endpoint.invalid/any-bucket/any/key.txt?X-Amz-Signature=any',
+    expiresAt: '2026-01-01T00:05:00.000Z',
+  };
+
+  it.each([
+    [
+      'get_download_url',
+      { versionId: 'any-version' },
+      { op: 'getObject', versionId: 'any-version' },
+      { method: 'GET' },
+    ],
+    [
+      'get_upload_url',
+      { contentType: 'text/plain' },
+      { op: 'putObject', contentType: 'text/plain', fileName: 'key.txt' },
+      { method: 'PUT', headers: { 'Content-Type': 'text/plain' } },
+    ],
+    [
+      'get_upload_url',
+      {},
+      { op: 'putObject', contentType: 'application/octet-stream', fileName: 'key.txt' },
+      { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+    ],
+    // A folder marker's file name is its last nonempty segment.
+    [
+      'get_upload_url',
+      { key: 'any/folder/' },
+      {
+        key: 'any/folder/',
+        op: 'putObject',
+        contentType: 'application/octet-stream',
+        fileName: 'folder',
+      },
+      { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' } },
+    ],
+    ['delete_object', {}, { op: 'deleteObject' }, { method: 'DELETE' }],
+  ])(
+    'signs a URL for %s through POST /api/presign, given %o',
+    async (tool, extraArgs, expectedOp, expectedResult) => {
+      callConsoleRoute.mockResolvedValue({
+        statusCode: 200,
+        body: { items: [{ ...SIGNED, method: expectedResult.method }], endpoint: 'any' },
+      });
+
+      const response = await callTool(tool, {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        key: 'any/key.txt',
+        ...extraArgs,
+      });
+
+      expect(callConsoleRoute).toHaveBeenCalledWith(expect.anything(), {
+        handler: 'presign',
+        baseHandler: expect.any(Function),
+        accessLevel: AccessLevel.Read,
+        queryStringParameters: { region: S3Region.UsEast1 },
+        body: [{ bucket: 'any-bucket', key: 'any/key.txt', ...expectedOp }],
+      });
+      expect(response.body.result.structuredContent).toStrictEqual({
+        ...SIGNED,
+        ...expectedResult,
+      });
+    },
+  );
+
+  it('returns the console’s refusal as a tool error, with the whole of its body', async () => {
+    // A member write that fails part way names the keys it already revoked.
+    const refusal = {
+      message: 'Your role in this organization does not permit this action.',
+      code: 'ANY_CODE',
+      keysRevoked: [{ id: 'any-key' }],
+    };
+    callConsoleRoute.mockResolvedValue({ statusCode: 403, body: refusal });
+
+    const response = await callTool('list_access_keys', {});
+
+    expect(response.body.result).toStrictEqual({
+      content: [{ type: 'text', text: JSON.stringify(refusal) }],
+      isError: true,
+    });
+  });
+
+  it.each([
+    // The tool takes no such argument.
+    [
+      'an argument the tool does not take',
+      'list_access_keys',
+      { keyId: 'any-key' },
+      'unknown argument: keyId',
+    ],
+    // The schema asks for a string.
+    [
+      'an argument of the wrong type',
+      'list_access_keys',
+      { bucket: 7, region: 'eu-west-1' },
+      'bucket must be a string',
+    ],
+    // A bucket's access is read in its region.
+    [
+      'a bucket without its region',
+      'list_access_keys',
+      { bucket: 'any-bucket' },
+      'bucket needs region',
+    ],
+    // Arguments are an object.
+    ['arguments that are not an object', 'get_account', 'any', 'arguments must be an object'],
+    // A bucket tool needs the bucket's region.
+    [
+      'a missing required argument',
+      'get_bucket',
+      { bucketName: 'any-bucket' },
+      'missing argument: region',
+    ],
+    // A duration is a whole number.
+    [
+      'a number that is not an integer',
+      'create_bucket',
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        retentionMode: 'governance',
+        retentionDuration: 1.5,
+        retentionDurationType: 'd',
+      },
+      'retentionDuration must be an integer',
+    ],
+    // The key ends in a space, which the presign route would trim: the URL would write another object.
+    [
+      'an upload key the presign route would trim',
+      'get_upload_url',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, key: 'any-key.txt ' },
+      'key must not start or end with whitespace',
+    ],
+    // A duration with no mode: default retention takes all three.
+    [
+      'retention arguments that are not all given',
+      'create_bucket',
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        lock: true,
+        retentionDuration: 30,
+        retentionDurationType: 'd',
+      },
+      'retentionDuration needs retentionMode',
+    ],
+    // The storage client cannot address a bucket with no name.
+    [
+      'a bucket name that is empty',
+      'list_objects',
+      { bucketName: '', region: S3Region.UsEast1 },
+      'bucketName must not be empty',
+    ],
+    // A member is named by an ARN under "AWS"; this statement names one under another key.
+    [
+      'a policy the console would refuse, naming where it is wrong',
+      'put_bucket_policy',
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        policy: {
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Effect: 'Allow',
+              Principal: { Member: ['any-user'] },
+              Action: ['s3:GetObject'],
+              Resource: ['arn:aws:s3:::any-bucket/*'],
+            },
+          ],
+        },
+      },
+      'policy.Statement.0.Principal: Invalid input',
+    ],
+    // S3 lists at least one key a page.
+    [
+      'maxKeys below 1',
+      'list_objects',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, maxKeys: 0 },
+      'maxKeys must be from 1 to 1000',
+    ],
+    // S3 lists at most 1000 keys a page.
+    [
+      'maxKeys above 1000',
+      'list_objects',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, maxKeys: 1001 },
+      'maxKeys must be from 1 to 1000',
+    ],
+    // The trends route draws only these three windows.
+    [
+      'a period it has no window for',
+      'get_usage_trends',
+      { period: '1y' },
+      'period must be one of 24h, 7d, 30d',
+    ],
+    // A policy is a JSON document, not its text.
+    [
+      'a policy that is not an object',
+      'put_bucket_policy',
+      { bucketName: 'any-bucket', region: S3Region.UsEast1, policy: '{"Version":"2012-10-17"}' },
+      'policy must be an object',
+    ],
+    // Not one of the organization roles.
+    [
+      'a role the organization does not have',
+      'create_invitation',
+      { email: 'any@example.com', role: 'superuser' },
+      'role must be one of owner, admin, member, readonly',
+    ],
+    // The activity route shows at most 50 entries.
+    ['an activity limit above 50', 'get_activity', { limit: 51 }, 'limit must be from 1 to 50'],
+  ])('returns a tool error and runs no route for %s', async (_case, tool, args, problem) => {
+    const response = await callTool(tool, args);
+
+    expect(callConsoleRoute).not.toHaveBeenCalled();
+    expect(listBucketObjects).not.toHaveBeenCalled();
+    expect(response.body.result).toStrictEqual({
+      content: [
+        { type: 'text', text: JSON.stringify({ message: `Invalid arguments: ${problem}` }) },
+      ],
+      isError: true,
     });
   });
 });

@@ -16,11 +16,11 @@ type IconBoxProps = {
 };
 
 const colorStyles: Record<IconBoxColor, string> = {
-  blue: 'bg-brand-100 text-brand-600',
-  green: 'bg-green-100 text-green-600',
-  red: 'bg-red-100 text-red-600',
+  blue: 'bg-info-surface-strong text-info-accent',
+  green: 'bg-success-surface-strong text-success-accent',
+  red: 'bg-error-surface-strong text-error-accent',
   grey: 'bg-zinc-200 text-zinc-600',
-  amber: 'bg-amber-100 text-amber-600',
+  amber: 'bg-warning-surface-strong text-warning-accent',
 };
 
 const sizeStyles: Record<IconBoxSize, { container: string; iconSize: number }> = {

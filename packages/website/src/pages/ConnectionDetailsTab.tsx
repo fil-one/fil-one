@@ -46,7 +46,7 @@ export function ConnectionDetailsTab() {
   const snippets = getConnectionSnippets(region, endpoint);
 
   return (
-    <div className="mt-6 flex flex-col gap-10">
+    <div className="mt-6 flex flex-col gap-6">
       <ConnectionFacts region={region} onRegionChange={setRegion} endpoint={endpoint} />
 
       <section>

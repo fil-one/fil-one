@@ -36,7 +36,7 @@ export function FormField({
   children,
 }: FormFieldProps) {
   return (
-    <Field className={`flex flex-col gap-2.5${className ? ` ${className}` : ''}`}>
+    <Field className={`flex flex-col gap-2${className ? ` ${className}` : ''}`}>
       <Label htmlFor={htmlFor}>
         {label}
         {optional && (
@@ -47,7 +47,7 @@ export function FormField({
       </Label>
       {children}
       {error ? (
-        <Description role="alert" className="text-xs text-red-600">
+        <Description role="alert" className="text-xs text-error-accent">
           {error}
         </Description>
       ) : description ? (

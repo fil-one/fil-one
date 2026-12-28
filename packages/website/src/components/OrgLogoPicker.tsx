@@ -103,7 +103,7 @@ export function AvatarPicker({ name, logo, disabled, layout = 'dialog' }: Avatar
           <p className="text-sm font-medium text-zinc-900">Avatar</p>
           <p className="text-xs text-zinc-500">PNG, JPEG, or WebP. Up to {ORG_LOGO_MAX_MB}MB.</p>
           {logo.error && (
-            <p role="alert" className="text-xs text-red-600">
+            <p role="alert" className="text-xs text-error-accent">
               {logo.error}
             </p>
           )}
@@ -128,7 +128,7 @@ export function AvatarPicker({ name, logo, disabled, layout = 'dialog' }: Avatar
       </AvatarUploadButton>
       <span className="text-xs text-zinc-500">Choose avatar</span>
       {logo.error && (
-        <p role="alert" className="text-xs text-red-600">
+        <p role="alert" className="text-xs text-error-accent">
           {logo.error}
         </p>
       )}

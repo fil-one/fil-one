@@ -6,6 +6,7 @@ import { formatBytes } from '@filone/shared';
 
 import { apiRequest } from '../lib/api.js';
 import { queryKeys } from '../lib/query-client.js';
+import { Skeleton } from './Skeleton.js';
 
 const FIVE_MINUTES = 5 * 60 * 1000;
 
@@ -71,10 +72,9 @@ export function BucketStorageLine({
     return (
       <>
         {separated && <MobileSeparator />}
-        <span
-          className="inline-block h-3 w-24 animate-pulse rounded-md bg-zinc-100"
-          aria-label={`Loading storage for ${bucketName}`}
-        />
+        <div aria-label={`Loading storage for ${bucketName}`}>
+          <Skeleton className="h-3 w-24" />
+        </div>
       </>
     );
   }

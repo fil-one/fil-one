@@ -13,6 +13,7 @@ import { ToastProvider } from '../components/Toast/ToastProvider.js';
 
 const mockGetMe = vi.fn();
 const mockGetPreferences = vi.fn();
+const mockUpdatePreferences = vi.fn();
 const mockUpdateProfile = vi.fn();
 const mockUpdateOrg = vi.fn();
 const mockPresignAvatarUpload = vi.fn();
@@ -23,7 +24,7 @@ vi.mock('../lib/api.js', async (importOriginal) => ({
   getMe: (...args: unknown[]) => mockGetMe(...args),
   getPreferences: (...args: unknown[]) => mockGetPreferences(...args),
   updateOrg: (...args: unknown[]) => mockUpdateOrg(...args),
-  updatePreferences: vi.fn(),
+  updatePreferences: (...args: unknown[]) => mockUpdatePreferences(...args),
   updateProfile: (...args: unknown[]) => mockUpdateProfile(...args),
   presignAvatarUpload: (...args: unknown[]) => mockPresignAvatarUpload(...args),
 }));
@@ -69,7 +70,7 @@ function renderSettings(role: OrgRole, overrides: Partial<MeResponse> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedPermissions(client, role, me(role, overrides));
   mockGetMe.mockResolvedValue(me(role, overrides));
-  mockGetPreferences.mockResolvedValue({ marketingEmails: false, productUpdates: false });
+  mockGetPreferences.mockResolvedValue({ marketingEmailsOptedIn: false });
   const view = render(
     <QueryClientProvider client={client}>
       <ToastProvider>
@@ -259,6 +260,36 @@ describe('SettingsPage — the avatar picker', () => {
     expect(screen.queryByLabelText('Change avatar')).not.toBeInTheDocument();
     expect(within(avatarBlock).getByText('Managed by your sign-in provider.')).toBeInTheDocument();
     expect(within(avatarBlock).queryByRole('link')).not.toBeInTheDocument();
+  });
+});
+
+describe('SettingsPage: the marketing emails toggle', () => {
+  it('shows the choice the server holds after an update fails', async () => {
+    renderSettings(OrgRole.Admin);
+    const toggle = await screen.findByRole('switch', { name: 'Marketing emails' });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    // The update recorded the opt-in before it failed.
+    mockUpdatePreferences.mockRejectedValue(new Error('any failure'));
+    mockGetPreferences.mockResolvedValue({ marketingEmailsOptedIn: true });
+
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(toggle).toBeChecked());
+  });
+});
+
+describe('SettingsPage: a name and email the sign-in provider manages', () => {
+  it.each([
+    ['Name', 'Ada'],
+    ['Email', 'user@example.com'],
+  ])('shows the %s as a value that can be read and copied but not edited', async (label, value) => {
+    renderSettings(OrgRole.Admin, { connectionType: 'google-oauth2' });
+
+    const field = await screen.findByLabelText(label);
+
+    expect(field).toHaveValue(value);
+    expect(field).toHaveAttribute('readonly');
+    expect(field).toBeEnabled();
   });
 });
 

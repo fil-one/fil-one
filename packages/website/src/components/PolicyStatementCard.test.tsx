@@ -63,13 +63,13 @@ describe('PolicyStatementCard', () => {
   });
 
   it.each([
-    ['read', 's3:GetObject', 'bg-brand-50'],
-    ['list', 's3:ListBucket', 'bg-brand-50'],
-    ['write', 's3:PutObject', 'bg-amber-50'],
-    ['delete', 's3:DeleteObject', 'bg-red-50'],
-    ['tags', 's3:PutObjectTagging', 'bg-amber-50'],
-    ['bucket', 's3:GetBucketVersioning', 'bg-brand-50'],
-    ['protect', 's3:GetObjectRetention', 'bg-red-50'],
+    ['read', 's3:GetObject', 'bg-info-surface'],
+    ['list', 's3:ListBucket', 'bg-info-surface'],
+    ['write', 's3:PutObject', 'bg-warning-surface'],
+    ['delete', 's3:DeleteObject', 'bg-error-surface'],
+    ['tags', 's3:PutObjectTagging', 'bg-warning-surface'],
+    ['bucket', 's3:GetBucketVersioning', 'bg-info-surface'],
+    ['protect', 's3:GetObjectRetention', 'bg-error-surface'],
   ] as const)('colours the %s group badge by risk', (group, action, colourClass) => {
     renderCard({ ...allowTeam, Action: [action] });
 
@@ -79,7 +79,7 @@ describe('PolicyStatementCard', () => {
   it('colours the All actions badge red', () => {
     renderCard({ ...allowTeam, Action: ['s3:*'] });
 
-    expect(screen.getByText('All actions')).toHaveClass('bg-red-50');
+    expect(screen.getByText('All actions')).toHaveClass('bg-error-surface');
   });
 
   it('titles a statement with no Sid "Statement N" by its 1-based position', () => {

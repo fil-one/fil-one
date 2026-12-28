@@ -116,7 +116,7 @@ function UploadableAvatar({ me, initial }: { me: MeResponse; initial: string }) 
         <p className="text-sm font-medium text-zinc-900">Avatar</p>
         <p className="text-xs text-zinc-500">PNG, JPEG, or WebP. Up to {AVATAR_MAX_MB}MB.</p>
         {avatar.error && (
-          <p role="alert" className="text-xs text-red-600">
+          <p role="alert" className="text-xs text-error-accent">
             {avatar.error}
           </p>
         )}

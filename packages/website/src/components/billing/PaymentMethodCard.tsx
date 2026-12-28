@@ -1,5 +1,5 @@
 import { ArrowSquareOutIcon, CreditCardIcon, ReceiptIcon } from '@phosphor-icons/react/dist/ssr';
-import type { BillingInfo } from '@filone/shared';
+import { SubscriptionStatus, type BillingInfo } from '@filone/shared';
 
 import { Button } from '../Button';
 import { Card } from '../Card';
@@ -36,8 +36,8 @@ export type PaymentMethodCardProps = {
  * Three states rather than two. A billed account with no card on file is
  * invoiced, not missing something: contracted customers are billed by invoice,
  * and "No payment method added" over an active Business plan reads as a fault
- * in the account. A trial with no card is the one that genuinely needs one, and
- * only that state asks.
+ * in the account. An account with no paid plan running does need one, and the
+ * line under it says why: a trial is ending, or pay as you go takes a card.
  */
 export function PaymentMethodCard({
   billing,
@@ -109,7 +109,11 @@ export function PaymentMethodCard({
               <IconBox icon={CreditCardIcon} color="grey" size="md" />
               <div className="min-w-0">
                 <p className="text-sm text-zinc-900">No card on file</p>
-                <p className="text-xs text-zinc-500">Needed before your trial ends</p>
+                <p className="text-xs text-zinc-500">
+                  {billing.subscription.status === SubscriptionStatus.Trialing
+                    ? 'Needed before your trial ends'
+                    : 'Needed for pay as you go'}
+                </p>
               </div>
             </div>
           )}

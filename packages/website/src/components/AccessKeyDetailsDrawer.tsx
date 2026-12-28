@@ -119,7 +119,7 @@ function KeyActions({ onRotate, onDelete }: { onRotate?: () => void; onDelete?: 
             data-testid="access-key-details-drawer-delete"
             aria-label="Delete key"
             tooltip="Delete key"
-            className="hover:bg-red-50 hover:text-red-600"
+            className="hover:bg-error-surface hover:text-error-accent"
             onClick={onDelete}
           />
         )
@@ -269,7 +269,7 @@ function BucketsSection({
 }
 
 function PermissionList({ children }: { children: React.ReactNode }) {
-  return <ul className="flex flex-col gap-2.5">{children}</ul>;
+  return <ul className="flex flex-col gap-2">{children}</ul>;
 }
 
 function ServiceKeyPermissions({ accessKey }: { accessKey: ServiceAccessKey }) {

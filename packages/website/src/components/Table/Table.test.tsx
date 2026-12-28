@@ -131,4 +131,31 @@ describe('Table', () => {
       expect(row).not.toHaveAttribute('tabindex');
     });
   });
+
+  describe('row background', () => {
+    function renderStyledRow(props: { selected?: boolean; className?: string }) {
+      render(
+        <table>
+          <tbody>
+            <Table.Row data-testid="any-row" {...props} />
+          </tbody>
+        </table>,
+      );
+      return screen.getByTestId('any-row');
+    }
+
+    it('keeps the selected tint on hover', () => {
+      const row = renderStyledRow({ selected: true });
+
+      expect(row).toHaveClass('hover:bg-(--color-row-selected)');
+      expect(row).not.toHaveClass('hover:bg-table-row-hover');
+    });
+
+    it("replaces the base hover with the caller's own", () => {
+      const row = renderStyledRow({ className: 'hover:bg-transparent' });
+
+      expect(row).toHaveClass('hover:bg-transparent');
+      expect(row).not.toHaveClass('hover:bg-table-row-hover');
+    });
+  });
 });

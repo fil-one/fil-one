@@ -12,8 +12,8 @@ const ICONS: Record<AttentionSeverity, typeof WarningIcon> = {
 };
 
 const ICON_COLORS: Record<AttentionSeverity, string> = {
-  critical: 'text-red-600',
-  warning: 'text-amber-600',
+  critical: 'text-error-accent',
+  warning: 'text-warning-accent',
   housekeeping: 'text-zinc-400',
 };
 

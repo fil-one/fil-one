@@ -15,7 +15,7 @@ vi.mock('../lib/api.js', async (importOriginal) => {
   return { ...actual, getMe: (...args: unknown[]) => mockGetMe(...args) };
 });
 
-vi.mock('../lib/hubspot.js', () => ({
+vi.mock('../lib/console-forms.js', () => ({
   submitSupportForm: (...args: unknown[]) => mockSubmitSupportForm(...args),
 }));
 
@@ -42,6 +42,15 @@ function renderWithAccount(overrides: Partial<MeResponse> = {}) {
   return renderPage(client);
 }
 
+/** Render with `/me` failing, which is when the page asks where to reply. */
+async function renderWithFailedProfile() {
+  mockGetMe.mockRejectedValue(new Error('any failure'));
+  const client = newClient();
+  renderPage(client);
+  await screen.findByPlaceholderText('you@example.com');
+  return client;
+}
+
 function type(input: HTMLElement, value: string) {
   fireEvent.change(input, { target: { value } });
 }
@@ -61,8 +70,8 @@ describe('SupportPage', () => {
     mockSubmitSupportForm.mockResolvedValue(undefined);
   });
 
-  it('shows an error under each missing field and sends nothing', () => {
-    renderWithAccount({ email: undefined });
+  it('shows an error under each missing field and sends nothing', async () => {
+    await renderWithFailedProfile();
 
     send();
 
@@ -90,8 +99,8 @@ describe('SupportPage', () => {
     'any',
     // No domain before the dot
     'any@.com',
-  ])('rejects the typed email %s and sends nothing', (email) => {
-    renderWithAccount({ email: undefined });
+  ])('rejects the typed email %s and sends nothing', async (email) => {
+    await renderWithFailedProfile();
 
     type(screen.getByPlaceholderText('you@example.com'), email);
     fillCategoryAndMessage();
@@ -101,7 +110,7 @@ describe('SupportPage', () => {
     expect(mockSubmitSupportForm).not.toHaveBeenCalled();
   });
 
-  it('sends the account email, name and organization with the message', () => {
+  it('sends the message and leaves the account details to the session', () => {
     renderWithAccount({
       email: 'any@example.com',
       name: 'any name',
@@ -114,38 +123,19 @@ describe('SupportPage', () => {
     send();
 
     expect(mockSubmitSupportForm).toHaveBeenCalledWith({
-      name: 'any name',
-      organization: { name: 'any-org', id: 'any-org-id' },
-      email: 'any@example.com',
       categories: ['PRODUCT_ISSUE'],
       message: 'any message',
     });
   });
 
-  it('sends the typed email for an account without one', () => {
-    renderWithAccount({ email: undefined });
+  it('asks for an email and sends without the profile when the profile fails to load', async () => {
+    await renderWithFailedProfile();
 
     type(screen.getByPlaceholderText('you@example.com'), ' typed@example.com ');
     fillCategoryAndMessage();
     send();
 
-    expect(mockSubmitSupportForm).toHaveBeenCalledWith(
-      expect.objectContaining({ email: 'typed@example.com' }),
-    );
-  });
-
-  it('asks for an email and sends without the profile when the profile fails to load', async () => {
-    mockGetMe.mockRejectedValue(new Error('any failure'));
-    renderPage(newClient());
-
-    const emailInput = await screen.findByPlaceholderText('you@example.com');
-    type(emailInput, 'typed@example.com');
-    fillCategoryAndMessage();
-    send();
-
     expect(mockSubmitSupportForm).toHaveBeenCalledWith({
-      name: undefined,
-      organization: undefined,
       email: 'typed@example.com',
       categories: ['PRODUCT_ISSUE'],
       message: 'any message',
@@ -153,10 +143,7 @@ describe('SupportPage', () => {
   });
 
   it('keeps the email field and Send while a failed profile is fetched again', async () => {
-    mockGetMe.mockRejectedValue(new Error('any failure'));
-    const client = newClient();
-    renderPage(client);
-    await screen.findByPlaceholderText('you@example.com');
+    const client = await renderWithFailedProfile();
 
     // A fetch that never settles holds the query in its refetching state.
     mockGetMe.mockReturnValue(new Promise(() => {}));
@@ -191,9 +178,20 @@ describe('SupportPage', () => {
     fillCategoryAndMessage();
     send();
 
-    expect(
-      await screen.findByText('Failed to send message. Please try again.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Failed to send message/)).toBeInTheDocument();
     expect(screen.getByPlaceholderText('How can we help?')).toHaveValue('any message');
+  });
+
+  it('names the support address when sending fails', async () => {
+    mockSubmitSupportForm.mockRejectedValue(new Error('any failure'));
+    renderWithAccount();
+
+    fillCategoryAndMessage();
+    send();
+
+    expect(await screen.findByRole('link', { name: 'support@filone.com' })).toHaveAttribute(
+      'href',
+      'mailto:support@filone.com',
+    );
   });
 });

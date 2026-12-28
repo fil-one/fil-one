@@ -21,7 +21,7 @@ export function RecoveryCodeModal({ open, onDone, code }: RecoveryCodeModalProps
           />
         </div>
 
-        <div className="flex flex-col gap-1.5">
+        <div className="flex flex-col gap-2">
           <p className="text-sm font-medium text-(--color-text-base)">Recovery code</p>
           <div className="flex items-center gap-2">
             {/* Wraps rather than truncates: this is the only time the code is shown. */}

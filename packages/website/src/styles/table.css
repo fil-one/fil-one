@@ -2,10 +2,12 @@
   --color-table-foreground: var(--color-zinc-950);
   --color-table-foreground-muted: var(--color-zinc-600);
   --color-table-background: var(--color-white);
+  /* Around the table and under its header. */
   --color-table-border: var(--color-zinc-200);
-  --color-head-button-background: var(
-    --color-navigation-link-background-active,
-    var(--color-zinc-100)
-  );
-  --color-table-row-striped: var(--color-zinc-50);
+  /* Between rows, a step lighter than the frame around them. */
+  --color-table-row-border: var(--color-zinc-100);
+  --color-table-row-hover: var(--color-zinc-50);
+  --color-table-head-background: var(--color-zinc-50);
+  /* Behind a sortable header's label on hover. */
+  --color-head-button-background: var(--color-zinc-100);
 }

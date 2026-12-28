@@ -9,7 +9,9 @@ import { Alert } from '../Alert';
 import { Badge } from '../Badge';
 import { Button } from '../Button';
 import type { BadgeColor } from '../Badge';
+import { Card } from '../Card.js';
 import { EmptyStateCard } from '../EmptyStateCard';
+import { Skeleton } from '../Skeleton.js';
 import { Table } from '../Table/Table';
 import { formatDate } from '../../lib/time.js';
 import { formatCents } from '../../lib/billing-view.js';
@@ -46,15 +48,12 @@ export type InvoicesCardProps = {
 export function InvoicesCard({ invoices, loading, errorMessage, onViewAll }: InvoicesCardProps) {
   if (loading) {
     return (
-      <div
-        className="animate-pulse rounded-xl border border-zinc-200 bg-white p-5 shadow-xs"
-        data-testid="invoices-loading"
-      >
-        <div className="mb-4 h-4 w-24 rounded-md bg-zinc-200" />
-        <div className="mb-3 h-4 w-full rounded-md bg-zinc-200" />
-        <div className="mb-3 h-4 w-full rounded-md bg-zinc-200" />
-        <div className="h-4 w-full rounded-md bg-zinc-200" />
-      </div>
+      <Card data-testid="invoices-loading">
+        <Skeleton className="mb-4 h-4 w-24" />
+        <Skeleton className="mb-3 h-4 w-full" />
+        <Skeleton className="mb-3 h-4 w-full" />
+        <Skeleton className="h-4 w-full" />
+      </Card>
     );
   }
 

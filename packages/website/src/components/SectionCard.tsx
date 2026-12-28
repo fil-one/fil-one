@@ -17,7 +17,7 @@ export function SectionCard({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-3">
       <Heading tag="h2" size="sm">
         {title}
       </Heading>

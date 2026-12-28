@@ -23,8 +23,8 @@ export type ProgressBarProps = {
 
 const toneClasses = {
   brand: 'bg-brand-700',
-  amber: 'bg-amber-500',
-  red: 'bg-red-600',
+  amber: 'bg-warning-dot',
+  red: 'bg-error-dot',
 } as const;
 
 const sizeClasses = {

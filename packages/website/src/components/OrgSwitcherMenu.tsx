@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { BaseLink } from './BaseLink.js';
 import { CreateOrganizationDialog } from './CreateOrganizationDialog.js';
+import { MENU_FADE } from './menu-fade.js';
 import { OrgAvatar } from './OrgAvatar.js';
 import { OrgSwitcher } from './OrgSwitcher.js';
 import { getMe } from '../lib/api.js';
@@ -93,7 +94,8 @@ export function OrgSwitcherMenu({ collapsed, testId, onNavigate }: OrgSwitcherMe
             </MenuButton>
             <MenuItems
               anchor="bottom start"
-              className="z-50 mt-1 w-60 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none"
+              transition
+              className={`z-50 mt-1 w-60 rounded-lg border border-zinc-200 bg-white p-1 shadow-md outline-none ${MENU_FADE}`}
             >
               {mayEdit && (
                 <MenuItem

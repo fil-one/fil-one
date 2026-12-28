@@ -151,7 +151,7 @@ export function ObjectDetailPage(props: ObjectDetailPageProps) {
       />
 
       {/* Two columns once both fit beside the app sidebar; stacked below that */}
-      <div className="flex flex-col gap-6 xl:flex-row xl:gap-10">
+      <div className="flex flex-col gap-6 xl:flex-row">
         <div className="flex w-full max-w-[520px] shrink-0 flex-col gap-6">
           {isError ? (
             <FailedObjectBody

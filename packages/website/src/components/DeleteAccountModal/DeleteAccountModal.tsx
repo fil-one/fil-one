@@ -104,7 +104,7 @@ export function DeleteAccountModal({ open, onClose, orgName, onDeleted }: Delete
             </p>
           ) : (
             <>
-              <label className="flex flex-col gap-1.5 text-sm">
+              <label className="flex flex-col gap-2 text-sm">
                 <span className="font-medium">Verification code</span>
                 <Input
                   value={code}
@@ -120,7 +120,7 @@ export function DeleteAccountModal({ open, onClose, orgName, onDeleted }: Delete
                 </span>
               </label>
 
-              <label className="flex flex-col gap-1.5 text-sm">
+              <label className="flex flex-col gap-2 text-sm">
                 <span className="font-medium">
                   Type <span className="font-mono">{orgName}</span> to confirm
                 </span>

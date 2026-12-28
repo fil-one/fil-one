@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-router', () => ({
 const logout = vi.fn();
 vi.mock('../lib/api.js', () => ({ logout: (...args: unknown[]) => logout(...args) }));
 
-function renderMenu(overrides: Partial<React.ComponentProps<typeof UserMenu>> = {}) {
+function renderMenu(overrides: { collapsed?: boolean } = {}) {
   return render(
     <UserMenu
       src={undefined}
@@ -71,5 +71,25 @@ describe('UserMenu', () => {
     fireEvent.click(screen.getByText('Log out'));
 
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('UserMenu in the top bar', () => {
+  it('heads the open menu with the name and org its avatar button has no room for', () => {
+    render(
+      <UserMenu
+        variant="topBar"
+        src={undefined}
+        initial="A"
+        displayName="Any Person"
+        orgName="Any Org"
+      />,
+    );
+    const button = screen.getByRole('button', { name: 'User menu for Any Person' });
+    expect(button).not.toHaveTextContent('Any Person');
+
+    fireEvent.click(button);
+
+    expect(screen.getByRole('menu')).toHaveTextContent(/^Any PersonAny OrgSettingsLog out$/);
   });
 });

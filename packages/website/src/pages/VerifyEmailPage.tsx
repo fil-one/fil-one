@@ -149,7 +149,7 @@ export function VerifyEmailPage({ me, onVerified }: VerifyEmailPageProps) {
       </p>
 
       {error && (
-        <p role="alert" className="mt-3 text-xs text-red-600">
+        <p role="alert" className="mt-3 text-xs text-error-accent">
           {error}
         </p>
       )}

@@ -36,11 +36,11 @@ export type AlertProps = {
 };
 
 const containerStyles: Record<AlertVariant, string> = {
-  blue: 'border-brand-200 bg-brand-50',
-  green: 'border-green-200 bg-green-50',
-  red: 'border-red-200 bg-red-50',
+  blue: 'border-info-border bg-info-surface',
+  green: 'border-success-border bg-success-surface',
+  red: 'border-error-border bg-error-surface',
   grey: 'border-zinc-200 bg-zinc-100',
-  amber: 'border-amber-200 bg-amber-50',
+  amber: 'border-warning-border bg-warning-surface',
 };
 
 const iconBoxColors: Record<AlertVariant, IconBoxColor> = {
@@ -52,11 +52,11 @@ const iconBoxColors: Record<AlertVariant, IconBoxColor> = {
 };
 
 const textStyles: Record<AlertVariant, string> = {
-  blue: 'text-brand-900',
-  green: 'text-green-900',
-  red: 'text-red-900',
+  blue: 'text-info-foreground',
+  green: 'text-success-foreground',
+  red: 'text-error-foreground',
   grey: 'text-zinc-600',
-  amber: 'text-amber-900',
+  amber: 'text-warning-foreground',
 };
 
 const iconComponents: Record<AlertVariant, typeof InfoIcon> = {

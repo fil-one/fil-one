@@ -379,7 +379,7 @@ function ObjectDrawerActions({
               data-testid="object-details-drawer-delete"
               aria-label={deleteLabel}
               tooltip={deleteLabel}
-              className="hover:bg-red-50 hover:text-red-600"
+              className="hover:bg-error-surface hover:text-error-accent"
               onClick={onDelete}
             />
           )}
