@@ -35,8 +35,13 @@ async function callConsoleTool(tool: ConsoleTool, { event }: McpRequestContext, 
   // A tool error rather than a JSON-RPC error, so the model reads a refusal or
   // an outage instead of the client reporting a broken server.
   if (statusCode >= 300) {
-    const message = isRecord(body) && typeof body.message === 'string' ? body.message : undefined;
-    return buildToolResult({ message: message ?? `Fil One answered ${statusCode}.` }, true);
+    // The route's whole body, as the console reads it: a write that fails part
+    // way names what it already changed.
+    const hasMessage = isRecord(body) && typeof body.message === 'string';
+    return buildToolResult(
+      hasMessage ? body : { message: `Fil One answered ${statusCode}.` },
+      true,
+    );
   }
   return buildToolResult(tool.toResult ? tool.toResult(body) : body);
 }

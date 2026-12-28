@@ -439,23 +439,19 @@ describe('MCP tools that run a console route', () => {
     expect(response.body.result.structuredContent).toStrictEqual({ keys: [{ id: 'any-key' }] });
   });
 
-  it('returns the console’s refusal as a tool error', async () => {
-    callConsoleRoute.mockResolvedValue({
-      statusCode: 403,
-      body: { message: 'Your role in this organization does not permit this action.' },
-    });
+  it('returns the console’s refusal as a tool error, with the whole of its body', async () => {
+    // A member write that fails part way names the keys it already revoked.
+    const refusal = {
+      message: 'Your role in this organization does not permit this action.',
+      code: 'ANY_CODE',
+      keysRevoked: [{ id: 'any-key' }],
+    };
+    callConsoleRoute.mockResolvedValue({ statusCode: 403, body: refusal });
 
     const response = await callTool('list_access_keys', {});
 
     expect(response.body.result).toStrictEqual({
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            message: 'Your role in this organization does not permit this action.',
-          }),
-        },
-      ],
+      content: [{ type: 'text', text: JSON.stringify(refusal) }],
       isError: true,
     });
   });
