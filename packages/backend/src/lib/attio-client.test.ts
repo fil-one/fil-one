@@ -8,7 +8,9 @@ vi.stubGlobal('fetch', mockFetch);
 
 import {
   AttioRequestError,
+  addPersonNote,
   assertPerson,
+  createListEntry,
   getPersonMarketingConsent,
   splitName,
 } from './attio-client.ts';
@@ -154,6 +156,62 @@ describe('assertPerson', () => {
 
     expect(error).toBeInstanceOf(AttioRequestError);
     expect(error).toMatchObject({ status: undefined });
+  });
+});
+
+describe('createListEntry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('creates a new entry with the given values, leaving out the empty ones', async () => {
+    answer({ data: {} });
+
+    await createListEntry('any-list', 'any-record', {
+      any_text: 'any-value',
+      any_select: ['any-option'],
+      any_empty: '',
+      any_empty_select: [],
+      any_absent: undefined,
+    });
+
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/lists/any-list/entries',
+      method: 'POST',
+      body: {
+        data: {
+          parent_record_id: 'any-record',
+          parent_object: 'people',
+          entry_values: { any_text: 'any-value', any_select: ['any-option'] },
+        },
+      },
+    });
+  });
+});
+
+describe('addPersonNote', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('adds the note as plain text, so Attio reads none of it as formatting', async () => {
+    answer({ data: {} });
+
+    await addPersonNote('any-record', 'any-title', '# any-text');
+
+    expect(sentRequest()).toStrictEqual({
+      url: 'https://api.attio.com/v2/notes',
+      method: 'POST',
+      body: {
+        data: {
+          parent_object: 'people',
+          parent_record_id: 'any-record',
+          title: 'any-title',
+          format: 'plaintext',
+          content: '# any-text',
+        },
+      },
+    });
   });
 });
 

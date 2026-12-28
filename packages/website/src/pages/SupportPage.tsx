@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DOCS_URL } from '@filone/shared';
+import type { SupportCategory } from '@filone/shared';
 import { z } from 'zod';
 
 import { PageLayout } from '../components/PageLayout.js';
@@ -18,19 +19,22 @@ import { Skeleton } from '../components/Skeleton';
 import { Textarea } from '../components/TextArea';
 import { useToast } from '../components/Toast';
 import { getMe } from '../lib/api.js';
-import { submitSupportForm } from '../lib/hubspot.js';
+import { submitSupportForm } from '../lib/console-forms.js';
 import { queryKeys, ME_STALE_TIME } from '../lib/query-client.js';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
+/** Longer than the default: the message names an address to read or click. */
+const SEND_FAILED_TOAST_DURATION_MS = 12_000;
+
 const CATEGORY_OPTIONS = [
   { label: 'Product issue', value: 'PRODUCT_ISSUE' },
   { label: 'Billing issue', value: 'BILLING_ISSUE' },
   { label: 'General inquiry', value: 'GENERAL_INQUIRY' },
   { label: 'Feature request', value: 'FEATURE_REQUEST' },
-] as const;
+] as const satisfies readonly { label: string; value: SupportCategory }[];
 
 const FAQ_ITEMS: AccordionItem[] = [
   {
@@ -94,13 +98,13 @@ function getSupportFormErrors(fields: {
 
 export function SupportPage() {
   const { toast } = useToast();
-  // Who is asking comes from the signed-in profile rather than the form. The
-  // email field appears only for an account whose sign-in method gave no
-  // address, so there is still somewhere to reply.
+  // Who is asking comes from the session rather than the form, and every
+  // account that reaches this page has a verified address.
   //
   // The app still renders when `/me` fails, and an outage is when people come
-  // here. Without a profile the form asks for an email and sends the ticket
-  // without a name or organization, rather than leaving Send disabled.
+  // here. Without a profile the page cannot show where we will reply, so the
+  // form asks, rather than leaving Send disabled. The form posts to the same
+  // API, so an outage can stop it too: a failed send names our email address.
   //
   // The fallback keys on `/me` having failed at least once, not on the
   // current status: a query with no data refetches on window focus, and each
@@ -116,11 +120,10 @@ export function SupportPage() {
   });
   const profileUnavailable = me === undefined && errorUpdateCount > 0;
   const meLoading = isPending && !profileUnavailable;
-  const needsEmail = profileUnavailable || (me !== undefined && !me.email);
 
   // Contact form state
   const [formEmail, setFormEmail] = useState('');
-  const [formCategory, setFormCategory] = useState('');
+  const [formCategory, setFormCategory] = useState<SupportCategory | ''>('');
   const [formMessage, setFormMessage] = useState('');
   const [errors, setErrors] = useState<SupportFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -130,19 +133,21 @@ export function SupportPage() {
     e.preventDefault();
     if (submitting || meLoading) return;
     const nextErrors = getSupportFormErrors({
-      needsEmail,
+      needsEmail: profileUnavailable,
       email: formEmail,
       category: formCategory,
       message: formMessage,
     });
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    // getSupportFormErrors reports a missing category; the second check tells
+    // the compiler one is chosen.
+    if (Object.keys(nextErrors).length > 0 || !formCategory) return;
     setSubmitting(true);
     try {
+      // The API takes the name, address and organization from the session, and
+      // adds an address typed here to the note.
       await submitSupportForm({
-        name: me?.name,
-        organization: me && { name: me.orgName, id: me.orgId },
-        email: me?.email || formEmail.trim(),
+        ...(profileUnavailable ? { email: formEmail.trim() } : {}),
         categories: [formCategory],
         message: formMessage.trim(),
       });
@@ -151,7 +156,16 @@ export function SupportPage() {
       setFormMessage('');
       toast.success("Message sent. We'll get back to you within 1 business day.");
     } catch {
-      toast.error('Failed to send message. Please try again.');
+      toast.error(
+        <>
+          Failed to send message. Please try again, or email{' '}
+          <Link href="mailto:support@filone.com" variant="accent">
+            support@filone.com
+          </Link>
+          .
+        </>,
+        { duration: SEND_FAILED_TOAST_DURATION_MS },
+      );
     } finally {
       setSubmitting(false);
     }
@@ -170,16 +184,12 @@ export function SupportPage() {
             {/* noValidate: the browser's own bubbles do not match the console,
                 so each field shows its error under itself instead. */}
             <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-              {needsEmail && (
+              {profileUnavailable && (
                 <FormField
                   label="Email"
                   htmlFor="support-email"
                   error={errors.email}
-                  description={
-                    profileUnavailable
-                      ? "We couldn't load your account, so tell us where to reply."
-                      : undefined
-                  }
+                  description="We couldn't load your account, so tell us where to reply."
                 >
                   <Input
                     id="support-email"
@@ -225,6 +235,7 @@ export function SupportPage() {
                   }}
                   placeholder="How can we help?"
                   rows={4}
+                  maxLength={10000}
                 />
               </FormField>
 
