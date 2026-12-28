@@ -62,8 +62,9 @@ export const USAGE_TOOLS: ConsoleTool[] = [
       name: 'get_activity',
       title: 'Get recent activity',
       description:
-        'The latest buckets and access keys created in your organization, newest first; only ' +
-        'the keys your role lets you see. Object changes and deletions are not included.',
+        'The latest bucket and access key changes in your organization, newest first: buckets ' +
+        'created or deleted, and access keys created, rotated or deleted. For Owner and Admin. ' +
+        'Object changes are not included, nor is a bucket deleted with the S3 API.',
       inputSchema: {
         type: 'object',
         properties: {
