@@ -5,8 +5,10 @@ import type { HubSpotMarketingStatus } from '../lib/hubspot-client.ts';
 const hubspotStatuses = new Map<string, HubSpotMarketingStatus | undefined>();
 let listFailure: Error | undefined;
 vi.mock('../lib/hubspot-client.ts', () => ({
+  // Two contacts a page, so a test with three sees more than one page
   async *listContactEmails() {
-    yield [...hubspotStatuses.keys()];
+    const emails = [...hubspotStatuses.keys()];
+    for (let i = 0; i < emails.length; i += 2) yield emails.slice(i, i + 2);
     if (listFailure) throw listFailure;
   },
   getMarketingSubscriptionStatus: async (email: string) => hubspotStatuses.get(email),
@@ -58,6 +60,7 @@ beforeEach(() => {
   mockAddMarketingContact.mockResolvedValue({ added: true });
   mockUnsubscribeFromMarketing.mockResolvedValue(undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
   process.env.FILONE_STAGE = Stage.Production;
 });
 
@@ -183,6 +186,15 @@ describe('migrateMarketingPreferences', () => {
     expect(mockAddMarketingContact).not.toHaveBeenCalled();
     expect(mockUnsubscribeFromMarketing).not.toHaveBeenCalled();
     expect(mockRecordMarketingConsent).not.toHaveBeenCalled();
+  });
+
+  it('prints the counts so far after each page of contacts', async () => {
+    await migrateMarketingPreferences({ apply: false, now: NOW });
+
+    expect(vi.mocked(console.log).mock.calls).toStrictEqual([
+      ['[migrate-marketing] 2 contacts: 1 opted in, 1 opted out, 0 failed'],
+      ['[migrate-marketing] 3 contacts: 1 opted in, 1 opted out, 0 failed'],
+    ]);
   });
 
   it('moves each choice into SendGrid and Attio when applied', async () => {

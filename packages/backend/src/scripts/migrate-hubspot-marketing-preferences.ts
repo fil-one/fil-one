@@ -156,6 +156,11 @@ export async function migrateMarketingPreferences(options: {
           page.slice(i, i + 5).map((email) => migrateOne(email, { apply, now, retry }, report)),
         );
       }
+      // A run over every contact can take hours, and the report comes only at
+      // the end: this shows the run is alive, and keeps the counts if it is stopped
+      console.log(
+        `[migrate-marketing] ${report.contacts} contacts: ${report.optedIn} opted in, ${report.optedOut} opted out, ${report.failed.length} failed`,
+      );
     }
   } catch (err) {
     // Only the list read can throw. What was done so far still has to be reported.

@@ -25,6 +25,13 @@ const HUBSPOT_RETRY: RetryOptions = { retries: 3 };
 // `hubspot-contact-sync` cron repairs what is dropped, so barely retry there.
 export const HUBSPOT_WEBHOOK_RETRY: RetryOptions = { retries: 1, minTimeout: 200 };
 
+/**
+ * How long HubSpot may take to answer one attempt. Without a limit a stalled
+ * connection never ends, and whatever waits on it hangs: the migration script
+ * for good, a Lambda until its own timeout.
+ */
+const REQUEST_TIMEOUT_MS = 5_000;
+
 function getAccessToken(): string {
   return Resource.HubSpotServiceKey.value;
 }
@@ -130,6 +137,8 @@ async function hubSpotCrmFetch(
   return pRetry(async () => {
     const resp = await fetch(`${HUBSPOT_BASE_URL}${path}`, {
       ...init,
+      // A new signal per attempt: a spent one would abort every retry at once
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
