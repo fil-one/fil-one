@@ -1353,7 +1353,11 @@ export default $config({
 
     const emailWorker = createFn('EmailWorker', {
       handler: 'packages/backend/src/jobs/email-worker.handler',
-      link: [emailQueue, ...(sendGridApiKey ? [sendGridApiKey] : [])],
+      link: [
+        emailQueue,
+        ...(sendGridApiKey ? [sendGridApiKey] : []),
+        ...(sendGridMarketingGroupId ? [sendGridMarketingGroupId] : []),
+      ],
       // Without the stage, sendMail sends nothing.
       environment: { FILONE_STAGE: $app.stage },
       timeout: '30 seconds',
@@ -2049,6 +2053,26 @@ export default $config({
       // fast a backfill backlog drains.
       schedule: 'cron(30 * * * ? *)',
       function: hubSpotContactSync.arn,
+    });
+
+    // ── Trial emails ────────────────────────────────────────────────
+    // Welcome, setup help and the trial reminders the docs' Trial page promises.
+    // The job queues them and the EmailWorker sends them. `WEBSITE_URL` is the
+    // console origin the emails link to. `OrgTable` names the current members,
+    // who decide the recipients.
+    const trialReminderSender = createFn('TrialReminderSender', {
+      handler: 'packages/backend/src/jobs/trial-reminder-sender.handler',
+      link: [billingTable, userInfoTable, orgTable, emailQueue],
+      environment: { WEBSITE_URL: siteUrl },
+      timeout: '300 seconds',
+      memory: '256 MB',
+    });
+
+    new sst.aws.CronV2('TrialReminderSenderCron', {
+      // Hourly at :45, clear of the other BillingTable scanners (on the hour,
+      // and HubSpot's at :30).
+      schedule: 'cron(45 * * * ? *)',
+      function: trialReminderSender.arn,
     });
 
     // ── Owner-count drift checker (cron-based, repairs the counter) ──

@@ -5,21 +5,23 @@ import { splitName } from './attio-client.ts';
  * SendGrid decides who receives marketing email. Two things together say
  * whether someone does:
  *
- * - The SendGrid Marketing list that marketing sends go to. Being on it is the
- *   only way to receive marketing email: someone who has not opted in is
- *   never added.
+ * - The SendGrid Marketing list that marketing campaigns go to. Being on it is
+ *   the only way to receive them: someone who has not opted in is never added.
+ *   The trial emails marked as marketing (lib/trial-reminder-schedule.ts) do
+ *   not use the list; everyone on a trial gets them unless suppressed.
  * - The marketing unsubscribe group (an ASM group). Every marketing send uses
  *   it, so its unsubscribe link adds the address to this group's suppressions,
  *   and SendGrid sends nothing in the group to a suppressed address, even after
- *   it is added to the list again. Transactional mail from mailer.ts is not in
- *   the group, so a marketing opt-out never stops it.
+ *   it is added to the list again. Mail from mailer.ts is in the group
+ *   only when marked `isMarketing`. The rest is transactional, and a marketing
+ *   opt-out never stops it.
  *
  * "Unsubscribe From All Emails" on SendGrid's preference page is recorded
  * elsewhere, in the global suppressions, and stops marketing email too.
  *
- * So someone receives marketing email when they are on the list and suppressed
- * neither in the group nor globally, and turning it back on has to clear both
- * suppressions as well as add them to the list.
+ * So someone receives marketing campaigns when they are on the list and
+ * suppressed neither in the group nor globally, and turning marketing email
+ * back on has to clear both suppressions as well as add them to the list.
  *
  * The console does not read the list to show someone's choice: the list ID
  * can be a placeholder (below) and the contact search needs Marketing
