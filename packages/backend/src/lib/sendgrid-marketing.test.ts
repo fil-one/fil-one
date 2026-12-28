@@ -18,6 +18,7 @@ vi.stubGlobal('fetch', mockFetch);
 
 import {
   addMarketingContact,
+  isMarketingListSet,
   isSuppressedForMarketing,
   MARKETING_LIST_ID_PLACEHOLDER,
   subscribeToMarketing,
@@ -37,6 +38,18 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env.FILONE_STAGE = ORIGINAL_STAGE;
+});
+
+describe('isMarketingListSet', () => {
+  it('is true once the list ID holds a list', async () => {
+    await expect(isMarketingListSet()).resolves.toBe(true);
+  });
+
+  it('is false while the list ID holds the placeholder', async () => {
+    marketingListId.value = MARKETING_LIST_ID_PLACEHOLDER;
+
+    await expect(isMarketingListSet()).resolves.toBe(false);
+  });
 });
 
 describe('addMarketingContact', () => {
