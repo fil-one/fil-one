@@ -132,13 +132,10 @@ function buildSchedule(dates: TrialDates): ScheduledReminder[] {
 
   switch (dates.subscriptionStatus) {
     case SubscriptionStatus.Trialing:
-      // Before the trial ends, the trial-phase emails. After it, the row is in
-      // its grace period in all but name until the console or the grace-period
-      // enforcer moves it: Stripe's own trial runs to the end of the grace.
-      return [
-        ...getTrialPhaseReminders(trialStart, trialEnds),
-        ...getGraceReminders(trialEnds, graceEnds),
-      ];
+      // Only the trial-phase emails. A row past its trial end still behaves as a
+      // trial until the console or the grace-period enforcer moves it to its
+      // grace period, so the notice that the trial ended waits for that.
+      return getTrialPhaseReminders(trialStart, trialEnds);
     case SubscriptionStatus.GracePeriod:
       return isTrialGrace(dates, trialEnds, graceEnds)
         ? getGraceReminders(trialEnds, graceEnds)
