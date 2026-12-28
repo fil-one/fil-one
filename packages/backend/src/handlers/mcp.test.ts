@@ -5,7 +5,8 @@ import type { OrgMembership } from '../lib/org-membership.ts';
 vi.mock('sst', () => ({ Resource: {} }));
 
 const callConsoleRoute = vi.fn();
-vi.mock('../lib/mcp/mcp-console-route.ts', () => ({
+vi.mock('../lib/mcp/mcp-console-route.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mcp/mcp-console-route.ts')>()),
   callConsoleRoute: (...args: unknown[]) => callConsoleRoute(...args),
 }));
 
@@ -585,6 +586,27 @@ describe('MCP tools that run a console route', () => {
     expect(response.body.result.structuredContent).toStrictEqual({
       objects: [{ key: 'any-key' }],
       isTruncated: false,
+    });
+  });
+
+  it('returns a tool error, as a route’s error middleware would answer, when list_objects throws', async () => {
+    listBucketObjects.mockRejectedValue(new Error('any storage outage'));
+
+    const response = await callTool('list_objects', {
+      bucketName: 'any-bucket',
+      region: S3Region.UsEast1,
+    });
+
+    expect(response.body.result).toStrictEqual({
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            message: 'An unexpected server error occurred. Please try again later.',
+          }),
+        },
+      ],
+      isError: true,
     });
   });
 
