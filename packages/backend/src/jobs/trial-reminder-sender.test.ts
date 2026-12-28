@@ -66,6 +66,10 @@ function buildSubscriptionRow(overrides: Record<string, unknown> = {}) {
   );
 }
 
+function buildGraceRow() {
+  return buildSubscriptionRow({ subscriptionStatus: SubscriptionStatus.GracePeriod });
+}
+
 function getUpdates() {
   return ddbMock.commandCalls(UpdateItemCommand).map((call) => call.args[0].input);
 }
@@ -279,10 +283,6 @@ describe('sendTrialReminders', () => {
   });
 
   describe('a notice about losing access', () => {
-    function buildGraceRow() {
-      return buildSubscriptionRow({ subscriptionStatus: SubscriptionStatus.GracePeriod });
-    }
-
     function getRecipientAddresses() {
       return mockEnqueueMail.mock.calls.map(([{ message }]) => message.to);
     }
@@ -332,7 +332,7 @@ describe('sendTrialReminders', () => {
   });
 
   it("claims nothing when one Owner's profile cannot be read, so the next run retries", async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    ddbMock.on(ScanCommand).resolves({ Items: [buildGraceRow()] });
     mockListMembers.mockResolvedValue([
       { orgId: 'org-1', userId: 'any-owner', role: OrgRole.Owner },
       { orgId: 'org-1', userId: 'other-owner', role: OrgRole.Owner },
@@ -406,7 +406,7 @@ describe('sendTrialReminders', () => {
   });
 
   it('records a reminder about a deadline under that deadline', async () => {
-    ddbMock.on(ScanCommand).resolves({ Items: [buildSubscriptionRow()] });
+    ddbMock.on(ScanCommand).resolves({ Items: [buildGraceRow()] });
 
     await sendTrialReminders(TRIAL_ENDED);
 

@@ -79,7 +79,7 @@ describe('getDueTrialReminder', () => {
 
     it.each([
       ['five_days_left', trialing, extended, TRIAL_ENDS - 5 * DAY + HOUR],
-      ['trial_ended', trialing, extended, TRIAL_ENDS + HOUR],
+      ['trial_ended', inGrace, extendedInGrace, TRIAL_ENDS + HOUR],
       ['grace_ending', inGrace, extendedInGrace, GRACE_ENDS - 47 * HOUR],
       ['disabled', canceled, extendedCanceled, GRACE_ENDS + HOUR],
     ])('gets %s again for its new end', (reminder, before, after, now) => {
@@ -130,11 +130,15 @@ describe('getDueTrialReminder', () => {
     expect(getDueName(noStart, none, START + HOUR)).toBe('welcome');
   });
 
+  it('sends trial_ended once the trial ends on a row in its grace period', () => {
+    expect(getDueName(inGrace, none, TRIAL_ENDS + HOUR)).toBe('trial_ended');
+  });
+
   it.each([
-    ['still trialing, before the enforcer moves it', trialing],
-    ['in its grace period', inGrace],
-  ])('sends trial_ended once the trial ends on a row %s', (_, dates) => {
-    expect(getDueName(dates, none, TRIAL_ENDS + HOUR)).toBe('trial_ended');
+    ['trial_ended', TRIAL_ENDS + HOUR],
+    ['grace_ending', GRACE_ENDS - 48 * HOUR + HOUR],
+  ])('sends no %s to a row still trialing after its trial ended', (_, now) => {
+    expect(getDueName(trialing, none, now)).toBeUndefined();
   });
 
   describe('a trial canceled with less than 48 hours of grace left after its end', () => {
