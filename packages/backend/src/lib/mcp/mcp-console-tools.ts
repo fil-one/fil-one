@@ -18,7 +18,11 @@ interface ConsoleToolBase {
   /** What is wrong with checked arguments that the input schema cannot say, if anything. */
   findProblem?(args: Record<string, unknown>): string | undefined;
   /** The part of the answer the agent gets; the whole answer when absent. */
-  toResult?(body: unknown, args: Record<string, unknown>): unknown;
+  toResult?(
+    body: unknown,
+    args: Record<string, unknown>,
+    headers?: Record<string, string | number | boolean>,
+  ): unknown;
 }
 
 /** A tool that runs a console route, so it answers as the console would. */
@@ -39,7 +43,7 @@ const REGION = {
   enum: Object.values(S3Region),
 } as const;
 
-const BUCKET_IN_REGION = {
+export const BUCKET_IN_REGION = {
   type: 'object',
   properties: {
     bucketName: { type: 'string', description: 'The bucket.' },
@@ -50,7 +54,7 @@ const BUCKET_IN_REGION = {
 } as const;
 
 /** The bucket a tool addresses, as a bucket route takes it: its name in the path, its region in the query. */
-function toBucketAddress(args: Record<string, unknown>) {
+export function toBucketAddress(args: Record<string, unknown>) {
   return {
     pathParameters: { name: String(args.bucketName) },
     queryStringParameters: { region: String(args.region) },

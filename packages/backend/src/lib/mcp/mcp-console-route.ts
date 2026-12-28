@@ -18,11 +18,15 @@ export interface ConsoleRouteCall {
   accessLevel: AccessLevel;
   pathParameters?: Record<string, string>;
   queryStringParameters?: Record<string, string>;
+  /** Request headers the route reads, such as a precondition, in lowercase. */
+  headers?: Record<string, string>;
   body?: unknown;
 }
 
 export interface ConsoleRouteResult {
   statusCode: number;
+  /** The headers the route answered with, when it sent any. */
+  headers?: Record<string, string | number | boolean>;
   body: unknown;
 }
 
@@ -36,8 +40,11 @@ export async function callConsoleRoute(
   mcpEvent: AuthenticatedEvent,
   call: ConsoleRouteCall,
 ): Promise<ConsoleRouteResult> {
+  // A precondition on the MCP request is not one on the tool's write.
+  const { 'if-match': _ifMatch, 'if-none-match': _ifNoneMatch, ...mcpHeaders } = mcpEvent.headers;
   const event: AuthenticatedEvent = {
     ...mcpEvent,
+    headers: { ...mcpHeaders, ...call.headers },
     pathParameters: call.pathParameters,
     queryStringParameters: call.queryStringParameters,
     body: call.body === undefined ? undefined : JSON.stringify(call.body),
@@ -45,7 +52,10 @@ export async function callConsoleRoute(
   };
   const refused =
     checkRouteRequirement(event, call.handler) ?? (await checkWriteAccess(event, call));
-  return toConsoleRouteResult(refused ?? (await runHandler(event, call)));
+  if (refused) return toConsoleRouteResult(refused);
+  const answer = await runHandler(event, call);
+  const headers = typeof answer === 'string' ? undefined : answer.headers;
+  return { ...toConsoleRouteResult(answer), ...(headers && { headers }) };
 }
 
 /** The handler's answer, or the one its route's error middleware gives for what it threw. */
