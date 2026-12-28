@@ -1,3 +1,4 @@
+import { PutBucketPolicyRequestSchema } from '@filone/shared';
 import { baseHandler as deleteBucketPolicy } from '../../handlers/delete-bucket-policy.ts';
 import { baseHandler as getBucketAnalytics } from '../../handlers/get-bucket-analytics.ts';
 import { baseHandler as getBucketPolicy } from '../../handlers/get-bucket-policy.ts';
@@ -41,7 +42,8 @@ export const BUCKET_POLICY_TOOLS: ConsoleTool[] = [
             type: 'object',
             description:
               'The whole policy document, in the shape get_bucket_policy returns it: ' +
-              'Version 2012-10-17 and a Statement list.',
+              'Version 2012-10-17 and a Statement list. A statement names members as ' +
+              '{"AWS": ["arn:aws:iam:::user/<userId>"]}.',
           },
           etag: {
             type: 'string',
@@ -53,6 +55,13 @@ export const BUCKET_POLICY_TOOLS: ConsoleTool[] = [
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    },
+    // The route answers with the schema's message alone, which does not say where a document is wrong.
+    findProblem: (args) => {
+      const parsed = PutBucketPolicyRequestSchema.safeParse({ policy: args.policy });
+      if (parsed.success) return undefined;
+      const [issue] = parsed.error.issues;
+      return `${issue.path.join('.')}: ${issue.message}`;
     },
     toRouteCall: (args) => ({
       handler: 'put-bucket-policy',

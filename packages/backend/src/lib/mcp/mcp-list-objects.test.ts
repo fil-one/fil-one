@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { ListObjectsV2Command, NoSuchBucket, S3Client } from '@aws-sdk/client-s3';
+import {
+  ListObjectsV2Command,
+  NoSuchBucket,
+  S3Client,
+  S3ServiceException,
+} from '@aws-sdk/client-s3';
 import { OrgRole, S3Region } from '@filone/shared';
 
 vi.mock('sst', () => ({ Resource: {} }));
@@ -114,11 +119,52 @@ describe('listBucketObjects', () => {
     expect(s3Mock.commandCalls(ListObjectsV2Command)).toHaveLength(0);
   });
 
-  it('answers 404 for a bucket the storage system does not have', async () => {
-    s3Mock.on(ListObjectsV2Command).rejects(new NoSuchBucket({ message: 'any', $metadata: {} }));
+  it.each([
+    [
+      '404 for a bucket the storage system does not have',
+      new NoSuchBucket({ message: 'any', $metadata: {} }),
+      {},
+      { statusCode: 404, body: { message: 'Bucket not found' } },
+    ],
+    // The tenant's key reads every bucket of the tenant, so a denial means the bucket is not its own.
+    [
+      '404 for a bucket the storage system denies the tenant',
+      buildStorageError('AccessDenied', 403),
+      {},
+      { statusCode: 404, body: { message: 'Bucket not found' } },
+    ],
+    [
+      '400 for a continuation token the storage system rejects',
+      buildStorageError('InvalidArgument', 400),
+      { continuationToken: 'any-stale-token' },
+      {
+        statusCode: 400,
+        body: { message: 'continuationToken is not valid. List again from the first page.' },
+      },
+    ],
+  ])('answers %s', async (_case, error, args, answer) => {
+    s3Mock.on(ListObjectsV2Command).rejects(error);
 
-    const result = await listBucketObjects(callerEvent(), BUCKET_ARGS);
+    const result = await listBucketObjects(callerEvent(), { ...BUCKET_ARGS, ...args });
 
-    expect(result).toStrictEqual({ statusCode: 404, body: { message: 'Bucket not found' } });
+    expect(result).toStrictEqual(answer);
+  });
+
+  it('throws a storage error it has no answer for', async () => {
+    // No continuation token was sent, so the rejected argument is not the caller's token.
+    s3Mock.on(ListObjectsV2Command).rejects(buildStorageError('InvalidArgument', 400));
+
+    await expect(listBucketObjects(callerEvent(), BUCKET_ARGS)).rejects.toMatchObject({
+      name: 'InvalidArgument',
+    });
   });
 });
+
+function buildStorageError(name: string, httpStatusCode: number) {
+  return new S3ServiceException({
+    name,
+    $fault: 'client',
+    $metadata: { httpStatusCode },
+    message: 'any storage message',
+  });
+}

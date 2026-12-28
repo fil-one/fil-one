@@ -104,7 +104,7 @@ function toUploadContentType(args: Record<string, unknown>): string {
 /** create_bucket's flat arguments as the console's create request, with retention as its object. */
 function toCreateBucketRequest(args: Record<string, unknown>) {
   const { retentionMode, retentionDuration, retentionDurationType, ...request } = args;
-  // Any one of them asks for retention; the route refuses a set that is not whole.
+  // Any one of them asks for retention; the input schema refuses a set that is not whole.
   if ([retentionMode, retentionDuration, retentionDurationType].every((v) => v === undefined)) {
     return request;
   }
@@ -239,6 +239,11 @@ export const CONSOLE_TOOLS: ConsoleTool[] = [
           },
         },
         required: ['bucketName', 'region'],
+        dependentRequired: {
+          retentionMode: ['retentionDuration', 'retentionDurationType'],
+          retentionDuration: ['retentionMode', 'retentionDurationType'],
+          retentionDurationType: ['retentionMode', 'retentionDuration'],
+        },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -292,6 +297,8 @@ export const CONSOLE_TOOLS: ConsoleTool[] = [
       },
       annotations: { readOnlyHint: true },
     },
+    // The storage client cannot address a bucket with no name.
+    findProblem: (args) => (args.bucketName === '' ? 'bucketName must not be empty' : undefined),
     run: listBucketObjects,
   },
   {
