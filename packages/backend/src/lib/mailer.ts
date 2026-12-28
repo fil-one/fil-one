@@ -40,6 +40,12 @@ export interface MailMessage {
   fromName?: string | undefined;
   /** Where replies go. Without it they go to the no-reply sender. */
   replyTo?: string | undefined;
+  /**
+   * Whether this is marketing rather than transactional email. A marketing
+   * message is sent in the marketing unsubscribe group, so SendGrid drops it
+   * for anyone who opted out (lib/sendgrid-marketing.ts).
+   */
+  isMarketing?: boolean | undefined;
 }
 
 export interface MailContext {
@@ -102,6 +108,10 @@ async function send(
           { type: 'text/plain', value: message.text },
           ...(message.html ? [{ type: 'text/html', value: message.html }] : []),
         ],
+        // SendGrid takes the ID as a number; the secret holds a string
+        ...(message.isMarketing
+          ? { asm: { group_id: Number(Resource.SendGridMarketingGroupId.value) } }
+          : {}),
       }),
     });
 
