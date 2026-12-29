@@ -68,7 +68,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
     return (
       <div
         className={clsx(
-          'group relative rounded-lg bg-zinc-50 py-2.5 pr-10 pl-3 font-mono text-meta leading-5 text-zinc-800',
+          'group relative rounded-lg bg-surface-subtle py-2.5 pr-10 pl-3 font-mono text-meta leading-5 text-zinc-800',
           className,
         )}
       >
@@ -78,7 +78,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
           aria-label={copied ? 'Copied' : 'Copy code'}
           // Hidden until hover only where the pointer can hover: on touch,
           // tablets included, there is no hover to reveal it, so it stays shown.
-          className="absolute top-1.5 right-1.5 rounded-md p-1.5 text-zinc-400 transition hover:bg-zinc-200 hover:text-zinc-700 focus-visible:brand-outline pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100"
+          className="absolute top-1.5 right-1.5 rounded-md p-1.5 text-zinc-400 transition hover:bg-surface-strong hover:text-zinc-700 focus-visible:brand-outline pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:opacity-100"
         >
           <CopyIcon width={14} height={14} />
         </button>
@@ -92,7 +92,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
   return (
     <div
       className={clsx(
-        'relative rounded-lg border border-zinc-200 bg-zinc-100/60 p-4 font-mono text-meta leading-5 text-zinc-800',
+        'relative rounded-lg border border-line bg-surface-muted/60 p-4 font-mono text-meta leading-5 text-zinc-800',
         className,
       )}
     >
@@ -103,7 +103,7 @@ export function CodeBlock({ code, language, className, minimal, wrap }: CodeBloc
           type="button"
           onClick={() => void copy(code)}
           aria-label={copied ? 'Copied' : 'Copy code'}
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-zinc-200 hover:text-zinc-700 focus-visible:brand-outline"
+          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-500 transition-colors hover:bg-surface-strong hover:text-zinc-700 focus-visible:brand-outline"
         >
           <CopyIcon width={14} height={14} />
           <span>{copied ? 'Copied' : 'Copy'}</span>

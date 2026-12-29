@@ -36,7 +36,7 @@ function RoleBadge({ role, className }: { role: OrgRole; className?: string }) {
  * the live region below only reads the new text out, without moving them to it.
  */
 const PANEL_SHELL_CLASSES =
-  'w-full max-w-[380px] rounded-xl border border-zinc-200 bg-white p-8 text-center shadow-auth-card';
+  'w-full max-w-[380px] rounded-xl border border-line bg-surface p-8 text-center shadow-auth-card';
 
 function Panel({
   title,
@@ -290,7 +290,7 @@ export function InvitationOutcome({
   return (
     <div
       aria-live="polite"
-      className="flex min-h-screen items-center justify-center bg-zinc-50 px-6"
+      className="flex min-h-screen items-center justify-center bg-surface-subtle px-6"
     >
       {panelFor({ status, result, error, sessionEmail, onContinue, onLogOut, onRetry })}
     </div>

@@ -250,7 +250,7 @@ function AuditRow({ event, expanded, onToggleExpand, onFilterActor }: RowProps) 
       </Table.Row>
 
       {expanded && (
-        <Table.Row id={detailsId} className="bg-zinc-50/50 hover:bg-zinc-50/50">
+        <Table.Row id={detailsId} className="bg-surface-subtle/50 hover:bg-surface-hover/50">
           <Table.Cell colSpan={COLUMNS.length + 1}>
             <AuditDetails event={event} />
           </Table.Cell>

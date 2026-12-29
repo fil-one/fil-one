@@ -74,7 +74,7 @@ export function AddBucketKeyModal({
 
           {/* Right: info panel */}
           <div className="w-full shrink-0 sm:w-56">
-            <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-4">
+            <div className="rounded-lg border border-line bg-surface-subtle p-4">
               <div className="mb-3 flex items-center gap-2">
                 <LightbulbIcon size={16} className="text-zinc-500" />
                 <span className="text-xs font-medium uppercase tracking-wider text-zinc-500">

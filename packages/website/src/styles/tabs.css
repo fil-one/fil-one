@@ -4,7 +4,7 @@
      element's padding box: the selected tab's `-mb-px`, which is what puts its
      underline over the grey line rather than under it, and the focus ring. */
   .tabs-list {
-    @apply flex border-b border-zinc-200;
+    @apply flex border-b border-line;
   }
 
   .tab-item {

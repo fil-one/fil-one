@@ -145,7 +145,7 @@ function MediaPreview({
   }
   return (
     // A quiet backdrop so a white or transparent image still shows its edges
-    <div className="flex items-center justify-center bg-zinc-50 p-4">
+    <div className="flex items-center justify-center bg-surface-subtle p-4">
       {kind === 'image' ? (
         <img
           data-testid="object-preview-media"
@@ -183,7 +183,7 @@ function TextPreview({ text, truncated }: { text: string; truncated: boolean }) 
         {text}
       </pre>
       {truncated && (
-        <p className="border-t border-zinc-100 px-4 py-2 text-xs text-zinc-500">
+        <p className="border-t border-line-subtle px-4 py-2 text-xs text-zinc-500">
           Showing the first {TEXT_PREVIEW_MAX_CHARS.toLocaleString()} characters. Download the file
           to see the rest.
         </p>

@@ -174,7 +174,7 @@ export function ObjectFacts({
 }
 
 // Each group after the first, set off by the same hairline as the drawer's bands
-const groupClass = 'mt-4 border-t border-zinc-100 pt-4';
+const groupClass = 'mt-4 border-t border-line-subtle pt-4';
 
 function FileType({ contentType }: { contentType?: string }) {
   if (!contentType) return <Muted>Unknown</Muted>;

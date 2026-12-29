@@ -29,7 +29,7 @@ export function McpConnectSteps() {
 
   return (
     <Card padding="none" className="overflow-hidden">
-      <div className="group flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 border-b border-zinc-100 px-4 py-2.5 sm:flex-nowrap sm:py-2">
+      <div className="group flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line-subtle px-4 py-2.5 sm:flex-nowrap sm:py-2">
         <span className="shrink-0 basis-full text-ui text-(--color-paragraph-text-subtle) sm:w-24 sm:basis-auto">
           Server URL
         </span>
@@ -52,7 +52,7 @@ export function McpConnectSteps() {
         </TabList>
         <TabPanels className="mt-0">
           {MCP_CLIENTS.map((client) => (
-            <TabPanel key={client.id} className="divide-y divide-zinc-100">
+            <TabPanel key={client.id} className="divide-y divide-line-subtle">
               {steps[client.id].map((step, index) => (
                 <Step key={step.title} n={index + 1} title={step.title}>
                   {step.note && <StepNote>{step.note}</StepNote>}

@@ -140,7 +140,7 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
                     collapsed ? 'justify-center' : '',
                     isActive
                       ? 'bg-brand-50 text-brand-700'
-                      : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900',
+                      : 'text-zinc-600 hover:bg-control-hover hover:text-zinc-900',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -167,7 +167,7 @@ function NavLinks({ collapsed, matchRoute, onClose, showTestIds }: NavLinksProps
 
 /** The footer's help rows: a step quieter than the page links. */
 const HELP_ROW_CLASS =
-  'flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-700 focus-visible:brand-outline';
+  'flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs text-zinc-500 transition-colors hover:bg-control-hover hover:text-zinc-700 focus-visible:brand-outline';
 
 // Documentation, the one row that leaves the console, comes last.
 const helpLinks = [
@@ -368,7 +368,7 @@ export function SidebarNav({
           )}
           <HelpLinks collapsed={collapsed} onClose={onClose} showTestIds={showTestIds} />
           {/* Sets the help links apart from the account and app controls below. */}
-          <div className="my-1 border-t border-zinc-100" aria-hidden="true" />
+          <div className="my-1 border-t border-line-subtle" aria-hidden="true" />
           {showUserProfile && (
             <UserMenu
               src={me?.picture}

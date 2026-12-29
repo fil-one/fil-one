@@ -28,7 +28,7 @@ export function EmptyStateCard({
     <div
       className={clsx(
         'flex flex-col items-center justify-center px-6 py-16 text-center',
-        bordered && 'rounded-xl border border-zinc-200 bg-white',
+        bordered && 'rounded-xl border border-line bg-surface',
       )}
     >
       <IconBox icon={icon} size="md" color={iconColor} className="mb-4" />

@@ -31,7 +31,7 @@ export function Switch({ checked, onChange, disabled, ...passthroughProps }: Swi
     >
       <span
         className={clsx(
-          'pointer-events-none inline-block size-4 rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out',
+          'pointer-events-none inline-block size-4 rounded-full bg-surface shadow-sm ring-0 transition duration-200 ease-in-out',
           checked ? 'translate-x-4' : 'translate-x-0',
         )}
       />

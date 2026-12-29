@@ -67,7 +67,7 @@ export function RouteErrorPage({ error }: ErrorComponentProps) {
         Back to dashboard
       </a>
       {import.meta.env.DEV && (
-        <details className="mt-6 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs text-zinc-600">
+        <details className="mt-6 rounded-lg border border-line bg-surface-subtle p-3 text-xs text-zinc-600">
           <summary className="cursor-pointer font-medium text-zinc-700">Technical details</summary>
           <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap" tabIndex={0}>
             {error instanceof Error ? error.message : 'Unknown error'}

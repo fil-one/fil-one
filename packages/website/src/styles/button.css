@@ -156,7 +156,7 @@
     }
 
     &.button--ghost {
-      @apply border border-zinc-200 bg-white text-zinc-700;
+      @apply border border-line bg-surface text-zinc-700;
       box-shadow: var(--control-shadow-raised);
 
       &:focus-visible {
@@ -166,11 +166,11 @@
       &:not(:disabled) {
         &:hover,
         &:focus-visible {
-          @apply bg-zinc-50;
+          @apply bg-surface-subtle;
         }
 
         &:active {
-          @apply bg-zinc-100;
+          @apply bg-surface-muted;
           box-shadow: var(--control-shadow-raised-pressed);
         }
       }
@@ -191,7 +191,7 @@
       &:not(:disabled) {
         &:hover,
         &:focus-visible {
-          @apply rounded-md bg-zinc-100 text-zinc-950;
+          @apply rounded-md bg-surface-muted text-zinc-950;
 
           .button-custom-icon {
             @apply text-zinc-800;
@@ -200,7 +200,7 @@
 
         /* Flat at rest and on hover; only the press shows depth. */
         &:active {
-          @apply bg-zinc-200;
+          @apply bg-surface-strong;
           box-shadow: var(--control-shadow-raised-pressed);
         }
       }
@@ -264,29 +264,29 @@
     }
 
     &.split-button--ghost {
-      @apply border border-zinc-200 bg-white text-zinc-700;
+      @apply border border-line bg-surface text-zinc-700;
       box-shadow: var(--control-shadow-raised);
 
       & .split-button__main:not(:disabled):hover,
       & .split-button__caret:not(:disabled):hover {
-        @apply bg-zinc-50;
+        @apply bg-surface-subtle;
       }
 
       /* The caret sets outline-none in its base rule, so without this the ghost
          variant gives keyboard users no focus ring at all. */
       & .split-button__main:not(:disabled):focus-visible,
       & .split-button__caret:not(:disabled):focus-visible {
-        @apply bg-zinc-50 outline-2 outline-offset-0 outline-brand-600;
+        @apply bg-surface-subtle outline-2 outline-offset-0 outline-brand-600;
       }
 
       & .split-button__main:not(:disabled):active,
       & .split-button__caret:not(:disabled):active {
-        @apply bg-zinc-100;
+        @apply bg-surface-muted;
         box-shadow: var(--control-shadow-raised-pressed);
       }
 
       & .split-button__divider {
-        @apply bg-zinc-200;
+        @apply bg-line;
       }
     }
 
@@ -366,7 +366,7 @@
 @layer components {
   /* Sized like BucketActionMenu, the console's canonical dropdown (DESIGN.md §7). */
   .split-button__menu {
-    @apply z-[9999] min-w-36 overflow-hidden rounded-lg border border-zinc-200 bg-white py-1 shadow-md [--anchor-gap:4px];
+    @apply z-[9999] min-w-36 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-md [--anchor-gap:4px];
   }
 
   .split-button__item {
@@ -378,7 +378,7 @@
 
     &:hover,
     &[data-focus] {
-      @apply bg-zinc-50 text-zinc-900;
+      @apply bg-surface-subtle text-zinc-900;
     }
   }
 }

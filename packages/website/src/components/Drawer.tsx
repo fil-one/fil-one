@@ -108,7 +108,7 @@ export function Drawer({
               ref={panelRef}
               tabIndex={focusPanel ? -1 : undefined}
               data-testid={`${testId}-panel`}
-              className="flex w-full flex-col bg-white shadow-xl outline-none"
+              className="flex w-full flex-col bg-surface shadow-xl outline-none"
             >
               <DrawerContext.Provider value={context}>{children}</DrawerContext.Provider>
             </DialogPanel>
@@ -134,7 +134,7 @@ export function DrawerHeader({
 }) {
   const { close, testId } = useDrawer();
   return (
-    <div className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
+    <div className="flex flex-shrink-0 items-start justify-between gap-3 border-b border-line-subtle px-5 py-4">
       {/* min-w-0 so a long name wraps inside the header rather than pushing the
           buttons off the panel. Two lines at most, with the whole name on hover. */}
       <div className="flex min-w-0 flex-col gap-1">
@@ -180,7 +180,7 @@ export function DrawerBody({
       <div
         className={cn(
           'flex flex-col text-ui',
-          bands ? 'divide-y divide-zinc-100 *:px-5 *:py-5' : 'gap-5 px-5 py-5',
+          bands ? 'divide-y divide-line-subtle *:px-5 *:py-5' : 'gap-5 px-5 py-5',
         )}
       >
         {children}
@@ -202,7 +202,7 @@ export function DrawerFooter({ start, end }: { start?: React.ReactNode; end?: Re
   return (
     <div
       data-testid={`${testId}-actions`}
-      className="flex flex-shrink-0 items-center gap-2 border-t border-zinc-100 px-5 py-3"
+      className="flex flex-shrink-0 items-center gap-2 border-t border-line-subtle px-5 py-3"
     >
       {start}
       <div className="ml-auto flex items-center gap-2">{end}</div>

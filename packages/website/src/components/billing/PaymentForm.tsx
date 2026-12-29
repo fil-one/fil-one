@@ -53,7 +53,7 @@ const ELEMENT_OPTIONS = {
 // The frame around each Stripe field, matching `Input` md. `focus-within`
 // because focus lands on Stripe's iframe, which the frame contains.
 const STRIPE_FIELD_CLASS =
-  'flex h-(--control-height-md) flex-col justify-center rounded-md border border-(--input-border-color) bg-white px-3 transition-colors focus-within:brand-outline';
+  'flex h-(--control-height-md) flex-col justify-center rounded-md border border-(--input-border-color) bg-surface px-3 transition-colors focus-within:brand-outline';
 
 export function PaymentForm({
   initialClientSecret,
@@ -175,7 +175,7 @@ export function PaymentForm({
             icon in the modal shouting. One line at the modal's full width;
             where it wraps, `text-balance` splits it into two even lines
             rather than leaving one word on a line of its own. */}
-        <div className="flex items-center gap-2.5 rounded-lg bg-zinc-50 p-2.5 mb-4">
+        <div className="flex items-center gap-2.5 rounded-lg bg-surface-subtle p-2.5 mb-4">
           <ShieldCheckIcon size={16} className="flex-shrink-0 text-zinc-500" aria-hidden />
           <span className="text-ui text-balance text-zinc-600">
             Payment information is encrypted and secure
@@ -217,7 +217,7 @@ export function PaymentForm({
         </div>
 
         {/* Buttons */}
-        <div className="mt-4 border-t border-zinc-200 pt-4 flex flex-col gap-2">
+        <div className="mt-4 border-t border-line pt-4 flex flex-col gap-2">
           <div className="flex items-center gap-2">
             <Button type="button" variant="ghost" size="md" onClick={onBack}>
               Back

@@ -295,7 +295,7 @@ export function LoadedPolicyView({
 
       {draft.hasUnsavedEdits && (
         <div className="flex flex-col gap-2" data-testid="policy-save-bar">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-subtle px-4 py-3">
             <span className="text-ui text-zinc-700">Unsaved changes</span>
             <div className="flex items-center gap-2">
               <Button
