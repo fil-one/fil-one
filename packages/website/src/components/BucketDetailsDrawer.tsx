@@ -12,6 +12,7 @@ import { CopyButton } from './CopyButton';
 import { Drawer, DrawerBody, DrawerFact, DrawerFacts, DrawerHeader, DrawerSection } from './Drawer';
 import { RegionFlag } from './RegionFlag';
 import { formatRetention } from '../lib/retention.js';
+import { formatDate } from '../lib/time.js';
 
 export type BucketDetailsDrawerProps = {
   bucket: BucketDetails;
@@ -20,6 +21,8 @@ export type BucketDetailsDrawerProps = {
   bytesUsed: number | undefined;
   /** Undefined until something has counted them, and when that fails. */
   objectCount: number | undefined;
+  /** Undefined when the bucket list has no date for it; the row is then left out. */
+  createdAt: string | undefined;
   onClose: () => void;
 };
 
@@ -37,6 +40,7 @@ export function BucketDetailsDrawer({
   region,
   bytesUsed,
   objectCount,
+  createdAt,
   onClose,
 }: BucketDetailsDrawerProps) {
   const endpoint = getS3Endpoint(region, FILONE_STAGE);
@@ -78,6 +82,9 @@ export function BucketDetailsDrawer({
           <DrawerFact label="Storage used">
             {bytesUsed === undefined ? 'Not available' : formatBytes(bytesUsed)}
           </DrawerFact>
+          {createdAt !== undefined && (
+            <DrawerFact label="Created">{formatDate(createdAt)}</DrawerFact>
+          )}
         </DrawerFacts>
         <DrawerSection title="Data protection" testId="data-protection">
           <DrawerFacts>
