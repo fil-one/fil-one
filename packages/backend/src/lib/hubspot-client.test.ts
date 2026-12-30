@@ -105,6 +105,33 @@ describe('getMarketingSubscriptionStatus', () => {
     expect(signals[0]).not.toBe(signals[1]);
   });
 
+  it('retries a response whose body stalls past the time limit', async () => {
+    // Headers arrived in time; the body then hit the limit while being read
+    const stalledBody = new ReadableStream({
+      start(controller) {
+        controller.error(new DOMException('The operation timed out.', 'TimeoutError'));
+      },
+    });
+    mockFetch
+      .mockResolvedValueOnce(new Response(stalledBody, { status: 200 }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          results: [
+            {
+              subscriptionId: HUBSPOT_MARKETING_SUBSCRIPTION_TYPE_ID,
+              status: 'SUBSCRIBED',
+              timestamp: '2026-01-01T00:00:00Z',
+            },
+          ],
+        }),
+      );
+
+    expect(await getMarketingSubscriptionStatus('any@example.com')).toStrictEqual({
+      status: 'SUBSCRIBED',
+      timestamp: '2026-01-01T00:00:00Z',
+    });
+  });
+
   it("throws HubSpot's status and message when HubSpot refuses the read", async () => {
     mockFetch.mockResolvedValueOnce(fail(403, 'scope missing'));
 

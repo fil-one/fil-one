@@ -145,7 +145,17 @@ async function hubSpotCrmFetch(
       },
     });
 
-    if (resp.ok || resp.status === 404) return resp;
+    if (resp.ok || resp.status === 404) {
+      // The time limit also covers the body, so read it here: a body that
+      // stalls then fails this attempt and is retried, not the caller's read.
+      const buffered = await resp.arrayBuffer();
+      // A bodiless status (204) refuses even an empty body, so pass null
+      return new Response(buffered.byteLength ? buffered : null, {
+        status: resp.status,
+        statusText: resp.statusText,
+        headers: resp.headers,
+      });
+    }
 
     const body = await resp.text();
     const error = new HubSpotApiError(resp.status, body, operation);
