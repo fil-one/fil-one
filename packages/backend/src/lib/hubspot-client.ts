@@ -25,13 +25,6 @@ const HUBSPOT_RETRY: RetryOptions = { retries: 3 };
 // `hubspot-contact-sync` cron repairs what is dropped, so barely retry there.
 export const HUBSPOT_WEBHOOK_RETRY: RetryOptions = { retries: 1, minTimeout: 200 };
 
-/**
- * How long HubSpot may take to answer one attempt. Without a limit a stalled
- * connection never ends, and whatever waits on it hangs: the migration script
- * for good, a Lambda until its own timeout.
- */
-const REQUEST_TIMEOUT_MS = 5_000;
-
 function getAccessToken(): string {
   return Resource.HubSpotServiceKey.value;
 }
@@ -137,25 +130,13 @@ async function hubSpotCrmFetch(
   return pRetry(async () => {
     const resp = await fetch(`${HUBSPOT_BASE_URL}${path}`, {
       ...init,
-      // A new signal per attempt: a spent one would abort every retry at once
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
     });
 
-    if (resp.ok || resp.status === 404) {
-      // The time limit also covers the body, so read it here: a body that
-      // stalls then fails this attempt and is retried, not the caller's read.
-      const buffered = await resp.arrayBuffer();
-      // A bodiless status (204) refuses even an empty body, so pass null
-      return new Response(buffered.byteLength ? buffered : null, {
-        status: resp.status,
-        statusText: resp.statusText,
-        headers: resp.headers,
-      });
-    }
+    if (resp.ok || resp.status === 404) return resp;
 
     const body = await resp.text();
     const error = new HubSpotApiError(resp.status, body, operation);
