@@ -58,7 +58,7 @@ function AsideItem({ title, value }: { title: string; value: string }) {
       <span className="text-xs font-medium text-zinc-900">{title}</span>
       {/* The minimal block has no border, as it expects a card around it. Here it
           sits on the page background, so the border marks out its edge. */}
-      <CodeBlock code={value} minimal wrap className="border border-zinc-200" />
+      <CodeBlock code={value} minimal wrap className="border border-line" />
     </div>
   );
 }

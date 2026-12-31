@@ -98,7 +98,7 @@ function FileRow({
         data-testid="upload-item"
         data-object-key={entry.key}
         data-upload-status={entry.status}
-        className="group flex items-center gap-3 px-3 py-2 hover:bg-zinc-50"
+        className="group flex items-center gap-3 px-3 py-2 hover:bg-surface-hover"
       >
         <span className="text-zinc-400">
           <FileIcon size={13} aria-hidden="true" />
@@ -156,7 +156,7 @@ function FolderRow({
   return (
     <>
       <div
-        className="group flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-zinc-50"
+        className="group flex cursor-pointer items-center gap-3 px-3 py-2 hover:bg-surface-hover"
         onClick={onToggle}
         role="button"
         tabIndex={0}
@@ -210,7 +210,7 @@ type DropzoneAreaProps = {
 function DropzoneArea({ fileInputRef, folderInputRef, onDrop }: DropzoneAreaProps) {
   return (
     <div
-      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-zinc-200 px-6 py-10 text-center"
+      className="flex flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-line px-6 py-10 text-center"
       onDragOver={(e) => e.preventDefault()}
       onDrop={onDrop}
     >
@@ -276,7 +276,7 @@ function FileListSection({
           </Button>
         )}
       </div>
-      <div className="overflow-hidden rounded-lg border border-zinc-200 divide-y divide-zinc-100">
+      <div className="overflow-hidden rounded-lg border border-line divide-y divide-line-subtle">
         {listItems.map((item) =>
           item.type === 'folder' ? (
             <FolderRow

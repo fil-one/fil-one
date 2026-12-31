@@ -70,7 +70,7 @@ export function StatusIndicator({ variant }: StatusIndicatorProps) {
         rel="noopener noreferrer"
         data-testid="system-status"
         aria-label={`System status: ${display.label}`}
-        className="group flex items-center rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-zinc-100 focus-visible:brand-outline"
+        className="group flex items-center rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-control-hover focus-visible:brand-outline"
       >
         {dot}
         {/* Hidden until hover/focus, then it slides open. `max-w` animates where
@@ -107,7 +107,7 @@ export function StatusIndicator({ variant }: StatusIndicatorProps) {
       rel="noopener noreferrer"
       data-testid="system-status"
       className={clsx(
-        'group flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs transition-colors hover:bg-zinc-100 focus-visible:brand-outline',
+        'group flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs transition-colors hover:bg-control-hover focus-visible:brand-outline',
         textColorStyles[display.color],
       )}
     >

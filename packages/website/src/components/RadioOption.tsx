@@ -28,7 +28,7 @@ export function RadioOption({
     <label
       data-testid={testId}
       className={clsx(
-        'flex flex-1 cursor-pointer gap-2.5 rounded-lg border border-zinc-200 px-4 py-3 transition-all hover:border-zinc-400 hover:bg-zinc-50 has-[:checked]:border-brand-300 has-[:checked]:bg-brand-50',
+        'flex flex-1 cursor-pointer gap-2.5 rounded-lg border border-line px-4 py-3 transition-all hover:border-zinc-400 hover:bg-surface-hover has-[:checked]:border-brand-300 has-[:checked]:bg-brand-50',
         // With a description the radio sits on the title's line, so options of
         // different heights keep their titles level.
         description ? 'items-start' : 'items-center',
@@ -44,7 +44,7 @@ export function RadioOption({
           className="peer sr-only"
         />
         {/* The ring and the dot are drawn after the input, so its state can style them. */}
-        <span className="absolute inset-0 rounded-full border border-zinc-300 bg-white transition-colors peer-checked:border-brand-600 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-600" />
+        <span className="absolute inset-0 rounded-full border border-line-strong bg-surface transition-colors peer-checked:border-brand-600 peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-600" />
         <span className="relative size-2 scale-0 rounded-full bg-brand-600 transition-transform peer-checked:scale-100" />
       </span>
       {description ? (

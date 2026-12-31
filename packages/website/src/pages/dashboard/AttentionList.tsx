@@ -34,7 +34,7 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
   return (
     <Card
       padding="none"
-      className="divide-y divide-zinc-200"
+      className="divide-y divide-line"
       aria-label="Needs attention"
       role="region"
     >

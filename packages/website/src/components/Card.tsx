@@ -17,8 +17,8 @@ const paddingStyles: Record<CardPadding, string> = {
 };
 
 const colorStyles: Record<CardColor, string> = {
-  white: 'bg-white',
-  subtle: 'bg-zinc-50',
+  white: 'bg-surface',
+  subtle: 'bg-surface-subtle',
 };
 
 /**
@@ -36,7 +36,7 @@ export function Card({
   return (
     <div
       className={clsx(
-        'rounded-xl border border-zinc-200',
+        'rounded-xl border border-line',
         colorStyles[color],
         paddingStyles[padding],
         shadow && 'shadow-xs',

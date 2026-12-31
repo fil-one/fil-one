@@ -19,7 +19,7 @@ const colorStyles: Record<IconBoxColor, string> = {
   blue: 'bg-info-surface-strong text-info-accent',
   green: 'bg-success-surface-strong text-success-accent',
   red: 'bg-error-surface-strong text-error-accent',
-  grey: 'bg-zinc-200 text-zinc-600',
+  grey: 'bg-surface-strong text-zinc-600',
   amber: 'bg-warning-surface-strong text-warning-accent',
 };
 

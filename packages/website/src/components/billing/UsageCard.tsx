@@ -139,7 +139,7 @@ export function UsageCard({ subscription, storageBytesUsed, egressBytesUsed }: U
 
         {/* Equal columns spanning the card, hairline-divided. The dividers turn
             horizontal when the row stacks, where they do the same job. */}
-        <div className="flex flex-col divide-y divide-zinc-200 sm:flex-row sm:divide-x sm:divide-y-0">
+        <div className="flex flex-col divide-y divide-line sm:flex-row sm:divide-x sm:divide-y-0">
           {stats.map((stat, index) => (
             <div
               key={stat.label}

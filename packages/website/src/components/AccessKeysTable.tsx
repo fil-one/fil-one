@@ -348,7 +348,7 @@ export function AccessKeysTable({
 
   if (keys.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-zinc-200 bg-white px-6 py-16 text-center">
+      <div className="flex flex-col items-center justify-center rounded-xl border border-line bg-surface px-6 py-16 text-center">
         <IconBox icon={KeyIcon} size="md" color="blue" className="mb-4" />
         <p className="mb-1 text-sm font-medium text-zinc-900">{emptyTitle}</p>
         <p className="mb-4 max-w-xs text-sm text-balance text-zinc-500">{emptyDescription}</p>
@@ -369,7 +369,7 @@ export function AccessKeysTable({
   return (
     <>
       {selectable && selected.size > 0 && (
-        <div className="mb-3 flex items-center justify-between rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2">
+        <div className="mb-3 flex items-center justify-between rounded-xl border border-line bg-surface-subtle px-3 py-2">
           <span className="text-sm text-zinc-600">
             {selected.size} selected{isOnePageOfMany && ' on this page'}
           </span>

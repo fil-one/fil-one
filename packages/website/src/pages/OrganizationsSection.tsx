@@ -165,7 +165,7 @@ export function OrganizationsSection({ me }: { me: MeResponse }) {
         <div className="flex flex-col gap-4 p-5">
           {memberships.map((membership, index) => (
             <Fragment key={membership.orgId}>
-              {index > 0 && <div className="h-px bg-zinc-200" />}
+              {index > 0 && <div className="h-px bg-line" />}
               <OrgRow
                 membership={membership}
                 isActive={membership.orgId === me.orgId}

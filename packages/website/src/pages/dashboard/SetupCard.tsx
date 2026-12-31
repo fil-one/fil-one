@@ -86,7 +86,7 @@ export function SetupCard({
 
   return (
     <Card padding="none" data-testid="dashboard-setup">
-      <div className="flex flex-col gap-1 border-b border-zinc-200 p-5">
+      <div className="flex flex-col gap-1 border-b border-line p-5">
         <h2 className="text-base font-medium text-zinc-900">
           <span>{firstName ? `Welcome, ${firstName}` : 'Welcome to Fil One'}</span>{' '}
           {/* Decoration: screen readers get the greeting without "waving hand". */}
@@ -96,7 +96,7 @@ export function SetupCard({
           Three steps to your first upload. {doneCount} of {steps.length} done.
         </p>
       </div>
-      <ol className="divide-y divide-zinc-200">
+      <ol className="divide-y divide-line">
         {steps.map((step, index) => (
           <li
             key={step.id}
@@ -108,7 +108,7 @@ export function SetupCard({
               <span
                 className={clsx(
                   'flex size-6 shrink-0 items-center justify-center rounded-full text-meta font-medium',
-                  step.done ? 'bg-brand-600 text-white' : 'border border-zinc-300 text-zinc-500',
+                  step.done ? 'bg-brand-600 text-white' : 'border border-line-strong text-zinc-500',
                 )}
                 aria-hidden="true"
               >
@@ -140,7 +140,7 @@ export function SetupCard({
           </li>
         ))}
       </ol>
-      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-zinc-200 px-5 py-3 text-ui">
+      <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-line px-5 py-3 text-ui">
         {/* Inviting is something to do here; the docs are a way out. So the
             action leads, with an icon, and the docs link follows. */}
         {mayInvite && (

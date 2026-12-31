@@ -60,7 +60,7 @@ export function OrgSwitcher({ memberships, activeOrgId, onClose }: OrgSwitcherPr
       // so the list is what scrolls.
       // `pb-1 mb-1`: the rule is this component's trailing edge, so the space
       // on both sides of it belongs here rather than to whatever follows.
-      className="max-h-64 overflow-y-auto border-b border-zinc-100 pb-1 mb-1"
+      className="max-h-64 overflow-y-auto border-b border-line-subtle pb-1 mb-1"
     >
       <Overline className="mt-1 mb-1 px-3">Organization</Overline>
       {ordered.map((membership) => {
@@ -127,10 +127,10 @@ function rowClassName({ isActive, isInert }: { isActive: boolean; isInert: boole
     isActive ? 'font-medium text-zinc-900' : 'text-zinc-600',
     // An inert row is `aria-disabled`, not `disabled`, so the global pointer
     // rule still matches it; the arrow says it does nothing.
-    isInert ? 'cursor-default' : 'hover:bg-zinc-100 hover:text-zinc-900',
+    isInert ? 'cursor-default' : 'hover:bg-control-hover hover:text-zinc-900',
     // The arrow keys move focus, and a hover-only highlight would leave a
     // keyboard caller not knowing where it is.
-    isInert ? '' : 'data-focus:bg-zinc-100 data-focus:text-zinc-900',
+    isInert ? '' : 'data-focus:bg-control-hover data-focus:text-zinc-900',
   ]
     .filter(Boolean)
     .join(' ');

@@ -85,7 +85,7 @@ export function SiblingSteps({
   announcement: string;
 }) {
   return (
-    <div className="mr-1 flex items-center gap-1 border-r border-zinc-100 pr-2">
+    <div className="mr-1 flex items-center gap-1 border-r border-line-subtle pr-2">
       {/* Where this object sits in the folder, as Linear's issue view counts its list */}
       <span
         data-testid="object-details-drawer-position"

@@ -29,14 +29,14 @@ const colorStyles: Record<BadgeStrength, Record<BadgeColor, string>> = {
     green: 'bg-success-surface text-success-foreground',
     blue: 'bg-info-surface text-info-foreground',
     red: 'bg-error-surface text-error-foreground',
-    grey: 'bg-zinc-100 text-zinc-700',
+    grey: 'bg-surface-muted text-zinc-700',
     amber: 'bg-warning-surface text-warning-foreground',
   },
   strong: {
     green: 'bg-success-surface-strong text-success-foreground',
     blue: 'bg-info-surface-strong text-info-foreground',
     red: 'bg-error-surface-strong text-error-foreground',
-    grey: 'bg-zinc-200 text-zinc-800',
+    grey: 'bg-surface-strong text-zinc-800',
     amber: 'bg-warning-surface-strong text-warning-foreground',
   },
 };

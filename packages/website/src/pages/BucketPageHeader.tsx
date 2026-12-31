@@ -9,6 +9,7 @@ import { Button } from '../components/Button';
 import { useEmptyBucketAction } from '../components/EmptyBucketAction';
 import { Heading } from '../components/Heading/Heading';
 import { IconButton } from '../components/IconButton';
+import { useBucketCreationDate } from '../lib/use-bucket-creation-date.js';
 
 export type BucketPageHeaderProps = {
   bucketName: string;
@@ -57,6 +58,9 @@ export function BucketPageHeader({
   onUpload,
 }: BucketPageHeaderProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
+  // Only the details show the date, so a page opened by its link does not list
+  // every bucket until somebody asks for them.
+  const createdAt = useBucketCreationDate(bucketName, region, { enabled: detailsOpen });
   const emptyBucket = useEmptyBucketAction({
     bucketName,
     region,
@@ -142,6 +146,7 @@ export function BucketPageHeader({
           region={region}
           bytesUsed={bytesUsed}
           objectCount={objectCount}
+          createdAt={createdAt}
           onClose={() => setDetailsOpen(false)}
         />
       )}

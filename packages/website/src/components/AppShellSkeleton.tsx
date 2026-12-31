@@ -39,9 +39,9 @@ export function AppShellSkeleton() {
       role="status"
       aria-label="Loading"
       data-testid="app-shell-loading"
-      className="flex h-screen flex-col overflow-hidden bg-zinc-50"
+      className="flex h-screen flex-col overflow-hidden bg-surface-subtle"
     >
-      <div className="flex flex-1 overflow-hidden bg-white">
+      <div className="flex flex-1 overflow-hidden bg-surface">
         <div className="hidden w-60 flex-shrink-0 flex-col lg:flex">
           {/* Organization switcher */}
           <div className="flex items-center gap-2 px-4 pt-3.5 pb-2.5">
@@ -70,7 +70,7 @@ export function AppShellSkeleton() {
                 <Skeleton className={`h-3 ${width}`} />
               </div>
             ))}
-            <div className="my-1 border-t border-zinc-100" aria-hidden="true" />
+            <div className="my-1 border-t border-line-subtle" aria-hidden="true" />
             <div className="flex items-center gap-2.5 px-2 py-1.5">
               <Skeleton className="size-5 shrink-0 rounded-full" />
               <Skeleton className="h-3 w-32" />
@@ -79,9 +79,9 @@ export function AppShellSkeleton() {
         </div>
 
         <div className="flex flex-1 flex-col overflow-hidden lg:px-2 lg:pt-2">
-          <div className="flex-1 overflow-hidden bg-zinc-50 lg:rounded-xl lg:border lg:border-zinc-200 lg:shadow-xs">
+          <div className="flex-1 overflow-hidden bg-surface-subtle lg:rounded-xl lg:border lg:border-line lg:shadow-xs">
             {/* Mobile top bar: user avatar at the left, menu button at the right. */}
-            <div className="flex h-14 items-center justify-between border-b border-zinc-200 bg-white px-3 lg:hidden">
+            <div className="flex h-14 items-center justify-between border-b border-line bg-surface px-3 lg:hidden">
               <div className="flex size-11 items-center justify-center">
                 <Skeleton className="size-7 rounded-full" />
               </div>

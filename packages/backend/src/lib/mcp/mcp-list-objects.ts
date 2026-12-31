@@ -1,17 +1,14 @@
+import { S3ServiceException } from '@aws-sdk/client-s3';
 import { isSupportedRegion } from '@filone/shared';
 import { checkMemberBucketAccess } from '../../handlers/presign.ts';
 import { requirePermission } from '../../middleware/authorize.ts';
 import { toConsoleRouteResult, type ConsoleRouteResult } from './mcp-console-route.ts';
 import { getScopedMemberId } from '../member-scope.ts';
 import { getOrgProfile } from '../org-profile.ts';
-import {
-  ResponseBuilder,
-  tenantNotReadyResponse,
-  unsupportedRegionResponse,
-} from '../response-builder.ts';
+import { tenantNotReadyResponse, unsupportedRegionResponse } from '../response-builder.ts';
 import { listObjects } from '../s3-bucket-operations.ts';
 import { createS3Client } from '../s3-client.ts';
-import { isNoSuchBucketError } from '../s3-errors.ts';
+import { isAccessDeniedError, isNoSuchBucketError } from '../s3-errors.ts';
 import { getOrchestratorForRegion } from '../service-orchestrator-registry.ts';
 import type { AuthenticatedEvent } from '../user-context.ts';
 import { getUserInfo } from '../user-context.ts';
@@ -64,9 +61,21 @@ export async function listBucketObjects(
     });
     return { statusCode: 200, body: page };
   } catch (err) {
-    if (!isNoSuchBucketError(err)) throw err;
-    return toConsoleRouteResult(
-      new ResponseBuilder().status(404).body({ message: 'Bucket not found' }).build(),
-    );
+    // The tenant's key reads every bucket of the tenant, so a denial means the bucket is not its own.
+    if (isNoSuchBucketError(err) || isAccessDeniedError(err)) {
+      return { statusCode: 404, body: { message: 'Bucket not found' } };
+    }
+    if (args.continuationToken !== undefined && isInvalidArgumentError(err)) {
+      return {
+        statusCode: 400,
+        body: { message: 'continuationToken is not valid. List again from the first page.' },
+      };
+    }
+    throw err;
   }
+}
+
+/** A request the storage system refused for one of its arguments. */
+function isInvalidArgumentError(err: unknown): boolean {
+  return err instanceof S3ServiceException && err.name === 'InvalidArgument';
 }

@@ -105,7 +105,7 @@ export function ChoosePlanDialog({
           </div>
 
           {/* Business */}
-          <div className="flex flex-col rounded-xl border border-zinc-200 bg-white p-5">
+          <div className="flex flex-col rounded-xl border border-line bg-surface p-5">
             <p className="text-xs uppercase text-zinc-500">Business plan</p>
             <div className="mt-2">
               <span className="text-2xl font-medium text-zinc-950">Custom pricing</span>
@@ -115,7 +115,7 @@ export function ChoosePlanDialog({
               requirements.
             </p>
 
-            <div className="mt-4 border-t border-zinc-200 pt-5">
+            <div className="mt-4 border-t border-line pt-5">
               <FeatureList features={BUSINESS_FEATURES} />
             </div>
 

@@ -538,31 +538,6 @@ describe('MCP tools that run a console route', () => {
     );
   });
 
-  it('passes partial retention arguments on, for the route to refuse, rather than dropping them', async () => {
-    callConsoleRoute.mockResolvedValue({ statusCode: 400, body: { message: 'any' } });
-
-    // A duration with no mode: the console's schema needs all three.
-    await callTool('create_bucket', {
-      bucketName: 'any-bucket',
-      region: S3Region.UsEast1,
-      lock: true,
-      retentionDuration: 30,
-      retentionDurationType: 'd',
-    });
-
-    expect(callConsoleRoute).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        body: {
-          bucketName: 'any-bucket',
-          region: S3Region.UsEast1,
-          lock: true,
-          retention: { enabled: true, mode: undefined, duration: 30, durationType: 'd' },
-        },
-      }),
-    );
-  });
-
   it('deletes a bucket through DELETE /api/buckets/{name} and names the bucket it deleted', async () => {
     callConsoleRoute.mockResolvedValue({ statusCode: 204, body: undefined });
 
@@ -620,7 +595,17 @@ describe('MCP tools that run a console route', () => {
     },
   );
 
-  const anyPolicy = { Version: '2012-10-17', Statement: [] };
+  const anyPolicy = {
+    Version: '2012-10-17',
+    Statement: [
+      {
+        Effect: 'Allow',
+        Principal: { AWS: ['arn:aws:iam:::user/00000000-0000-4000-8000-000000000000'] },
+        Action: ['s3:GetObject'],
+        Resource: ['arn:aws:s3:::any-bucket/*'],
+      },
+    ],
+  };
 
   it('reads a bucket’s policy through GET /api/buckets/{name}/policy, with the ETag a write sends back', async () => {
     callConsoleRoute.mockResolvedValue({
@@ -948,7 +933,13 @@ describe('MCP tools that run a console route', () => {
     [
       'a number that is not an integer',
       'create_bucket',
-      { bucketName: 'any-bucket', region: S3Region.UsEast1, retentionDuration: 1.5 },
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        retentionMode: 'governance',
+        retentionDuration: 1.5,
+        retentionDurationType: 'd',
+      },
       'retentionDuration must be an integer',
     ],
     // The key ends in a space, which the presign route would trim: the URL would write another object.
@@ -957,6 +948,47 @@ describe('MCP tools that run a console route', () => {
       'get_upload_url',
       { bucketName: 'any-bucket', region: S3Region.UsEast1, key: 'any-key.txt ' },
       'key must not start or end with whitespace',
+    ],
+    // A duration with no mode: default retention takes all three.
+    [
+      'retention arguments that are not all given',
+      'create_bucket',
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        lock: true,
+        retentionDuration: 30,
+        retentionDurationType: 'd',
+      },
+      'retentionDuration needs retentionMode',
+    ],
+    // The storage client cannot address a bucket with no name.
+    [
+      'a bucket name that is empty',
+      'list_objects',
+      { bucketName: '', region: S3Region.UsEast1 },
+      'bucketName must not be empty',
+    ],
+    // A member is named by an ARN under "AWS"; this statement names one under another key.
+    [
+      'a policy the console would refuse, naming where it is wrong',
+      'put_bucket_policy',
+      {
+        bucketName: 'any-bucket',
+        region: S3Region.UsEast1,
+        policy: {
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Effect: 'Allow',
+              Principal: { Member: ['any-user'] },
+              Action: ['s3:GetObject'],
+              Resource: ['arn:aws:s3:::any-bucket/*'],
+            },
+          ],
+        },
+      },
+      'policy.Statement.0.Principal: Invalid input',
     ],
     // S3 lists at least one key a page.
     [

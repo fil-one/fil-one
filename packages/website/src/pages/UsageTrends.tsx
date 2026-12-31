@@ -133,7 +133,7 @@ type ChartTooltipProps = {
 function ChartTooltip({ active, payload, label, valueLabel }: ChartTooltipProps) {
   if (!active || !payload?.length) return null;
   return (
-    <div className="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 shadow-md">
+    <div className="rounded-md border border-line bg-surface px-2.5 py-1.5 shadow-md">
       <p className="text-meta text-zinc-500">{formatDate(label as string)}</p>
       <p className="text-ui font-medium text-zinc-900">
         {formatBytes(payload[0].value ?? 0)}{' '}
