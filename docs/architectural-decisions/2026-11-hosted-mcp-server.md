@@ -29,7 +29,7 @@ The hosted container would be a second production system that duplicates what th
 
 ### 1. Hosted MCP is a route in the console backend
 
-Add `POST /api/mcp` on the existing API Gateway, handled by a Lambda built with the project's `createFunction` helper. The handler is stateless [JSON-RPC](https://www.jsonrpc.org/specification) over [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports): one JSON response per JSON-RPC request, `202` with no body for a notification, no sessions and no server-sent events. A `GET /api/mcp` route answers 405, and a request whose `MCP-Protocol-Version` the server doesn't support gets 400. Under `2025-03-26`, the version a request with no header is taken to use, a JSON-RPC batch of up to 20 messages gets one response per request in it, answered one at a time so a batch costs no more at once than a single call; a larger batch gets 400. Later versions dropped batches. A request whose `Origin` is not one of the console's gets 403, the protection against DNS rebinding that Streamable HTTP requires; agents outside a browser send no `Origin`. State lives in the console's existing DynamoDB tables; there is no PostgreSQL. The first tool, `list_buckets`, runs the console's bucket list route. The MCP routes answer 404 until `MCP_ENABLED` is on, which production leaves off until launch.
+Add `POST /api/mcp` on the existing API Gateway, handled by a Lambda built with the project's `createFunction` helper. The handler is stateless [JSON-RPC](https://www.jsonrpc.org/specification) over [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports): one JSON response per JSON-RPC request, `202` with no body for a notification, no sessions and no server-sent events. A `GET /api/mcp` route answers 405, and a request whose `MCP-Protocol-Version` the server doesn't support gets 400. Under `2025-03-26`, the version a request with no header is taken to use, a JSON-RPC batch of up to 20 messages gets one response per request in it, answered one at a time so a batch costs no more at once than a single call; a larger batch gets 400. Later versions dropped batches. A request whose `Origin` is not one of the console's gets 403, the protection against DNS rebinding that Streamable HTTP requires; agents outside a browser send no `Origin`. State lives in the console's existing DynamoDB tables; there is no PostgreSQL. The first tool, `list_buckets`, runs the console's bucket list route. The MCP routes answer 404 until `MCP_ENABLED` is on, which PR previews leave off. In production, until launch, `MCP_FOUNDATION_ONLY` refuses every signed-in account outside the Foundation with 403, so the tools can be tested against the GA regions, and the console shows no way to connect an agent.
 
 ### 2. Auth0 is the authorization server
 
@@ -88,7 +88,7 @@ The database, the OAuth server and the stored customer keys go away; the remaini
 ### Follow-up work
 
 - Add the tools users need first, written against backend services: members and roles, usage and billing, bucket creation.
-- Add a docs.filone.com page before turning on `MCP_ENABLED` in production; until then the PRs carry the `docs:gated` label.
+- Add a docs.filone.com page before turning off `MCP_FOUNDATION_ONLY` in production; until then the PRs carry the `docs:gated` label.
 
 ## Alternatives considered
 

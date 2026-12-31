@@ -747,9 +747,11 @@ export default $config({
     const siteUrl = router.url;
     // The MCP endpoint, and the audience of the tokens it accepts. Alias hosts
     // are not separate resources: MCP is served on the canonical host only.
-    // Dark in production until launch; on for testing wherever the setup job
-    // configures MCP sign-in, which it skips on PR previews.
-    const mcpEnabled = $app.stage !== 'production' && !$app.stage.startsWith('pr-');
+    // On wherever the setup job configures MCP sign-in, which it skips on PR
+    // previews. In production, until launch, only the Foundation's own accounts
+    // get past sign-in, so the tools can be tested against the GA regions.
+    const mcpEnabled = !$app.stage.startsWith('pr-');
+    const mcpFoundationOnly = $app.stage === 'production';
     const mcpResourceUrl = siteUrl.apply((url) => `${url.replace(/\/$/, '')}/api/mcp`);
 
     const auth0Domain = getAuth0Domain($app.stage);
@@ -1878,6 +1880,7 @@ export default $config({
       extraEnv: Object.assign({}, ...mcpToolInfra.map((infra) => infra.extraEnv), {
         MCP_RESOURCE_URL: mcpResourceUrl,
         MCP_ENABLED: String(mcpEnabled),
+        MCP_FOUNDATION_ONLY: String(mcpFoundationOnly),
         // The console origins a browser may call it from.
         ALLOWED_REDIRECT_ORIGINS: allowedRedirectOrigins,
       }),
