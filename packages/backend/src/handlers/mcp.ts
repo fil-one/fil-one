@@ -2,7 +2,7 @@ import middy from '@middy/core';
 import httpHeaderNormalizer from '@middy/http-header-normalizer';
 import type { APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { buildJsonRpcResponse, isJsonRpcRequest, toJsonRpcResponse } from '../lib/mcp/json-rpc.ts';
-import { mcpEnabledMiddleware } from '../lib/mcp/mcp-resource.ts';
+import { mcpEnabledMiddleware, mcpFoundationOnlyMiddleware } from '../lib/mcp/mcp-resource.ts';
 import { SUPPORTED_PROTOCOL_VERSIONS, dispatchMcpRequest } from '../lib/mcp/mcp-server.ts';
 import { ResponseBuilder } from '../lib/response-builder.ts';
 import type { AuthenticatedEvent } from '../lib/user-context.ts';
@@ -107,6 +107,7 @@ export const handler = middy(baseHandler)
   .use(requestDeadlineMiddleware())
   .use(httpHeaderNormalizer())
   .use(authMiddleware({ bearerToken: true }))
+  .use(mcpFoundationOnlyMiddleware())
   .use(requireOrgMembershipMiddleware())
   .use(subscriptionGuardMiddleware(AccessLevel.Read))
   .use(errorHandlerMiddleware());

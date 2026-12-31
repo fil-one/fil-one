@@ -3,8 +3,9 @@ import { Stage } from '@filone/shared';
 import { FILONE_STAGE } from '../env';
 
 /**
- * The MCP routes stay dark in production until launch. Keep in step with
- * MCP_ENABLED in sst.config.ts: the routes answer 404 while it is off.
+ * The console shows no way to connect an agent in production until launch.
+ * The MCP routes are on there for the Foundation's own accounts only
+ * (MCP_FOUNDATION_ONLY in sst.config.ts).
  */
 export const MCP_ENABLED = FILONE_STAGE !== Stage.Production;
 
