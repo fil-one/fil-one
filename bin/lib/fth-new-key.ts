@@ -44,8 +44,8 @@ export interface NewKeyVerification {
  */
 export async function verifyNewKey(verification: NewKeyVerification): Promise<void> {
   const { fth, tenantId, created } = verification;
-  if (!created.accessKeyId || !created.secretAccessKey) {
-    throw new Error('FTH returned no credentials for the new key; SSM was not written.');
+  if (!created.accessKeyId) {
+    throw new Error('FTH returned no id for the new key; SSM was not written.');
   }
   try {
     await checkNewKey(verification);
@@ -57,6 +57,11 @@ export async function verifyNewKey(verification: NewKeyVerification): Promise<vo
 
 async function checkNewKey(verification: NewKeyVerification): Promise<void> {
   const { fth, tenantId, keyName, created, verifyS3Access } = verification;
+  if (!created.secretAccessKey) {
+    throw new Error(
+      `FTH returned no secret for ${keyName} (${created.accessKeyId}). SSM was not written.`,
+    );
+  }
   if (!(await accessKeyExists(fth, tenantId, created.accessKeyId))) {
     throw new Error(
       `FTH created ${keyName} (${created.accessKeyId}) and then 404s on it. SSM was not written; ` +

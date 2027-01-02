@@ -32,6 +32,7 @@ describe('verifyNewKey', () => {
   it.each([
     ['S3 refuses it', { verifyS3Access: rejectWith('Access Denied') }],
     ['the S3 gateway is down', { verifyS3Access: rejectWith('connect ECONNREFUSED') }],
+    ['FTH returns it without a secret', { secretAccessKey: '' }],
     ['FTH fails to look it up', { getAccessKey: rejectWith('FTH is unavailable') }],
   ])('deletes the new key when %s', async (_condition, overrides) => {
     const verification = buildVerification(overrides);
@@ -87,6 +88,7 @@ function buildClientLookup(record: Pick<FthClientRecord, 'status'>) {
 }
 
 interface VerificationOverrides {
+  secretAccessKey?: string;
   getAccessKey?: () => Promise<never>;
   deleteAccessKey?: () => Promise<never>;
   verifyS3Access?: () => Promise<never>;
@@ -96,7 +98,7 @@ interface VerificationOverrides {
 function buildVerification(overrides: VerificationOverrides = {}): NewKeyVerification {
   const created: FthAccessKeyWithSecret = {
     accessKeyId: 'NEWKEY',
-    secretAccessKey: 'any-secret',
+    secretAccessKey: overrides.secretAccessKey ?? 'any-secret',
     name: 'any-key-name',
     permissions: [],
     buckets: [],
