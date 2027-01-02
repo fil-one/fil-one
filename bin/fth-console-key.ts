@@ -41,7 +41,8 @@
 // `rotate` writes SSM only after the new key answers a GET on its id and signs
 // an S3 ListBuckets. FTH answering the create with a 201 is not evidence the
 // key exists (see `repair` below), and a tenant whose verification fails keeps
-// signing with the key it already has.
+// signing with the key it already has. `rotate` and `repair` delete a new key
+// that fails verification, and print its id if the delete fails too.
 //
 // Every create carries an idempotency key that is fresh for the attempt. The
 // first version of this command derived one from the tenant id, and a re-run
@@ -72,6 +73,10 @@
 // asks for the name `filone-console-v2`. `CreateAccessKeySchema` reserves the
 // whole `filone-console` prefix, so no customer key can hold either name.
 //
+// S3 refuses every key of a tenant disabled at FTH, so `repair` creates nothing
+// for such a tenant. It reports the tenant as failed, because the tenant still
+// needs the repair once it is active again.
+//
 // Environment:
 //   FTH_MANAGEMENT_API_URL    base URL of the FTH management API
 //   FTH_MANAGEMENT_API_TOKEN  bearer token; read it from the stage's secrets
@@ -95,7 +100,6 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   createFthManagementClient,
-  FthNotFoundError,
   type FthAccessKey,
   type FthAccessKeyWithSecret,
 } from '@filone/backend/src/lib/fth/fth-management-client.ts';
@@ -105,6 +109,7 @@ import {
   FTH_FULL_PERMISSIONS,
 } from '@filone/backend/src/lib/fth/fth-tenant-setup.ts';
 import { getS3Endpoint, S3Region } from '@filone/shared';
+import { accessKeyExists, assertTenantEnabled, verifyNewKey } from './lib/fth-new-key.ts';
 import { findTable } from './lib/sst-state.ts';
 
 const USAGE =
@@ -266,7 +271,13 @@ async function rotateTenant(orgId: string, tenantId: string): Promise<boolean> {
     );
   }
 
-  await verifyNewKey(tenantId, FTH_CONSOLE_KEY_NAME, created);
+  await verifyNewKey({
+    fth,
+    tenantId,
+    keyName: FTH_CONSOLE_KEY_NAME,
+    created,
+    verifyS3Access: () => verifyS3Access(FTH_CONSOLE_KEY_NAME, created),
+  });
 
   await ssm.send(
     new PutParameterCommand({
@@ -370,13 +381,17 @@ async function repairTenant(orgId: string, tenantId: string): Promise<boolean> {
 
   // Absence from the listing is not enough on its own — a truncated page looks
   // the same. Only a 404 on the id says FTH has no such key.
-  if (await accessKeyExists(tenantId, currentAccessKeyId)) {
+  if (await accessKeyExists(fth, tenantId, currentAccessKeyId)) {
     console.error(
       `${label}: FTH has ${currentAccessKeyId} but leaves it out of the tenant's listing. ` +
         'The console credential works, so nothing is repaired here; `prune` cannot verify this tenant.',
     );
     return false;
   }
+
+  // Fails the tenant instead of skipping it: its console key is missing, and
+  // the operator has to repair it when the tenant is reactivated.
+  await assertTenantEnabled(fth, tenantId);
 
   if (dryRun) {
     console.error(
@@ -390,7 +405,13 @@ async function repairTenant(orgId: string, tenantId: string): Promise<boolean> {
   const userId = await findConsoleStorageUserId(tenantId);
   const created = await createRepairKey(tenantId, userId, keyName);
 
-  await verifyNewKey(tenantId, keyName, created);
+  await verifyNewKey({
+    fth,
+    tenantId,
+    keyName,
+    created,
+    verifyS3Access: () => verifyS3Access(keyName, created),
+  });
 
   await ssm.send(
     new PutParameterCommand({
@@ -432,17 +453,6 @@ async function findConsoleStorageUserId(tenantId: string): Promise<string> {
     );
   }
   return String(user.id);
-}
-
-/** False only on a 404. Every other failure throws. */
-async function accessKeyExists(tenantId: string, accessKeyId: string): Promise<boolean> {
-  try {
-    await fth.getAccessKey(tenantId, accessKeyId);
-    return true;
-  } catch (err) {
-    if (err instanceof FthNotFoundError) return false;
-    throw err;
-  }
 }
 
 // The loop's catch prefixes org and tenant, so this only has to say what
@@ -489,31 +499,6 @@ async function createRepairKey(
   } catch (err) {
     throw new Error(`could not create ${keyName} — ${formatError(err)}. SSM was not written.`);
   }
-}
-
-/**
- * Throws unless the key FTH says it created is real and can sign. A create that
- * reports success and persists nothing is the production failure of
- * 2026-09-01, and a 201 is not evidence on its own: the id has to answer a GET
- * and the credentials have to sign an S3 request before the console is pointed
- * at them.
- */
-async function verifyNewKey(
-  tenantId: string,
-  keyName: string,
-  created: FthAccessKeyWithSecret,
-): Promise<void> {
-  if (!created.accessKeyId || !created.secretAccessKey) {
-    throw new Error('FTH returned no credentials for the new key; SSM was not written.');
-  }
-  if (!(await accessKeyExists(tenantId, created.accessKeyId))) {
-    throw new Error(
-      `FTH created ${keyName} (${created.accessKeyId}) and then 404s on it. SSM was not written; ` +
-        'the tenant keeps signing with the key it has. Report the id to FTH before retrying ' +
-        'this tenant.',
-    );
-  }
-  await verifyS3Access(keyName, created);
 }
 
 // ── S3 data plane ───────────────────────────────────────────────
